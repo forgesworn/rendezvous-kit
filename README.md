@@ -4,6 +4,8 @@
 
 **Find fair meeting points for N people — isochrone intersection, venue search, and fairness scoring.**
 
+**Needs:** Node.js 18+ or a browser. A routing engine over HTTP (self-hosted, or a hosted API with a key) and the Overpass API for venues. No money.
+
 [![npm](https://img.shields.io/npm/v/rendezvous-kit)](https://www.npmjs.com/package/rendezvous-kit)
 [![licence](https://img.shields.io/npm/l/rendezvous-kit)](https://github.com/forgesworn/rendezvous-kit/blob/main/LICENSE)
 ![TypeScript](https://img.shields.io/badge/TypeScript-native-blue)

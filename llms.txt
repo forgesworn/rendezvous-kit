@@ -2,6 +2,8 @@
 
 > TypeScript library for finding fair meeting points for N people — isochrone intersection, venue search, and fairness scoring.
 
+Needs: Node.js 18+ or a browser. A routing engine over HTTP (self-hosted, or a hosted API with a key) and the Overpass API for venues. No money.
+
 One runtime dependency: geohash-kit. Zero third-party dependencies. ESM-only. Five subpath exports.
 
 Repository: https://github.com/forgesworn/rendezvous-kit
