@@ -1,4 +1,5 @@
-import { installMap, nearby, endpoint, permission } from './maps.js'
+import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
+import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { departures, recordMatrix, routeSteps } from './trips.js'
 import { mapControls, placeControls, sections } from './controls.js'
 import { prepareRoute } from './map/index.js'
@@ -12,7 +13,6 @@ import {
   OfflineEngine,
   CachedEngine,
   rankVenues,
-  assessVenues,
   findRendezvous,
   compareJourneys,
   intersectPolygonsAll,
@@ -240,6 +240,7 @@ for (const [id, layer] of Object.entries(layerToggles)) {
 }
 let candidates = [],
   pinned = false,
+  searchRequest,
   action,
   routed = false,
   roadReach = null,
@@ -257,6 +258,10 @@ function recipient(place) {
   $('jump-starts').textContent = meeting ? 'My start' : 'Starts'
 }
 let checked = null
+let alternatives = [],
+  offset = 0
+const estimates = new WeakMap()
+const comparisons = new WeakMap()
 const shapes = new Map()
 const lines = []
 const destinationId = (v) =>
@@ -357,7 +362,7 @@ function setView(edit) {
   toggle('custom', edit)
   if (edit) {
     renderPeople()
-    $('filter-box').hidden = candidates.length < 2
+    $('filter-box').hidden = !candidates.length
   }
   $('discover').hidden = !edit || points.length < 2
   return update(true)
@@ -421,6 +426,8 @@ $('clear').onclick = () => {
   $('arrive-by').value = ''
   $('sheet').scrollTop = 0
   basemap.close()
+  $('radius').value = '2000'
+  rangeNote()
   map.setView([24, 4], 1.5)
   engine.clear()
   renderPeople()
@@ -662,15 +669,16 @@ function choose(i) {
   if (custom) {
     showDestination(best.venue)
     const difference = $('difference')
-    difference.hidden = i === 0
-    if (i > 0) {
+    const leader = alternatives[0] ?? ranked[0]
+    difference.hidden = best === leader
+    if (best !== leader) {
       const t = effectiveTimes(best),
-        first = effectiveTimes(ranked[0])
+        first = effectiveTimes(leader)
       const sum = (xs) => xs.reduce((n, v) => n + v, 0)
       const delta = (n) => (n >= 0.05 ? '+' : '') + Number(n.toFixed(1)) + ' min'
       difference.textContent =
         'Compared with ' +
-        ranked[0].venue.name +
+        leader.venue.name +
         ' · Longest trip ' +
         delta(Math.max(...t) - Math.max(...first)) +
         ' · Group total ' +
@@ -741,6 +749,47 @@ function choose(i) {
   spacePins()
   if (custom && shapes.has(best.venue)) paintRoutes(shapes.get(best.venue))
 }
+function example(places, options) {
+  const catalogue = places.map(({ name, venueType, lat, lon }) => ({ name, venueType, lat, lon }))
+  $('code').textContent =
+    `import { OfflineEngine, findRendezvous, type PlanningOptions } from 'rendezvous-kit'
+
+// Local estimates using the current shortlist. Starting coordinates may be private.
+const options: PlanningOptions = ${JSON.stringify({ ...options, venueTypes: [...new Set(catalogue.map((v) => v.venueType))] }, null, 2)}
+const venues = ${JSON.stringify(catalogue, null, 2)}
+const results = await findRendezvous(new OfflineEngine(), {
+  ...options,
+  venueSearch: async () => venues,
+})
+console.log(results)`
+}
+// Keep the map and group invitations limited to five places, even for a city-wide search.
+function showPage(start) {
+  offset = start
+  ranked = alternatives.slice(start, start + 5)
+  example(
+    ranked.map((r) => r.venue),
+    {
+      participants: points.map(participant),
+      fairness: $('fairness').value,
+      strategy: 'isochrone',
+      uncertainty: $('cautious').checked ? 'upper' : 'centre',
+    },
+  )
+  $('place-pages').hidden = alternatives.length <= 5
+  $('back-places').disabled = !start
+  $('more-places').disabled = start + 5 >= alternatives.length
+  $('place-count').textContent = start + 1 + '–' + (start + ranked.length) + ' of ' + alternatives.length
+}
+function pageBy(step) {
+  showPage(offset + step)
+  groupPanel()
+  renderResults()
+  fit()
+  jumpTo('places', $('place-pages'))
+}
+$('more-places').onclick = () => pageBy(5)
+$('back-places').onclick = () => pageBy(-5)
 function renderResults() {
   const list = $('results')
   list.replaceChildren()
@@ -786,6 +835,10 @@ function renderResults() {
   choose(0)
 }
 async function update(refit = false, live = null, reuse = false) {
+  const visible = live ? ranked.map((r) => r.venue) : []
+  alternatives = []
+  offset = 0
+  $('place-pages').hidden = true
   paths = []
   clearHighlight()
   if (!reuse) {
@@ -802,6 +855,7 @@ async function update(refit = false, live = null, reuse = false) {
   $('jump-starts').textContent = meeting ? 'My start' : 'Starts · ' + points.length
   $('jump-trips').disabled = true
   $('roads').disabled = true
+  searchRequest?.abort()
   action?.abort()
   routesRequest?.abort()
   routed = false
@@ -837,32 +891,25 @@ async function update(refit = false, live = null, reuse = false) {
   groupPanel()
   drawPeople()
   const participants = points.map(participant)
-  const filtered = $('filter').value ? candidates.filter(matchesFilter) : candidates
-  const shortlist = filtered.slice(0, 5)
-  const catalogue = (custom ? shortlist : sample.venues).map(({ name, venueType, lat, lon }) => ({
-    name,
-    venueType,
-    lat,
-    lon,
-  }))
+  const query = foldName($('filter').value)
+  const matches = (v) => !query || foldName(v.name).includes(query)
+  const ordered = estimates.get(candidates)?.order ?? candidates
+  const filtered = query ? ordered.filter(matches) : ordered
+  $('filtered').textContent = query
+    ? filtered.length
+      ? filtered.length + (filtered.length === 1 ? ' matching place' : ' matching places')
+      : 'No matches. Try a shorter name.'
+    : ''
+  const shortlist = visible.length ? visible : filtered.slice(0, 5)
   const options = {
     participants,
     fairness,
-    venueTypes: custom ? [...new Set(catalogue.map((v) => v.venueType))] : sample.venueTypes,
+    venueTypes: custom ? [] : sample.venueTypes,
     strategy: 'isochrone',
     uncertainty: custom && $('cautious').checked ? 'upper' : 'centre',
   }
-  $('code').textContent =
-    `import { OfflineEngine, findRendezvous, type PlanningOptions } from 'rendezvous-kit'
-
-// Local estimates using the current shortlist. Starting coordinates may be private.
-const options: PlanningOptions = ${JSON.stringify(options, null, 2)}
-const venues = ${JSON.stringify(catalogue, null, 2)}
-const results = await findRendezvous(new OfflineEngine(), {
-  ...options,
-  venueSearch: async () => venues,
-})
-console.log(results)`
+  if (!custom) example(sample.venues, options)
+  else $('code').textContent = '// Find a place to see an example.'
   if (meeting) {
     $('code').textContent = '// Your personal journey stays out of the group example.'
     $('map-title').textContent = meeting.name
@@ -922,15 +969,30 @@ console.log(results)`
       const local = centre[0]?.venue ?? fallback
       if (!shortlist.length) shortlist.push(checked?.venues[0] ?? local)
       let results
-      const replay = checked && shortlist.every((v) => checked.venues.includes(v))
+      // Reuse the approved group of destinations across priority and limit changes.
+      // Filtering to previously unchecked places must never trigger a network request.
+      const replay = checked && (checked.query === query || filtered.every((v) => checked.venues.includes(v)))
       if (live || replay) {
         $('lookup').textContent = 'Checking routes…'
         try {
           const matrix = replay ? checked.matrix : recordMatrix()
-          const venues = replay ? checked.venues : shortlist
-          results = (
-            await assessVenues(replay ? matrix.replay : matrix.capture(live), venues, { ...options, signal })
-          ).filter((r) => shortlist.includes(r.venue))
+          let venues = replay
+            ? checked.venues
+            : roadCandidates(
+                [...shortlist, ...filtered.filter((v) => !shortlist.includes(v))],
+                live.maxDestinations,
+              )
+          const check = () =>
+            assessPlaces(replay ? matrix.replay : matrix.capture(live), venues, { ...options, signal })
+          try {
+            results = await check()
+          } catch (error) {
+            // A remote park with no nearby street can make a whole matrix unroutable.
+            if (replay || signal.aborted || error.status !== 422 || venues.length <= 5) throw error
+            venues = shortlist
+            results = await check()
+          }
+          if (replay && query) results = results.filter((r) => matches(r.venue))
           if (!results.length) {
             results = null
             throw Error('No routes for the full group.')
@@ -948,7 +1010,7 @@ console.log(results)`
             $('lookup').textContent = roadReach
               ? 'Road reach · Valhalla · Reusing checked times.'
               : 'Reusing checked times · Estimated reach.'
-          } else checked = { venues, matrix, limits }
+          } else checked = { venues, matrix, limits, query }
           if (!replay && points.every((p) => p.mode !== 'public_transit')) {
             try {
               const contours = await Promise.all(
@@ -983,9 +1045,25 @@ console.log(results)`
           $('lookup').textContent = 'Routes unavailable for this group. Showing straight-line estimates.'
         }
       }
-      if (!results) results = await assessVenues(engine, shortlist, { ...options, signal })
+      if (!results && candidates.length > 5) {
+        // Sort once per group and priority. Typing a name only filters the local results.
+        const key = JSON.stringify([participants, fairness, options.uncertainty])
+        let saved = estimates.get(candidates)
+        if (saved?.key !== key) {
+          const all = await assessPlaces(new OfflineEngine(), candidates, { ...options, signal })
+          if (version !== revision) return
+          saved = { key, all, order: all.map((r) => r.venue) }
+          estimates.set(candidates, saved)
+        }
+        if (query) {
+          const matchesByName = new Set(filtered)
+          results = saved.all.filter((r) => matchesByName.has(r.venue))
+        } else results = saved.all
+      }
+      if (!results) results = await assessPlaces(engine, shortlist, { ...options, signal })
       if (version !== revision) return
-      ranked = results.slice(0, 5)
+      alternatives = results
+      showPage(0)
       $('roads').disabled = $('jump-trips').disabled = !ranked.length
       const best = ranked[0]
       const summary = routed ? 'Live travel times' : 'Straight-line estimates'
@@ -1216,9 +1294,9 @@ function explain() {
     $('reason').textContent = 'Adjust the limits to compare reachable places.'
     return
   }
-  const scores = ranked.map((r) => ({ venue: r.venue, times: effectiveTimes(r) }))
+  const pool = alternatives.length ? alternatives : ranked
   const weights = points.map((p) => p.weight ?? 1)
-  const times = scores[selected].times
+  const times = effectiveTimes(choice)
   const longest = Math.max(...times)
   const who = points
     .filter((p, i) => times[i] === longest)
@@ -1238,16 +1316,13 @@ function explain() {
     (paths.some(Boolean)
       ? 'Playback follows available routes at an average speed.'
       : 'Playback uses direct lines and estimated reach.')
+  let bestByPriority = comparisons.get(pool)
+  if (!bestByPriority) {
+    bestByPriority = priorityWinners(pool, points, Object.keys(strategies))
+    comparisons.set(pool, bestByPriority)
+  }
   for (const [id, [label]] of Object.entries(strategies)) {
-    const [best] = compareJourneys(
-      scores.map((r) => ({
-        venue: r.venue,
-        travelTimes: Object.fromEntries(points.map((p, i) => [p.label, r.times[i]])),
-      })),
-      Object.fromEntries(points.map((p) => [p.label, p.maxTimeMinutes])),
-      id,
-      Object.fromEntries(points.map((p, i) => [p.label, weights[i]])),
-    )
+    const best = bestByPriority[id]
     const button = document.createElement('button')
     button.setAttribute('aria-pressed', String($('fairness').value === id))
     const number = document.createElement('small')
@@ -1434,16 +1509,7 @@ function clearFilter() {
   $('filtered').textContent = ''
 }
 const foldName = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').trim()
-function matchesFilter(v) {
-  return foldName(v.name).includes(foldName($('filter').value))
-}
-$('filter').oninput = () => {
-  const n = candidates.filter(matchesFilter).length
-  $('filtered').textContent = n
-    ? 'Showing ' + Math.min(5, n) + ' of ' + n + ' matches.'
-    : 'No matches. Try a shorter name.'
-  update(false, null, true)
-}
+$('filter').oninput = rescore
 function setPin(value) {
   pinned = value
   $('pin').setAttribute('aria-pressed', String(value))
@@ -1471,13 +1537,15 @@ $('search-view').onclick = () => {
   findPlaces({ lat, lon: lng })
 }
 async function findPlaces(view) {
+  const metres = Number($('radius').value)
   const area = basemap.area()
   const types = $('kind').value.split(',')
   const centre = view ?? ranked[selected]?.venue ?? midpointFromCoordsMulti(points.map(approximate))
   const version = revision
   try {
-    const rich = !area && $('overpass').value.trim() ? endpoint('overpass') : null
+    const rich = !metres && !area && $('overpass').value.trim() ? endpoint('overpass') : null
     if (
+      !metres &&
       !area &&
       !(await permission(
         'Find nearby places?',
@@ -1490,47 +1558,66 @@ async function findPlaces(view) {
       return
     if (version !== revision) return
     jumpTo('places')
-    action.abort()
-    action = new AbortController()
-    const signal = action.signal
-    $('lookup').textContent = 'Looking for nearby places…'
-    const { places: found, detail } = rich
-      ? { places: await details(centre, types, rich, signal) }
-      : await nearby(centre, types, area, signal)
+    searchRequest?.abort()
+    searchRequest = new AbortController()
+    const signal = searchRequest.signal
+    $('lookup').textContent = metres ? 'Searching the local place list…' : 'Looking for nearby places…'
+    const { places: found, detail } = metres
+      ? { places: await localVenues(centre, types, metres, signal) }
+      : rich
+        ? { places: await details(centre, types, rich, signal) }
+        : await nearby(centre, types, area, signal)
     signal.throwIfAborted()
     basemap.backdrop.replace(detail)
-    if (!found.length) {
-      $('lookup').textContent = 'No matching places nearby. Try a different category or drag the meeting pin.'
-      return
-    }
-    const reviewed = await assessVenues(engine, found, {
-      uncertainty: $('cautious').checked ? 'upper' : 'centre',
-      participants: points.map(participant),
-      fairness: $('fairness').value,
-      signal,
-    })
-    signal.throwIfAborted()
     clearFilter()
-    candidates = reviewed.map((r) => r.venue)
-    $('filter-box').hidden = candidates.length < 2
-    await update(true)
+    candidates = found
+    $('filter-box').hidden = !found.length
+    await update(!!found.length)
     if (version + 1 === revision) {
-      $('lookup').textContent =
-        found.length +
-        ' places found · ' +
-        (area ? 'saved map' : rich ? 'Overpass' : 'map data') +
-        '. Compare road routes for the top five.'
+      const source = metres
+        ? metres / 1000 + ' km on device'
+        : area
+          ? 'saved map'
+          : rich
+            ? 'Overpass'
+            : 'map data'
+      $('lookup').textContent = found.length
+        ? found.length + ' places found · ' + source
+        : 'No matches · ' + source + '. Try another category, search area or pin.'
       jumpTo('places')
     }
   } catch (e) {
-    if (version === revision && e.name !== 'AbortError') $('lookup').textContent = e.message
+    if (version === revision && e.name !== 'AbortError') {
+      clearFilter()
+      candidates = []
+      await update()
+      if (version + 1 === revision) $('lookup').textContent = e.message
+    }
   }
 }
-$('kind').onchange = () => {
-  action?.abort()
+function rangeNote() {
+  const local = Number($('radius').value)
+  const area = basemap.area()
+  $('map-places').textContent = area
+    ? 'Loaded map'
+    : $('overpass').value.trim()
+      ? 'Venue service'
+      : 'Nearby map tiles'
+  $('range-note').textContent = local
+    ? 'Britain & Ireland · One 4 MB list. Searches run on this device.'
+    : area
+      ? 'Search the loaded map on this device.'
+      : 'Shares the search area after you agree.'
+}
+$('overpass').addEventListener('input', rangeNote)
+$('radius').addEventListener('input', rangeNote)
+rangeNote()
+$('radius').onchange = $('kind').onchange = () => {
+  rangeNote()
+  searchRequest?.abort()
   $('lookup').textContent = 'Choose Find places to update the shortlist.'
 }
-async function routeConsent() {
+async function routeConsent(compare = false) {
   const transport = points.map((p) => p.mode)
   const useTransit = transport.includes('public_transit')
   if (useTransit && !$('transit').value.trim())
@@ -1539,6 +1626,7 @@ async function routeConsent() {
     )
   const road = transport.some((m) => m !== 'public_transit') ? endpoint('valhalla') : null
   const transit = useTransit ? endpoint('transit') : null
+  const live = liveEngine(road, transit, $('when').value)
   const hosts = [...new Set([road, transit].filter(Boolean).map((u) => u.host))].join(' and ')
   if (
     !(await permission(
@@ -1548,18 +1636,22 @@ async function routeConsent() {
         ($('coarse').checked ? 'approximate' : 'displayed') +
         (meeting
           ? ' start, travel mode, destination and your IP for directions. Your host won’t receive your start.'
-          : ' starts, travel modes, time limits, destinations and your IP to calculate travel areas, times and directions.') +
+          : compare
+            ? ' starts, travel modes, time limits, up to ' +
+              live.maxDestinations +
+              ' destination coordinates and your IP to calculate travel areas, times and directions.'
+            : ' starts, travel modes, selected destination and your IP for directions.') +
         (transit ? ' Timetable searches also send your meeting time if set.' : '') +
         (meeting ? '' : ' Make sure everyone agrees.'),
     ))
   )
     return
-  return liveEngine(road, transit, $('when').value)
+  return live
 }
 $('roads').onclick = async () => {
   const version = revision
   try {
-    const live = await routeConsent()
+    const live = await routeConsent(true)
     if (!live || version !== revision) return
     await update(true, live)
     if (version + 1 === revision && routed) {

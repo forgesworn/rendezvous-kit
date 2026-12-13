@@ -42,7 +42,7 @@ export function routeRequest(action, body) {
       units: 'kilometers',
     }
   if (action === 'sources_to_targets')
-    return { costing, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 5) }
+    return { costing, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 25) }
   throw Error('Unsupported')
 }
 /** Limit the download to a small part of the regional map. */

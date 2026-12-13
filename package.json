@@ -40,7 +40,7 @@
     "demo": "node scripts/preview.mjs",
     "build:demo": "npm run build && node scripts/build-demo.mjs && node scripts/build-map.mjs && node scripts/offline.mjs",
     "pack:standalone": "node scripts/standalone.mjs && npm pack ./map-kit --ignore-scripts --pack-destination artifacts",
-    "check:map": "node map-kit/test.mjs && node scripts/map-conformance.mjs && node scripts/build-map.mjs --check && node scripts/offline.mjs --check && node scripts/session.test.mjs && node scripts/flows.test.mjs && node scripts/controlled.test.mjs && node scripts/atlas.test.mjs",
+    "check:map": "node map-kit/test.mjs && node scripts/map-conformance.mjs && node scripts/build-map.mjs --check && node scripts/offline.mjs --check && node scripts/session.test.mjs && node scripts/flows.test.mjs && node scripts/controlled.test.mjs && node scripts/atlas.test.mjs && node scripts/build-venues.test.mjs && node scripts/search.test.mjs",
     "check:browser": "node scripts/browser.mjs && node scripts/planning.mjs && node scripts/journeys.mjs && node scripts/rooms.mjs && node scripts/inspect.mjs"
   },
   "dependencies": {

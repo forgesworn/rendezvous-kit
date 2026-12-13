@@ -245,12 +245,15 @@ try {
     await page.locator('#matches button').first().click()
     await el('locate').click()
     await page.locator('.result').first().waitFor()
+    await el('radius').selectOption('0')
     await allow('find')
     await page.waitForFunction(() => document.querySelector('#lookup').textContent.includes('places found'))
     assert.equal(leaks, 0)
     assert.equal(await page.locator('#picked b').count(), 0)
     assert.match(await el('metadata').textContent(), /09:00/)
-    await allow('roads')
+    await el('roads').click()
+    assert.match(await el('disclosure').textContent(), /up to 5 destination/)
+    await page.locator('#consent [value=yes]').click()
     await page.waitForFunction(() =>
       document.querySelector('#status').textContent.includes('Live travel times'),
     )

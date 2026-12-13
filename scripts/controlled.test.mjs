@@ -34,13 +34,21 @@ for (const point of [
   assert.equal(point.search_cutoff, 500)
 assert.equal(routeRequest('route', route).callback, undefined)
 assert.equal(routeRequest('sources_to_targets', { costing, sources: [a], targets: [b] }).targets.length, 1)
+const wide = routeRequest('sources_to_targets', {
+  costing,
+  sources: Array(5).fill(a),
+  targets: Array(25).fill(remote),
+})
+assert.equal(wide.targets.length, 25)
+assert.ok(wide.targets.every((t) => t.search_cutoff === 500))
 for (const [name, req] of [
   ['isochrone', { ...iso, contours: [{ time: 721 }] }],
   ['route', { ...route, costing: 'truck' }],
   ['route', { ...route, locations: [a, { lat: 999, lon: 2 }] }],
   ['route', { ...route, locations: [a] }],
   ['status', {}],
-  ['sources_to_targets', { costing, sources: [a], targets: Array(6).fill(b) }],
+  ['sources_to_targets', { costing, sources: Array(6).fill(a), targets: [b] }],
+  ['sources_to_targets', { costing, sources: [a], targets: Array(26).fill(b) }],
 ])
   assert.throws(() => routeRequest(name, req))
 assert.deepEqual(extractBox({ bbox: [-0.16, 51.49, -0.1, 51.55], maxzoom: 15 }), [-0.16, 51.49, -0.1, 51.55])

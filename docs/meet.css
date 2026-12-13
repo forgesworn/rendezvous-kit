@@ -178,8 +178,22 @@ dialog,
   color: white;
   white-space: nowrap;
 }
-#kind {
+#radius {
   flex: 1;
+}
+#place-pages,
+#range-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0;
+}
+#sheet #place-pages button {
+  min-height: 40px;
+  padding: 0 6px;
+}
+#place-pages button:disabled {
+  color: var(--muted);
+  opacity: 0.55;
 }
 #pin[aria-pressed='true'] {
   color: #167650;

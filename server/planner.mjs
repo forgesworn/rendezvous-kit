@@ -57,8 +57,8 @@ const server = createServer(async (req, res) => {
   if (req.method !== 'POST' || !['/isochrone', '/route', '/sources_to_targets', '/extract'].includes(req.url))
     return fail(404)
   const area = req.url === '/extract'
-  if (active >= 6 || (area && extracting) || !admit(req.headers['x-real-ip'] || 'local', area ? 20 : 1))
-    return fail(429)
+  const ip = req.headers['x-real-ip'] || 'local'
+  if (active >= 6 || (area && extracting) || !admit(ip, area ? 20 : 1)) return fail(429)
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') return fail(415)
   active++
   if (area) extracting = true
@@ -78,7 +78,10 @@ const server = createServer(async (req, res) => {
         .writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length })
         .end(buf)
     }
-    const body = JSON.stringify(routeRequest(req.url.slice(1), data))
+    const request = routeRequest(req.url.slice(1), data)
+    // The first five destinations were already charged at admission.
+    if (request.targets?.length > 5 && !admit(ip, Math.ceil(request.targets.length / 5) - 1)) return fail(429)
+    const body = JSON.stringify(request)
     const out = await fetch('http://127.0.0.1:18572' + req.url, {
       method: 'POST',
       body,

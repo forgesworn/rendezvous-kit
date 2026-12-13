@@ -49,8 +49,10 @@ try {
     await click('add')
   }
   await p.locator('.result').first().waitFor()
+  assert.equal(await el('radius').inputValue(), '0')
   await click('find')
   await p.waitForFunction(() => document.querySelector('#lookup').textContent.includes('places found'))
+  assert.match(await el('lookup').textContent(), /saved map/)
   console.log(await el('lookup').textContent(), (await el('results').textContent()).slice(0, 110))
   await el('desk').evaluate((e) => e.scrollIntoView({ block: 'center' }))
   await shot('harrogate')
@@ -83,6 +85,16 @@ try {
   await p.locator('.close').click()
   await el('desk').evaluate((e) => e.scrollIntoView())
   await shot('night')
+  await click('manual')
+  for (const point of ['53.991,-1.54', '53.996,-1.532']) {
+    await el('coords').fill(point)
+    await click('add')
+  }
+  await p.locator('.result').first().waitFor()
+  await el('radius').selectOption('10000')
+  await click('find')
+  await el('lookup').filter({ hasText: 'places found · 10 km on device' }).waitFor()
+  console.log('Offline search after reload', await el('lookup').textContent())
   await click('settings')
   await click('forget')
   await p.waitForFunction(() => document.getElementById('stored').textContent.includes('Deleted'))

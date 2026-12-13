@@ -45,7 +45,9 @@
       <h2>On your device</h2>
       <p>
         Town search, estimates, manual pins, examples, imported maps, link generation and QR codes run
-        locally. Everyone gets the same road overview file, regardless of the map view. Location is requested
+        locally. Everyone gets the same road overview regardless of the map view. The first on-device venue
+        search downloads a single 4 MB file for Britain and Ireland from this site. The centre, radius,
+        category and name filter stay on the device. Save offline includes the file. Location is requested
         only when you choose it. Your browser and device may use their own positioning services. The separate
         personal estimate clears its input. The planner keeps the group in memory while this page is open.
         Reset clears it. The code example can contain precise starts. Check before copying.
@@ -69,9 +71,9 @@
         <li>
           Streets requests tiles for the areas you view. This can reveal starts as you pan, zoom or add
           people. Turn Streets off to stop. Download this area sends the displayed map bounds. Find places
-          requests up to nine nearby tiles. Search this area uses the map centre after you pan. The planner
-          draws streets from these tiles and filters the names locally. A loaded local archive takes priority
-          for venue search.
+          starts with a 2 km on-device search or uses a map you loaded. Choosing Nearby map tiles requests up
+          to nine tiles after you agree. Search this area uses the same search setting around the map centre
+          after you pan. Live Streets can reveal the area of your results when the map moves.
         </li>
         <li>
           Look up postcode downloads a broad UK postcode area, such as SW, after you agree. The full code is
@@ -79,12 +81,13 @@
           streets, those requests may reveal the selected location.
         </li>
         <li>
-          Road times, reach and directions send the displayed starts, modes, limits and destinations to the
-          router. Approximate starts use area centres. Ask everyone first. Road reach uses the road network
-          and is still an estimate of travel time. Direct estimates ignore roads and barriers. Coverage
-          varies. Changing priorities reuses the times for the checked shortlist in memory. Selecting another
-          place may require a fresh request for detailed directions. Check opening hours and accessibility
-          with the venue.
+          A road comparison sends the displayed starts, modes, limits and up to 25 candidate coordinates to
+          our router. Custom routers and plans with transit use up to five. Directions use the selected
+          destination. Approximate starts use area centres. Ask everyone first. Road reach uses the road
+          network and is still an estimate of travel time. Direct estimates ignore roads and barriers.
+          Coverage varies. Changing priorities reuses the times for the checked shortlist in memory. Selecting
+          another place may require a fresh request for detailed directions. Check opening hours and
+          accessibility with the venue.
         </li>
         <li>
           You can specify other services for this tab. An optional Photon server receives your submitted

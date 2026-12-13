@@ -21,6 +21,9 @@ The supplied extract is the machine-readable map database at map/harrogate.pmtil
 The local overview in map/overview.json.gz is a simplified, machine-readable extract of
 the Protomaps 20261211 basemap. It contains road, water and selected park geometry. Rebuild it with
 scripts/overview.mjs. The decoder is in overview.js.
+The venue directory in map/venues.json.gz is a machine-readable extract of the same basemap
+under ODbL 1.0. Each JSON row holds the name, category, latitude and longitude in hundred-thousandths
+of a degree. Rebuild with node scripts/build-venues.mjs islands.pmtiles docs/map/venues.json.gz.
 Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
 https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.
 UK postcodes from GeoNames GB_full.csv.zip, split into postcode areas.

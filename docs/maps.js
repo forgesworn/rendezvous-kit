@@ -1,4 +1,5 @@
 import { overview, pathsFromTile } from './overview.js'
+import { withinRadius } from './shortlist.js'
 import { home, towns, postcode, fromPack } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
@@ -72,6 +73,20 @@ const region = read('./map/overview.json.gz')
 const cities = read('./map/cities.json.gz')
   .then(unpack)
   .catch(() => [])
+let directory
+/** Every search uses the same public file, even after panning or changing the radius. */
+export async function localVenues(centre, types, metres, signal) {
+  signal.throwIfAborted()
+  directory ??= read('./map/venues.json.gz')
+    .then(unpack)
+    .catch(() => {
+      directory = null
+      throw Error('Could not load the place list. Try again or use a saved map.')
+    })
+  const rows = await directory
+  signal.throwIfAborted()
+  return withinRadius(rows, centre, types, metres)
+}
 export async function localSearch(query) {
   return towns(await cities, query)
 }
@@ -300,7 +315,9 @@ export function installMap(map) {
     gl?.remove()
     gl = null
     file = null
+    if (archive) $('radius').value = '2000'
     archive = null
+    $('radius').dispatchEvent(new Event('input'))
     online = false
     streets(false)
     $('mode-label').textContent = 'On this device'
@@ -323,6 +340,8 @@ export function installMap(map) {
       protocol.add(source.archive)
       lib.addProtocol('pmtiles', protocol.tile)
       archive = source
+      $('radius').value = '0'
+      $('radius').dispatchEvent(new Event('input'))
       file = blob
       const h = source.header
       if (focus)
