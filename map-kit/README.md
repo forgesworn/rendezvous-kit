@@ -11,6 +11,20 @@ const style = mapStyle('archive','night','https://example.org/fonts/{fontstack}/
 
 For repeated route playback use `const at = prepareRoute(path)` and `at(0.5)` for the halfway point by distance. Supply latitude-first points with longitudes unwrapped across the date line. Preparation takes a snapshot and computes cumulative distances in O(n). Each seek uses binary search and clamps the fraction to [0, 1]. For a single point along a route, `routeAt(path, fraction)` remains available. `matchCities(rows, query)` preserves population order within exact names before returning prefix matches.
 
+### Searching a local directory
+
+```js
+import { createNameIndex } from '@forgesworn/map-kit/names'
+
+const places = [{ name: 'City Gallery' }, { name: 'Town Hall' }]
+const find = createNameIndex(places, place => place.name)
+const matches = find('gal cit', { limit: 5 }).map(i => places[i])
+```
+
+Build once and keep the source rows unchanged. The function returns original row indices. It folds case, accents and punctuation, then matches word prefixes in any order. At least one prefix needs two characters. Exact matches come first, then names starting with the whole query, then other matches. Within each class a lower `rank(row, index)` wins. Use a distance as the rank or return `Infinity` to exclude a row. Ties keep input order. The default limit is 6 and the maximum is 100.
+
+The index stores a folded string and one posting per distinct two-character word prefix in each name. It scans the smallest relevant posting list and keeps only the top results. For large directories, build and query it in a worker. This optional JavaScript module has no data, storage or network dependency. The Rust, Wasm, Swift and Kotlin projections are unchanged.
+
 ### Following a road shape
 
 ```js

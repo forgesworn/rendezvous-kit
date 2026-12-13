@@ -1,4 +1,4 @@
-import { address, localSearch, permission, endpoint } from './maps.js'
+import { address, localSearch, localNames, permission, endpoint } from './maps.js'
 import { home, postcode } from './places.js'
 const $ = (id) => document.getElementById(id)
 /** Collapse or expand the map and a touch-draggable results sheet. */
@@ -53,78 +53,114 @@ export function mapControls(map, fit) {
   }
   return () => expand(false)
 }
-/** Town matches never call Photon. Only an explicit search sends text. */
-export function placeControls(add, isActive) {
-  const field = $('where'),
-    results = $('matches'),
-    status = $('guidance')
+/** Keyboard and touch search shared by the group and single-journey forms. */
+export function placeField(field, results, status, { select, hint, change, near, online }) {
   let pending,
-    epoch = 0
-  const format = () =>
-    ($('online').textContent = $('photon').value.trim() ? 'Search address' : 'Look up postcode')
-  $('photon').addEventListener('input', format)
-  let highlighted = -1
+    timer,
+    epoch = 0,
+    highlighted = -1
   function clearOptions() {
     highlighted = -1
     results.replaceChildren()
     field.setAttribute('aria-expanded', 'false')
     field.removeAttribute('aria-activedescendant')
   }
-  const reset = () => {
+  function cancel() {
     epoch++
+    clearTimeout(timer)
     pending?.abort()
-    field.value = ''
     clearOptions()
-    status.textContent = 'Search a town offline or tap the map. Add up to five people.'
   }
-  const draw = (rows) => {
-    clearOptions()
-    field.setAttribute('aria-expanded', String(rows.length > 0))
-    for (const [index, point] of rows.entries()) {
+  function reset() {
+    cancel()
+    field.value = ''
+    status.textContent = hint
+  }
+  function draw(rows, append = false) {
+    if (!append) clearOptions()
+    for (const point of rows) {
       const b = document.createElement('button')
-      b.id = 'town-' + index
+      b.id = results.id + '-' + results.children.length
       b.setAttribute('role', 'option')
       b.setAttribute('aria-selected', 'false')
       b.tabIndex = -1
       b.textContent = point.name
+      if (point.locality) b.dataset.locality = 'true'
       if (point.hint) {
-        const hint = document.createElement('small')
-        hint.textContent = point.hint
-        b.append(hint)
+        const detail = document.createElement('small')
+        detail.textContent = point.hint
+        b.append(detail)
       }
       b.onclick = () => {
-        if (isActive()) {
-          reset()
-          add(point.lat, point.lon, undefined, point.name)
-        }
+        reset()
+        if (point.lookup) point.lookup()
+        else select(point)
       }
       results.append(b)
     }
+    field.setAttribute('aria-expanded', String(!!results.children.length))
   }
   field.oninput = async () => {
-    const key = ++epoch
-    pending?.abort()
+    cancel()
+    change?.()
+    const key = epoch
     const q = field.value.trim()
-    draw([])
     if (q.length < 2) {
-      status.textContent = 'Search a town offline or tap the map. Add up to five people.'
+      status.textContent = hint
       return
     }
-    const rows = await localSearch(q)
+    if (postcode(q)) {
+      status.textContent = $('photon').value.trim()
+        ? 'Search your address service after checking the details.'
+        : 'Look up the postcode area to match the full code on this device.'
+      if (!online)
+        draw([
+          {
+            name: $('photon').value.trim() ? 'Search address' : 'Look up postcode',
+            hint: q.toUpperCase(),
+            lookup: () => {
+              field.value = q
+              lookup()
+            },
+          },
+        ])
+      return
+    }
+    const pair = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/)
+    if (pair && Math.abs(+pair[1]) <= 90 && Math.abs(+pair[2]) <= 180) {
+      draw([{ name: q, lat: +pair[1], lon: +pair[2] }])
+      status.textContent = 'Use these coordinates.'
+      return
+    }
+    status.textContent = 'Searching on this device…'
+    const places = await localSearch(q)
     if (key !== epoch) return
-    draw(rows)
-    status.textContent = rows.length
-      ? 'Local matches · Select a starting point.'
-      : postcode(q)
-        ? 'Choose Look up postcode. The full code stays on this device unless you set an address service.'
-        : 'No local match. Try a nearby town, a UK postcode or a map pin.'
+    draw(places.map((p) => ({ ...p, locality: true })))
+    if (places.length) status.textContent = 'Local matches · Choose a place.'
+    timer = setTimeout(async () => {
+      try {
+        const venues = await localNames(q, near?.())
+        if (key !== epoch) return
+        draw(venues, true)
+        status.textContent = results.children.length
+          ? 'Local matches · Choose a place.'
+          : 'No local match. Try a town, a UK postcode or a map pin.'
+      } catch {
+        if (key === epoch && !places.length)
+          status.textContent = 'Place list unavailable. Try a town or a map pin.'
+      }
+    }, 140)
   }
   field.onkeydown = (e) => {
     if (e.isComposing) return
     const items = [...results.children]
     if (e.key === 'Escape' && (field.value || items.length)) {
       e.preventDefault()
-      reset()
+      if (change) {
+        cancel()
+        field.value = ''
+        change()
+      } else reset()
       return
     }
     if (!items.length) return
@@ -146,7 +182,8 @@ export function placeControls(add, isActive) {
       items[highlighted].scrollIntoView({ block: 'nearest' })
     }
   }
-  $('online').onclick = async () => {
+
+  async function lookup() {
     const q = field.value.trim()
     if (q.length < 2) {
       status.textContent = 'Enter a town, postcode or public address first.'
@@ -154,6 +191,8 @@ export function placeControls(add, isActive) {
       return
     }
     const key = ++epoch
+    clearTimeout(timer)
+    clearOptions()
     pending?.abort()
     pending = new AbortController()
     try {
@@ -189,11 +228,42 @@ export function placeControls(add, isActive) {
       if (key === epoch) status.textContent = 'Address search unavailable. Towns and map pins still work.'
     }
   }
+
+  if (online) online.onclick = lookup
+  return { reset, cancel }
+}
+
+/** A group search adds a traveller. No typed text is sent to an address service without consent. */
+export function placeControls(add, isActive, near) {
+  const field = $('where'),
+    status = $('guidance')
+  const format = () =>
+    ($('online').textContent = $('photon').value.trim() ? 'Search address' : 'Look up postcode')
+  $('photon').addEventListener('input', format)
+  let epoch = 0
+  const box = placeField(field, $('matches'), status, {
+    select(point) {
+      epoch++
+      if (isActive()) add(point.lat, point.lon, undefined, point.name)
+    },
+    hint: 'Search a place offline or tap the map. Add up to five people.',
+    near,
+    online: $('online'),
+  })
+  const reset = () => {
+    epoch++
+    box.reset()
+  }
+  field.addEventListener('input', () => epoch++)
+  field.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') epoch++
+  })
   $('locate').onclick = () => {
     if (!navigator.geolocation) {
       status.textContent = 'Location unavailable. Search a town or tap the map.'
       return
     }
+    box.cancel()
     const key = ++epoch
     status.textContent = 'Finding your position…'
     navigator.geolocation.getCurrentPosition(

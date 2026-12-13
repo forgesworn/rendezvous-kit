@@ -79,3 +79,19 @@ for (const maxTimeMinutes of [1, 12, 120]) {
   }
 }
 console.log('Exact priority previews match the SDK for weights, limits and approximate starts')
+
+import { openDirectory } from '../docs/directory.js'
+import { namedPlaces } from '../docs/lookup.js'
+const cities = JSON.parse(gunzipSync(readFileSync('docs/map/cities.json.gz')))
+const search = await openDirectory(readFileSync('docs/map/venues.json.gz'))
+for (const query of ['British Museum, London', 'British Museum London', 'The British Museum']) {
+  const result = (await namedPlaces(cities, search, query))[0]
+  assert.equal(result?.name, 'British Museum', query)
+  assert.equal(result.lat, 51.51931)
+}
+assert.equal((await namedPlaces(cities, search, 'Tower of London'))[0]?.venueType, 'attraction')
+assert.equal((await namedPlaces(cities, search, 'Edinburgh Castle, Edinburgh'))[0]?.name, 'Edinburgh Castle')
+assert.deepEqual(await namedPlaces(cities, search, 'British Museum, Lond'), [])
+assert.deepEqual(await namedPlaces(cities, search, 'British Museum, Glasgow'), [])
+assert.deepEqual(await namedPlaces(cities, search, 'SW1A 0AA'), [])
+console.log('Local search by landmark, town suffix, area restriction and postcode exclusion passed')

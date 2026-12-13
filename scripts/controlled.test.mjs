@@ -76,3 +76,19 @@ assert.ok(
     .every((p) => p.hint),
 )
 assert.equal(routeRequest('route', route).directions_type, 'instructions')
+
+// London foot journeys can otherwise board a passenger ferry with no timetable.
+for (const [action, body] of [
+  ['route', route],
+  ['isochrone', iso],
+  ['sources_to_targets', { sources: [a], targets: [b] }],
+]) {
+  for (const costing of ['pedestrian', 'bicycle', 'auto']) {
+    const request = routeRequest(action, {
+      ...body,
+      costing,
+      costing_options: { [costing]: { use_ferry: 1, speed: 300 } },
+    })
+    assert.deepEqual(request.costing_options, { [costing]: { use_ferry: 0 } })
+  }
+}

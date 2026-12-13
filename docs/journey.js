@@ -139,8 +139,14 @@ export function openJourney(journey, area) {
   const session = new AbortController()
   const { signal } = session
   const status = (text) => ($('guide-status').textContent = text)
+  let includesFerry = false,
+    remoteRoute = false
   const serviceLabel = (remote) => {
-    $('guide-label').textContent = modes[mode] + (remote ? ' · ForgeSworn' : ' · On this device')
+    remoteRoute = remote
+    $('guide-label').textContent =
+      modes[mode] +
+      (remote ? ' · ForgeSworn' : ' · On this device') +
+      (includesFerry ? ' · Check ferry times' : '')
   }
   serviceLabel(false)
   $('guide-name').textContent = name
@@ -192,6 +198,8 @@ export function openJourney(journey, area) {
     step = 0
     path = next.path
     steps = next.steps
+    includesFerry = steps.some((step) => step.ferry === true)
+    serviceLabel(remoteRoute)
     last = steps.length - 1
     shape = []
     for (const [lat, lon] of path) shape.push([lat, unwrapLongitude(lon, shape.at(-1)?.[1] ?? lon)])

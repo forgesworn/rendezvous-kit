@@ -1,9 +1,13 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'b14b1de8aa0975f0c5'
+const name=prefix+'7b49df60992fcc103e'
 const files=[
   "controls.js",
   "data.html",
+  "direct.css",
+  "direct.js",
+  "directory-worker.js",
+  "directory.js",
   "fonts/fraunces-italic-latin.woff2",
   "fonts/fraunces-latin.woff2",
   "fonts/inter-latin.woff2",
@@ -50,6 +54,7 @@ const files=[
   "lib/types.js",
   "lib/validate.js",
   "lib/venues.js",
+  "lookup.js",
   "map/archive.js",
   "map/cities.json.gz",
   "map/glyphs/0-255.pbf",
@@ -65,6 +70,7 @@ const files=[
   "map/index.js",
   "map/land.json",
   "map/maplibre.js",
+  "map/names.js",
   "map/overview.json.gz",
   "map/tiles.wasm",
   "map/vector.js",

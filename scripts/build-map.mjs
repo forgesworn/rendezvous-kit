@@ -10,7 +10,7 @@ function write(file, data) {
     writeFileSync(root + file, data)
   }
 }
-for (const file of ['index.js', 'archive.js', 'tiles.wasm', 'LICENSE', 'FLOCK-LICENSE'])
+for (const file of ['index.js', 'names.js', 'archive.js', 'tiles.wasm', 'LICENSE', 'FLOCK-LICENSE'])
   write(file, readFileSync('map-kit/' + file))
 const pkg = await build({
   entryPoints: ['scripts/vector.js'],

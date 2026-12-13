@@ -28,6 +28,7 @@
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="meet.css" />
     <link rel="stylesheet" href="journey.css" />
+    <link rel="stylesheet" href="direct.css" />
   </head>
   <body>
     <a class="skip" href="#planner">Skip to planner</a>
@@ -50,6 +51,7 @@
           </p>
           <div class="actions">
             <a id="start" href="#planner" class="primary">Plan a rendezvous <span>↓</span></a>
+            <a id="direct-link" class="text-link" href="#planner">Directions →</a>
             <button id="start-here" class="text-link">◎ Start near me</button>
           </div>
         </div>
@@ -176,9 +178,10 @@
       </section>
       <section class="planner wrap" id="planner" inert aria-busy="true">
         <div class="section-head">
-          <h2>Where shall we meet?</h2>
+          <h2 id="planner-title">Where shall we meet?</h2>
           <div class="tabs">
             <button id="custom" aria-pressed="true">Your group</button
+            ><button id="direct" aria-pressed="false">Directions</button
             ><button id="show" aria-pressed="false">Examples</button>
           </div>
         </div>
@@ -197,6 +200,7 @@
               <span id="provider-credit" hidden><a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
               ><a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
+            <div class="key" id="solo-key" hidden></div>
             <div class="key" id="turn-card" hidden>
               <button id="previous-turn" aria-label="Previous direction">‹</button>
               <div aria-live="polite" aria-atomic="true">
@@ -227,6 +231,85 @@
                 <span class="dot" id="mode-label">On this device</span
                 ><button id="settings">Maps &amp; offline</button>
               </div>
+              <section id="solo" hidden aria-label="Directions">
+                <div class="endpoints">
+                  <div class="endpoint">
+                    <label for="from"><span>A</span>From</label>
+                    <input
+                      id="from"
+                      type="search"
+                      autocomplete="off"
+                      placeholder="Town or place"
+                      maxlength="140"
+                      role="combobox"
+                      aria-controls="from-list"
+                      aria-expanded="false"
+                      aria-autocomplete="list"
+                    />
+                  </div>
+                  <div id="from-list" class="local-results" role="listbox" aria-label="Start matches"></div>
+                  <div class="endpoint">
+                    <label for="to"><span>B</span>To</label>
+                    <input
+                      id="to"
+                      type="search"
+                      autocomplete="off"
+                      placeholder="Destination"
+                      maxlength="140"
+                      role="combobox"
+                      aria-controls="to-list"
+                      aria-expanded="false"
+                      aria-autocomplete="list"
+                    />
+                  </div>
+                  <div
+                    id="to-list"
+                    class="local-results"
+                    role="listbox"
+                    aria-label="Destination matches"
+                  ></div>
+                  <button
+                    id="reverse"
+                    aria-label="Swap start and destination"
+                    title="Swap start and destination"
+                  >
+                    <svg
+                      width="24"
+                      height="24"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M7 20V4L3 8M7 4l4 4m6-4v16l4-4m-4 4-4-4" />
+                    </svg>
+                  </button>
+                </div>
+                <div class="row solo-tools">
+                  <button id="solo-here">◎ Use my location</button><button id="solo-clear">Clear trip</button>
+                </div>
+                <div id="travel-modes" role="group" aria-label="Travel mode">
+                  <button id="by-walk" aria-pressed="true">Walk<strong></strong></button>
+                  <button id="by-cycle" aria-pressed="false">Cycle<strong></strong></button>
+                  <button id="by-drive" aria-pressed="false">Drive<strong></strong></button>
+                </div>
+                <p id="solo-status" role="status"></p>
+                <button id="get-routes" disabled>Compare road routes</button>
+                <button id="start-trip" hidden>Open journey</button>
+                <div id="solo-arrival" hidden>
+                  <label for="solo-time">Arrive by · local time</label>
+                  <input id="solo-time" type="datetime-local" />
+                  <output id="leave-time" for="solo-time"></output>
+                </div>
+                <button id="use-place" hidden>Use this destination for my group</button>
+                <p id="solo-note">
+                  Try a town, a UK postcode or a place name followed by a comma and town. Tap the map to drop
+                  a pin.
+                </p>
+              </section>
               <div id="sample">
                 <label for="scenario">Sample journey</label>
                 <div class="switch">
@@ -252,12 +335,12 @@
                     aria-autocomplete="list"
                     aria-expanded="false"
                     type="search"
-                    placeholder="Town or UK postcode"
+                    placeholder="Town, place or UK postcode"
                     autocomplete="off"
                     maxlength="140"
                   /><button id="locate" aria-label="Use my location" title="Add my location">◎</button>
                 </div>
-                <div id="matches" role="listbox" aria-label="Starting points"></div>
+                <div id="matches" class="local-results" role="listbox" aria-label="Starting points"></div>
                 <div class="links">
                   <button id="online">Look up postcode</button><button id="manual">Coordinates</button>
                 </div>
@@ -269,7 +352,7 @@
                   /><button id="add">Add</button>
                 </div>
                 <p id="guidance" role="status">
-                  Search a town offline or tap the map. Add up to five people.
+                  Search a place offline or tap the map. Add up to five people.
                 </p>
                 <div id="people"></div>
                 <div class="row" id="plus">

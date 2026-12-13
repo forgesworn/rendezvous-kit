@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict'
+import { createNameIndex } from './names.js'
+const names = ['The Gallery', 'Gallery Street', 'Gallery', 'L’École d’Art', 'Gallery', 'Mill & Hall', 'ගම්පහ']
+const find = createNameIndex(names, (name) => name)
+assert.deepEqual(find('Gallery'), [2, 4, 1, 0])
+assert.deepEqual(find('gallery', { rank: (_, i) => -i, limit: 1 }), [4])
+assert.deepEqual(find('gallery', { rank: (_, i) => (i === 1 ? 0 : Infinity) }), [1])
+assert.deepEqual(find('st gal'), [1])
+assert.deepEqual(find("l'ecole d'art"), [3])
+assert.deepEqual(find('MILL and h'), [5])
+assert.deepEqual(find('ගම්පහ'), [6])
+assert.deepEqual(find('alle'), [])
+assert.deepEqual(find('q Z'), [])
+assert.deepEqual(find('   '), [])
+assert.deepEqual(find('🎉'), [])
+assert.throws(() => find('gallery', { limit: Infinity }))
+const xs = Array.from({ length: 2000 }, (_, i) => ['The oak ' + i, i])
+const lookup = createNameIndex(xs, (row) => row[0])
+assert.deepEqual(lookup('oak', { rank: (row) => -row[1], limit: 3 }), [1999, 1998, 1997])
+assert.deepEqual(lookup('oak 1234'), [1234])
+console.log('Prefix matches, accent folding, ranking, exclusions and bounded results passed')
