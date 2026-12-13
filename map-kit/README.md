@@ -40,9 +40,25 @@ Supply uncompressed RVS1 files as immutable Uint8Array values. Data is separate 
 
 Search uses binary search on folded street names. It expands common road suffixes and prefers exact names. Prefixes of four or more characters work for streets. Number searches require the full street and one number of up to six digits with an optional letter. No interpolation is attempted.
 
-The Rust module `streets` exposes `Index::new(&bytes)` and `row(i)` for allocation-free access to labels and point iterators. Both readers check row contents as they are used. Keep the input trusted. The JS search layer handles name folding and ranking. The mobile bindings still expose only tile and segment projections.
+The Rust module `streets` exposes `Index::new(&bytes)` and `row(i)` for allocation-free access to labels and point iterators. Both readers check row contents as they are used. Keep the input trusted. The JS search layer handles name folding and ranking. Use Rust or JavaScript to read street files.
 
 RVS1 begins with the four ASCII magic bytes, a little-endian u32 row count and count + 1 absolute u32 offsets including the end of the file. Rows are ordered by `streetKey`. Each contains a one-byte UTF-8 byte length, the printed label and one or more points. Each point stores three unsigned base-128 varints, least significant group first. The first is zero for a street or 1 + 27 × house number + letter (0 for none, A through Z are 1 through 26). The other two encode zigzag latitude and longitude deltas in hundred-thousandths of a degree relative to the previous point, starting at zero for each row.
+
+### Placing labels on a map
+
+```js
+import { lineLabel, labelBox, overlaps } from '@forgesworn/map-kit/labels'
+
+const pin = labelBox(58, 45, 24, 32)
+const street = lineLabel(-10, 40, 280, 100, 320, 200, 92, 20)
+if (street && !overlaps(street, pin)) {
+  // Draw centred at street.x, street.y with rotation street.angle.
+}
+```
+
+Use screen units from the top left, with y increasing downwards and angles clockwise in radians. Pass two segment endpoints, the viewport width and height, then the measured text width and height including padding. `lineLabel` keeps the whole box in view and the text upright. It returns `null` if there is no room. `labelBox` takes a centre, positive dimensions and an optional angle. Touching edges are allowed. No renderer, font or map data is required.
+
+Rust exposes `labels::line_label`. On mobile, `MapKit.labelFraction` (Kotlin) and `ForgeMapKit.labelFraction` (Swift) take the same eight arguments. Interpolate from the first endpoint to the second by the returned fraction. Skip a missing result. Use `LabelBox.overlaps` for rotated boxes. Invalid boxes return a missing result in the mobile bindings.
 
 ### Following a road shape
 
@@ -63,6 +79,6 @@ The `projectFraction(lat, lon, aLat, aLon, bLat, bLon)` primitive returns the cl
 
 Web Mercator tiles accept zoom 0–24, clip polar latitudes and put +180 in the last tile. Boxes are west, south, east, north. Split wrapped areas before extraction. Use createMapper(wasmBytes) for the Rust projection. The optional archive module accepts the caller's PMTiles and FileSource constructors, saves one local map in OPFS and supports removal. Register a PMTiles Protocol with MapLibre, add the returned archive and supply Noto Sans Regular glyphs. Web styles use OpenMapTiles, local styles use Protomaps vector data. Display the appropriate source credit.
 
-For Android place the arm64 library in jniLibs/arm64-v8a and compile MapKit.kt. Keep the class dev.forgesworn.map.MapKit and its native method name when shrinking. For iOS link the arm64 static library, add its header and module map to Swift import paths and compile MapKit.swift. Use MapKit.tileAt or ForgeMapKit.tileAt with latitude, longitude and zoom. Return values are x and y. The native library supplies segment projection and tile addresses for a renderer such as MapLibre Native. Renderer, tile data and fonts are supplied by the application.
+For Android place the arm64 library in jniLibs/arm64-v8a and compile MapKit.kt. Keep the class dev.forgesworn.map.MapKit and its native method name when shrinking. For iOS link the arm64 static library, add its header and module map to Swift import paths and compile MapKit.swift. Use MapKit.tileAt or ForgeMapKit.tileAt with latitude, longitude and zoom. Return values are x and y. The native library supplies label placement, segment projection and tile addresses for a renderer such as MapLibre Native. Renderer, tile data and fonts are supplied by the application.
 
 Run cargo test in rust, build with cargo build --release --target wasm32-unknown-unknown and copy target/wasm32-unknown-unknown/release/forgesworn_map.wasm to ../tiles.wasm. Run node test.mjs here and node scripts/map-conformance.mjs from the repository root. On a Mac with Xcode, Android NDK, Kotlin, JDK and the Rust targets, run sh scripts/map-mobile.sh from that root.

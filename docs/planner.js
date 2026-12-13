@@ -475,9 +475,10 @@ function add(lat, lon, geohash, origin) {
   update(true)
 }
 map.on('click', (e) => {
+  const place = basemap.backdrop.placeFor(e.originalEvent?.target)
+  const { lat, lng } = place?.point ?? e.latlng.wrap()
   if (direct.active()) {
-    const { lat, lng } = e.latlng.wrap()
-    direct.pin(lat, lng)
+    direct.pin(lat, lng, place?.name)
     return
   }
   if ($('map').classList.contains('preview-route')) {
@@ -485,12 +486,11 @@ map.on('click', (e) => {
     return
   }
   if (custom) {
-    const { lat, lng } = e.latlng.wrap()
     if (pinned) {
-      pinPlace(lat, lng)
+      pinPlace(lat, lng, place?.name)
       return
     }
-    add(lat, lng, undefined, 'Map pin')
+    add(lat, lng, undefined, place?.name ?? 'Map pin')
   }
 })
 $('add').onclick = () => {

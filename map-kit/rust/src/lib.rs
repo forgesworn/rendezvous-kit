@@ -96,3 +96,6 @@ pub extern "system" fn Java_dev_forgesworn_map_MapKit_projection(
 
 /// Borrowed street and house number indexes.
 pub mod streets;
+
+/// Screen-space label placement and overlap tests.
+pub mod labels;

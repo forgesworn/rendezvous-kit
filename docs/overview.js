@@ -1,3 +1,5 @@
+import { drawNames } from './labels.js'
+
 // Geometry only. Both the build and the browser read the same Protomaps layers.
 const green = new Set([
   'forest',
@@ -82,7 +84,9 @@ export function overview(map, file, night, id = 'overview') {
   pane.style.pointerEvents = 'none'
   const canvas = document.createElement('canvas')
   canvas.id = id
-  pane.append(canvas)
+  const pins = document.createElement('div')
+  const places = new WeakMap()
+  pane.append(canvas, pins)
   const cache = new Map()
   let tiles = {},
     neighbourhood = {},
@@ -99,6 +103,7 @@ export function overview(map, file, night, id = 'overview') {
   }
   function draw() {
     const zoom = map.getZoom()
+    pins.replaceChildren()
     canvas.hidden = !enabled || zoom < 5
     if (canvas.hidden) return
     const size = map.getSize(),
@@ -116,6 +121,7 @@ export function overview(map, file, night, id = 'overview') {
     const [paper, water, park, block, road, edge, main] = dark
       ? ['#203828', '#123557', '#27573a', '#354a46', '#587168', '#1a3126', '#c69251']
       : ['#f4f0e4', '#98cfdf', '#bbdcac', '#e6dfd1', '#ffffff', '#d8cfbf', '#ffcd78']
+    const visible = []
     let detail = 0
     for (const z of [8, 12, 15]) {
       if (zoom < z - 2 || (z === 15 && !Object.keys(neighbourhood).length)) continue
@@ -128,6 +134,13 @@ export function overview(map, file, night, id = 'overview') {
           if (!tile) continue
           detail = z
           const data = z === 15 ? tile : paths(key, tile)
+          visible.push({
+            z,
+            x: i * span - origin.x,
+            y: j * span - origin.y,
+            span,
+            rows: z === 15 ? tile.labels : tiles.labels?.[key],
+          })
           ctx.save()
           ctx.translate(i * span - origin.x, j * span - origin.y)
           ctx.scale(span / 4096, span / 4096)
@@ -167,21 +180,52 @@ export function overview(map, file, night, id = 'overview') {
         }
       }
     }
+    drawNames(ctx, map, top, visible, zoom, dark, (box, name, x, y) => {
+      const pin = document.createElement('button')
+      pin.type = 'button'
+      pin.className = 'landmark-pin'
+      pin.setAttribute('aria-label', 'Pin ' + name)
+      pin.title = 'Pin ' + name
+      pin.style.width = box.width + 'px'
+      pin.style.height = box.height + 'px'
+      L.DomUtil.setPosition(pin, top.add([box.x - box.dx, box.y - box.dy]))
+      places.set(pin, { name, point: map.containerPointToLatLng([x, y]).wrap() })
+      pins.append(pin)
+    })
     canvas.dataset.detail = String(detail)
+  }
+  let scheduled = false
+  function redraw() {
+    if (scheduled) return
+    scheduled = true
+    requestAnimationFrame(() => {
+      scheduled = false
+      if (pane.isConnected) draw()
+    })
   }
   file.then((data) => {
     tiles = data
-    if (pane.isConnected) draw()
+    redraw()
   })
-  map.on('moveend resize', draw)
+  map.on('moveend resize', redraw)
+  // Pins and routes can change without the planner moving its viewport.
+  if (id === 'overview')
+    map.on('layeradd layerremove', ({ layer }) => {
+      if (layer instanceof L.Marker || (layer instanceof L.Polyline && !(layer instanceof L.Polygon)))
+        redraw()
+    })
   return {
+    // Resolve the mapped point, independent of which side the label was placed on.
+    placeFor(target) {
+      return enabled && pins.contains(target) ? places.get(target) : undefined
+    },
     show(on) {
       enabled = on
-      draw()
+      redraw()
     },
     replace(area = {}) {
       neighbourhood = area
-      draw()
+      redraw()
     },
   }
 }

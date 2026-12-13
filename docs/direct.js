@@ -91,10 +91,10 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (!ends[target]) fields[target].focus({ preventScroll: true })
     else $('sheet').scrollTop = 0
   }
-  function pin(lat, lon, i = target) {
+  function pin(lat, lon, name, i = target) {
     if (picking) return
     if (viewing !== -1) return finishView()
-    choose(i, { name: lat.toFixed(5) + ', ' + lon.toFixed(5), lat, lon })
+    choose(i, { name: name ?? lat.toFixed(5) + ', ' + lon.toFixed(5), lat, lon })
   }
   const gaps = (trip) => trip.gaps && remainingGaps(trip.journey, trip.gaps)
   const total = (trip) => Math.ceil(trip.durationMinutes) + walkingMinutes(trip.journey)
@@ -314,7 +314,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       pinMarker.getElement()?.classList.toggle('finish', !!i)
       pinMarker.on('dragend', () => {
         const ll = pinMarker.getLatLng().wrap()
-        pin(ll.lat, ll.lng, i)
+        pin(ll.lat, ll.lng, undefined, i)
       })
       const name = document.createElement('span')
       name.textContent = selectedPoint(ends[i]).name
