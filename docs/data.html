@@ -140,6 +140,14 @@
         page stops updates and ends any automatic rerouting permission.
       </p>
       <p>
+        Route map asks before requesting up to 80 map tiles along the planned route, including any walks.
+        With the default map and no local archive open, dl.forgesworn.dev on Hetzner receives your IP and
+        the tile addresses. These can reveal the route. The download stops at 24 MiB of uncompressed map data.
+        Longer journeys use less detail or may exceed the limit. Moving the map, following your location or
+        rerouting requests no extra tiles. Changing a walk clears the route map. Closing the journey discards
+        it unless you choose Save offline.
+      </p>
+      <p>
         Start map on the first walk and Arrival map on the other stages each ask separately before
         requesting a fixed neighbourhood around the planned start or end. With the default map and no local
         archive open, dl.forgesworn.dev on Hetzner receives your IP and up to nine tile addresses per map. Moving the map and following your location request no
@@ -166,7 +174,7 @@
       </p>
       <p>
         Save offline in the journey view keeps the app and one route in this browser, including its start,
-        destination, travel modes, paths and directions for all stages, including any walks. This
+        destination, travel modes, paths and directions for all stages, including any walks. A loaded Route map is saved too. This
         replaces any previously saved journey. Live position updates, group details and invitation keys are
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.
         Choose Maps &amp; offline, then Delete journey to remove it. Delete saved also removes the local map and offline app.

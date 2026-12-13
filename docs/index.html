@@ -673,7 +673,7 @@
         <button id="clear-area" class="wide" hidden>Delete search area</button>
       </details>
       <h3>My offline journey</h3>
-      <p>Save one route from Journeys to use its directions and map without a connection.</p>
+      <p>Choose Route map in a journey to include street detail, then Save offline. You can keep one journey here.</p>
       <div class="links">
         <button id="open-journey">Open journey</button>
         <button id="forget-journey">Delete journey</button>
@@ -792,11 +792,13 @@
         </div>
         <div class="guide-line">
           <div><strong id="guide-left"></strong><span id="guide-time"></span></div>
+          <button id="guide-atlas" hidden>Route map</button>
           <button id="guide-save">Save offline</button>
         </div>
         <progress id="guide-progress" aria-label="Route progress" value="0" max="1"></progress>
         <div class="guide-line">
           <p id="guide-status" role="status"></p>
+          <button id="guide-cancel" hidden>Cancel</button>
           <button id="guide-reroute" hidden>New route</button>
         </div>
         <p id="guide-audio" role="status"></p>

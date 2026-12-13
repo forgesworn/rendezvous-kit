@@ -14,6 +14,7 @@ for (const file of [
   'index.js',
   'labels.js',
   'names.js',
+  'corridor.js',
   'streets.js',
   'archive.js',
   'tiles.wasm',

@@ -15,7 +15,8 @@ import {
 } from './approach.js'
 import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd, accessNote } from './guidance.js'
-import { readJourney, saveJourney, forgetJourney } from './saved.js'
+import { tilePlan, downloadMap, mapLayer } from './route-map.js'
+import { readSavedJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
 
@@ -30,6 +31,8 @@ const buttonIds = [
   'guide-centre',
   'guide-fit',
   'guide-detail',
+  'guide-atlas',
+  'guide-cancel',
   'guide-save',
   'guide-close',
   'guide-check-first',
@@ -45,9 +48,10 @@ export function savedJourneys(basemap) {
   const report = (text) => ($('journey-message').textContent = text)
   $('open-journey').onclick = async () => {
     try {
-      const journey = await readJourney()
+      const { journey, tiles } = await readSavedJourney()
+      const layer = tiles && (await mapLayer(tiles))
       if (!$('options').open) return
-      openJourney(journey, basemap.area())
+      openJourney(journey, basemap.area(), { tiles, layer })
       $('options').close()
       report('')
     } catch {
@@ -87,6 +91,7 @@ function localMap(map, area, signal) {
     }
   }
   map.on('moveend', paint)
+  return layer
 }
 
 // Derive text only from the returned route. Don't request labels for the live viewport.
@@ -146,7 +151,7 @@ function streetLabels(map, shape, steps, arrows) {
 }
 
 /** Preview one journey on a dedicated local map. Position updates are opt-in. */
-export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
+export function openJourney(plan, area, { origin, destination, onWalk, tiles, layer } = {}) {
   const primary = prepareGuide(plan)
   const { name } = plan
   const prepared = { firstWalk: prepareWalk(plan, 'firstWalk'), walk: prepareWalk(plan) }
@@ -187,6 +192,7 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   const backdrop = localMap(map, area, signal)
+  if (layer) backdrop.routeMap(layer)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
   const neighbourhoods = new Map()
   const mapEnd = () => (journey === plan.firstWalk ? 'Start' : 'Arrival')
@@ -320,7 +326,8 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
     frame(whole ? shape : shape.slice(steps[index].index, (steps[index + 1]?.index ?? path.length - 1) + 1))
   }
   function controls(live) {
-    $('guide-detail').hidden = live || neighbourhoods.has(mapEnd()) || !canLoadDetail()
+    $('guide-atlas').hidden = live || !!tiles || !canLoadDetail()
+    $('guide-detail').hidden = live || layer?.zoom === 15 || neighbourhoods.has(mapEnd()) || !canLoadDetail()
     $('guide-detail').textContent = mapEnd() + ' map'
     $('guide-start').textContent =
       plan.firstWalk || plan.walk
@@ -362,6 +369,11 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
     const next = { ...plan, [key]: walk }
     prepared[key] = prepareWalk(next, key)
     plan = next
+    // Walk changes alter the fixed footprint. Never expand it silently.
+    if (tiles) {
+      tiles = layer = undefined
+      backdrop.routeMap()
+    }
     onWalk(key, walk)
     stage(walk ? key : null)
   }
@@ -386,7 +398,21 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
     },
   ]
   function busy(value) {
-    for (const id of ['guide-start', 'guide-save', 'guide-detail', 'guide-road']) $(id).disabled = value
+    $('guide-cancel').hidden = !pending || !value
+    for (const id of [
+      'guide-start',
+      'guide-save',
+      'guide-detail',
+      'guide-atlas',
+      'guide-road',
+      'guide-next',
+      'guide-prev',
+    ])
+      $(id).disabled = value
+    if (!value) {
+      $('guide-next').disabled = step === last
+      $('guide-prev').disabled = step === 0
+    }
     for (const { check, select, remove } of walks) check.disabled = select.disabled = remove.disabled = value
   }
   busy(false)
@@ -418,6 +444,45 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
         const route = await router.computeRoute(request.from, request.to, 'walk', signal)
         const walk = checkedWalk(plan, pin, route, key)
         return () => changeWalk(key, walk)
+      },
+    )
+  }
+  $('guide-cancel').onclick = cancelRequest
+  $('guide-atlas').onclick = async () => {
+    if (!canLoadDetail() || tiles || pending || watch !== undefined) return
+    const planned = plan
+    const area = tilePlan(planned)
+    if (!area)
+      return status('Outside coverage or too far for one route map. Try an end map or a local archive.')
+    const count = area.keys.length
+    const detail = area.zoom === 15 ? 'Street detail. ' : 'This longer route has less detail. '
+    if (
+      !(await permission(
+        'Load a map along this route?',
+        detail +
+          'Request ' +
+          count +
+          ' map tiles for all planned stages, up to 24 MiB. Our Hetzner server at dl.forgesworn.dev sees your IP and tile addresses, which can reveal the route. No live position or map movements. The map lasts until you close the journey unless you choose Save offline.',
+      ))
+    )
+      return
+    if (!canLoadDetail() || tiles || planned !== plan) return
+    await requestExtra(
+      'Loading route map…',
+      'Route map unavailable. Your directions are still here.',
+      async (signal) => {
+        const fixed = await downloadMap(area, signal, (n) =>
+          status('Loading route map · ' + n + ' of ' + count),
+        )
+        const ready = await mapLayer(fixed)
+        return () => {
+          tiles = fixed
+          layer = ready
+          backdrop.routeMap(layer)
+          controls(false)
+          preview(step)
+          status('Route map ready. Step through the turns or save it offline.')
+        }
       },
     )
   }
@@ -687,6 +752,7 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
         'Save this journey offline?',
         'This browser will keep the planner and ' +
           (plan.firstWalk || plan.walk ? 'all stages of this journey' : 'one route') +
+          (tiles ? ' and its route map' : '') +
           ', including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
       ))
     )
@@ -695,7 +761,7 @@ export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
     busy(true)
     status('Saving the planner and this journey…')
     try {
-      await saveJourney(plan)
+      await saveJourney(plan, tiles)
       if (!signal.aborted) status('Saved. Open it from Maps & offline, even without a connection.')
     } catch {
       if (!signal.aborted) status('Could not save. Check available browser storage.')
