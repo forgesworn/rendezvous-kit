@@ -1,3 +1,4 @@
+import { encodeLine } from './route-fixture.mjs'
 import { strict as assert } from 'node:assert'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
@@ -208,6 +209,7 @@ try {
         })
       }
       if (path.endsWith('/route')) {
+        const [start, finish] = JSON.parse(data).locations
         routeCalls++
         if (routeCalls === 3) return route.fulfill({ status: 503 })
         return route.fulfill({
@@ -216,7 +218,10 @@ try {
               summary: { time: 280, length: 1 },
               legs: [
                 {
-                  shape: '??AA',
+                  shape: encodeLine([
+                    start,
+                    routeCalls === 2 ? { ...finish, lat: finish.lat + 0.001 } : finish,
+                  ]),
                   maneuvers: [
                     {
                       instruction: 'Turn left',
@@ -290,6 +295,8 @@ try {
     assert.match(await el('turn-card').textContent(), /2 of 2.*You have arrived/)
     assert.equal(await el('next-turn').isDisabled(), true)
     assert.equal(await page.locator('#steps li button[aria-current]').textContent(), 'You have arrived')
+    assert.match(await page.locator('#steps details').nth(1).textContent(), /111 m at finish/)
+    assert.doesNotMatch(await page.locator('#steps details').nth(1).textContent(), /You have arrived/)
     assert.equal(await page.locator('path.turn-highlight').count(), 1)
     await el('previous-turn').click()
     assert.equal(await page.locator('.turn-arrow').count(), 1)
