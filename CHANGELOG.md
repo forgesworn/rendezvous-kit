@@ -1,3 +1,11 @@
+## 1.26.0 (2026-12-13)
+
+### Features
+
+- plan group journeys around scheduled departures and connections
+
+
+
 ## 1.25.0 (2026-12-13)
 
 ### Features
