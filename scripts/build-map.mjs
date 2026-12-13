@@ -12,6 +12,7 @@ function write(file, data) {
 }
 for (const file of [
   'index.js',
+  'labels.js',
   'names.js',
   'streets.js',
   'archive.js',

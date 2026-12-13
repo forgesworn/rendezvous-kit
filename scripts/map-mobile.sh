@@ -10,6 +10,18 @@ cat > "$out/main.swift" <<'END'
 var count=0
 while let line=readLine(){
  let s=line.split(separator:" ")
+ if s.count == 9 || s.count == 11 {
+    let d = s.map{Double($0)!}
+    if d.count == 9 {
+        let f = ForgeMapKit.labelFraction(d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7]) ?? -1
+        precondition(abs(f-d[8]) < 1e-9)
+    } else {
+        let box = { (i: Int) in ForgeMapKit.LabelBox(x:d[i],y:d[i+1],width:d[i+2],height:d[i+3],angle:d[i+4]) }
+        precondition(box(0).overlaps(box(5)) == (d[10] == 1))
+    }
+    count+=1
+    continue
+ }
  if s.count == 7 {
     let d=s.map{Double($0)!}
     let f=ForgeMapKit.projectFraction(d[0],d[1],d[2],d[3],d[4],d[5])!
@@ -34,6 +46,18 @@ fun main() {
  var count=0
  generateSequence(::readlnOrNull).forEach { line ->
  val s=line.split(" ")
+ if(s.size==9 || s.size==11){
+   val d=s.map{it.toDouble()}
+   if (d.size==9) {
+     val f=MapKit.labelFraction(d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7]) ?: -1.0
+     check(kotlin.math.abs(f-d[8]) < 1e-9)
+   } else {
+     fun box(i:Int)=MapKit.LabelBox(d[i],d[i+1],d[i+2],d[i+3],d[i+4])
+     check(box(0).overlaps(box(5)) == (d[10] == 1.0))
+   }
+   count++
+   return@forEach
+ }
  if(s.size==7){
    val d=s.map{it.toDouble()}
    val f=MapKit.projectFraction(d[0],d[1],d[2],d[3],d[4],d[5])

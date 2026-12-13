@@ -1,6 +1,6 @@
 {
   "name": "@forgesworn/map-kit",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -21,6 +21,8 @@
     "vectors.json",
     "FLOCK-LICENSE",
     "archive.d.ts",
+    "labels.js",
+    "labels.d.ts",
     "names.js",
     "names.d.ts",
     "streets.js",
@@ -39,6 +41,10 @@
     "./streets": {
       "types": "./streets.d.ts",
       "default": "./streets.js"
+    },
+    "./labels": {
+      "types": "./labels.d.ts",
+      "default": "./labels.js"
     },
     "./names": {
       "types": "./names.d.ts",

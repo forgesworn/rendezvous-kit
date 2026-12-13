@@ -975,3 +975,26 @@ body:has(.expanded) {
 #steps button[aria-current] {
   box-shadow: inset 3px 0 var(--red);
 }
+
+/* Keep pointer and keyboard hit areas over the local canvas names. */
+#map .landmark-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 0;
+  min-height: 0;
+}
+#map .landmark-pin:hover,
+#map .landmark-pin:focus-visible {
+  background: #276a9615;
+  outline: 2px solid #276a96;
+}
+#map.preview-route .landmark-pin,
+.picking-door #map .landmark-pin,
+#planner:has(#show[aria-pressed='true']) #map .landmark-pin {
+  display: none;
+}

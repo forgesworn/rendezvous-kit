@@ -219,7 +219,7 @@ try {
     await status(/Arrival map loaded/)
     assert.equal(tiles.length, 10)
     assert.equal(new Set(tiles).size, 10)
-    assert.equal(await el('guide-overview').getAttribute('data-detail'), '15')
+    await page.locator('#guide-overview[data-detail="15"]').waitFor()
     await click('guide-road')
     await click('guide-fit')
     await click('guide-walk')

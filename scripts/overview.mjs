@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib'
 import { VectorTile } from '@mapbox/vector-tile'
 import Pbf from 'pbf'
 import { tileAt } from '../map-kit/index.js'
+import { tileNames } from '../docs/cartography.js'
 import { pathsFromTile } from '../docs/overview.js'
 const keys = new Set()
 const add = (z, x, y) => keys.add([z, x, y].join('/'))
@@ -28,7 +29,8 @@ for (const [lat, lon] of [
   for (const dx of [0, 1]) for (const dy of [0, 1]) add(12, x + dx, y + dy)
 }
 const queue = [...keys],
-  paths = new Map()
+  paths = new Map(),
+  names = new Map()
 async function build() {
   while (queue.length) {
     const key = queue.shift()
@@ -45,7 +47,11 @@ async function build() {
       if (cache) await writeFile(cache, bytes)
     }
     if (!bytes.length) continue
-    const tile = pathsFromTile(new VectorTile(new Pbf(bytes)).layers, +key.split('/')[0])
+    const { layers } = new VectorTile(new Pbf(bytes))
+    const z = +key.split('/')[0]
+    const tile = pathsFromTile(layers, z)
+    const labels = tileNames(layers, z)
+    if (labels.length) names.set(key, labels)
     if (Object.values(tile).some(Boolean)) paths.set(key, tile)
   }
 }
@@ -81,7 +87,13 @@ for (const pathsInTile of paths.values())
     else delete pathsInTile[k]
   }
 const sorted = [...keys].filter((key) => paths.has(key)).map((key) => [key, paths.get(key)])
-const pack = (entries) => gzipSync(JSON.stringify(Object.fromEntries(entries)), { level: 9 })
+// Older clients only look up XYZ keys. Keep their packed geometry intact.
+const pack = (entries) => {
+  const labels = Object.fromEntries(
+    entries.filter(([key]) => names.has(key)).map(([key]) => [key, names.get(key)]),
+  )
+  return gzipSync(JSON.stringify({ ...Object.fromEntries(entries), labels }), { level: 9 })
+}
 const file = pack(sorted)
 for (const level of ['8', '12']) {
   const part = sorted.filter(([key]) => key.startsWith(level + '/'))
