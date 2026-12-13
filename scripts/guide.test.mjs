@@ -62,6 +62,33 @@ assert.equal(at(0.002, 0.002).state, 'following')
 assert.equal(at(0.00184, 0.002, 10).state, 'following')
 assert.equal(at(0.002, 0.002).state, 'following')
 assert.equal(at(0.002, 0.002).state, 'arrived')
+
+// A pair of fixes can be 17 m apart but 24 m apart along two arms of
+// a right-angle turn. Both still fit inside the same 10 m accuracy disc.
+const corner = prepareGuide(saved)
+const past = () => corner.fix(0.00011, 0.002, 10)
+const before = () => corner.fix(0, 0.00189, 10)
+assert.equal(past().step, 2)
+const drift = before()
+assert.equal(drift.step, 2)
+assert.ok(drift.pos.metres < corner.starts[1]) // Keep showing the actual match.
+assert.equal(before().step, 2)
+assert.equal(past().step, 2)
+assert.equal(before().step, 2)
+assert.equal(before().step, 2)
+assert.equal(before().step, 1) // Sustained retracing still restores the turn.
+assert.equal(past().step, 2)
+assert.equal(corner.fix(0, 0.0017, 10).step, 1) // Clear reversal in one sample.
+assert.equal(past().step, 2)
+assert.equal(before().step, 2)
+assert.equal(before().step, 2)
+assert.equal(corner.fix(0, 0, 80).state, 'uncertain')
+assert.equal(before().step, 1)
+// A projection to the road can add several metres to the separation.
+corner.reset()
+assert.equal(corner.fix(0.00014, 0.00196, 10).step, 2)
+assert.equal(corner.fix(0.00004, 0.00186, 10).step, 2)
+assert.equal(corner.fix(0.0001, 0.002, 10).step, 2)
 // The first sample may already be several metres along a short first road.
 const start = prepareGuide({
   ...saved,
@@ -80,6 +107,27 @@ assert.equal(start.fix(0.00001, 0.0001, 10).step, 1)
 const combined = 'Walk east. Then turn left.'
 assert.equal(spokenTurn(combined, 0, false, start.nextTurn(0)), combined)
 assert.equal(spokenTurn('Walk east.', 0, false, start.nextTurn(0)), 'Walk east. Then in 11 metres, Turn left')
+// On a short switchback, a first fix can match the far side while its
+// accuracy still covers the start. Include both departure and first turn.
+const hook = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.00007],
+    [0, 0.00014],
+    [0.00004, 0.00014],
+    [0.00004, 0],
+    [0.001, 0],
+  ],
+  steps: [saved.steps[0], saved.steps[1], { ...saved.steps[2], index: 5 }],
+})
+assert.equal(hook.fix(0.00004, 0.000075, 10).step, 0)
+assert.equal(hook.nextTurn(0).text, 'Turn left')
+assert.equal(hook.fix(0.00004, 0.000075, 10).step, 2)
+hook.reset()
+assert.equal(hook.fix(0.00004, 0.000075, 3).step, 2)
+hook.reset()
+assert.equal(hook.fix(0, 0.00014, 20).step, 1)
 // Parallel arms of a hairpin may be closer than the reported accuracy.
 // Confirm a jump between arms before advancing or replaying a turn.
 const bend = prepareGuide({
@@ -98,6 +146,10 @@ assert.equal(bend.fix(0.00004, 0.0004, 6).step, 1)
 assert.equal(bend.fix(0.00004, 0.00035, 6).step, 2)
 assert.equal(bend.fix(0, 0.00035, 6).step, 2)
 assert.equal(bend.fix(0.00004, 0.0003, 6).step, 2)
+// Returning to the earlier arm must work even with little ground separation.
+assert.equal(bend.fix(0, 0.0003, 6).step, 2)
+assert.equal(bend.fix(0, 0.0003, 6).step, 2)
+assert.equal(bend.fix(0, 0.0003, 6).step, 1)
 // Show the next instruction even if the first road is shorter than eight metres.
 const tiny = prepareGuide({
   ...saved,
