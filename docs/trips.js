@@ -1,11 +1,11 @@
 import { accessGaps, accessNote, roadEnd } from './guidance.js'
-import { walkNote, walkTime } from './approach.js'
+import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
 
 /** Show the checked footpath separately from the road, without drawing a link over any gap. */
-export function drawWalk(layer, path) {
+export function drawWalk(layer, path, first = false) {
   L.polyline(path, { color: 'white', weight: 8, interactive: false }).addTo(layer)
   L.polyline(path, {
-    className: 'final-walk',
+    className: first ? 'first-walk' : 'final-walk',
     color: '#177456',
     weight: 5,
     dashArray: '5 6',
@@ -13,15 +13,9 @@ export function drawWalk(layer, path) {
   }).addTo(layer)
 }
 
-function remainingGaps(route) {
-  const gaps = accessGaps(route)
-  if (route.walk) gaps[1] = 0
-  return gaps
-}
-
 /** Allow for a longer road estimate and round each stage up to a whole minute. */
 export function departureMinutes(estimate, route) {
-  return Math.ceil(Math.max(estimate, route?.durationMinutes ?? 0)) + walkTime(route?.walk)
+  return Math.ceil(Math.max(estimate, route?.durationMinutes ?? 0)) + walkingMinutes(route)
 }
 const $ = (id) => document.getElementById(id)
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -76,11 +70,11 @@ export function departures(points, times, routes, modes, colours, routed) {
     // A matrix cell and a route to the same place can differ slightly.
     const minutes = departureMinutes(times[i], route)
     sub.textContent = [
-      modes[p.mode] + (route?.walk ? ' + walk' : ''),
-      Number.isFinite(route?.distanceKm) ? distance(route.distanceKm + (route.walk?.distanceKm ?? 0)) : '',
+      (route?.firstWalk ? 'Walk + ' : '') + modes[p.mode] + (route?.walk ? ' + walk' : ''),
+      Number.isFinite(route?.distanceKm) ? distance(route.distanceKm + walkingKm(route)) : '',
       minutes + ' min',
-      route?.walk && walkNote(route.walk),
-      route && accessNote(remainingGaps(route)),
+      walkingNotes(route),
+      route && accessNote(remainingGaps(route, accessGaps(route))),
     ]
       .filter(Boolean)
       .join(' · ')
@@ -119,8 +113,8 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     ' min' +
     (Number.isFinite(route.distanceKm) ? ' · ' + distance(route.distanceKm) : '')
   if (route.legs.some((leg) => leg.ferry)) summary.textContent += ' · Includes a ferry. Check sailings.'
-  const gaps = remainingGaps(route)
-  if (route.walk) summary.textContent += ' · ' + walkNote(route.walk)
+  const gaps = remainingGaps(route, accessGaps(route))
+  if (route.firstWalk || route.walk) summary.textContent += ' · ' + walkingNotes(route)
   if (gaps.some(Boolean)) summary.textContent += ' · ' + accessNote(gaps)
   fold.append(summary)
   if (path.length > 1) {
@@ -146,7 +140,7 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     const instruction = document.createElement(shown ? 'button' : 'span')
     instruction.textContent =
       route.walk && leg === route.legs.at(-1)
-        ? 'Road route ends here. Open journey and select Walk for the final directions.'
+        ? 'Road route ends here. Open journey and select Final walk for the last directions.'
         : gaps[1] && leg === route.legs.at(-1)
           ? roadEnd(gaps[1])
           : leg.instruction || leg.streetNames?.join(' / ') || 'No instruction available'

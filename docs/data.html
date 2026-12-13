@@ -113,18 +113,20 @@
         Only Use this destination for my group copies the destination into the group. Saving a journey
         offline keeps a separate copy as described below.
       </p>
-      <h2>The final walk</h2>
+      <h2>Walking to and from a road route</h2>
       <p>
-        If a drive or cycle ends more than 15 metres from the pin, Open journey can offer Check final walk.
-        With your permission the ForgeSworn router on Hetzner receives the planned road endpoint,
-        destination coordinates, walking mode and your IP in one request. The planner accepts a walking
+        For gaps over 15 metres at either end of a drive or cycle, Open journey can offer Check first walk
+        and Check final walk. Each check asks separately before sending your IP, walking mode and two points
+        to the ForgeSworn router on Hetzner. The first walk goes from your planned starting pin to the road
+        start. The final walk goes from the road end to the destination pin. An approximate start stays
+        approximate. The planner accepts a walking
         route only if each end is within 15 metres of its requested point and there is no ferry.
         Check parking, gates and access yourself. A mapped path does not guarantee access.
       </p>
       <p>
-        The walking time counts towards departure times. Route comparisons and the group ranking stay
-        as calculated. At the road endpoint, location updates stop. When ready, select Walk and choose
-        Follow walk to start location guidance again.
+        Each confirmed walk counts towards departure times. Route comparisons and the group ranking stay
+        as calculated. Location updates stop at the end of each stage. When ready, select the next stage
+        and choose Follow walk or Follow road route to start location guidance again.
       </p>
       <h2>Following one journey</h2>
       <p>
@@ -136,9 +138,9 @@
         page stops updates and ends any automatic rerouting permission.
       </p>
       <p>
-        Arrival map asks separately before requesting a fixed neighbourhood around the planned end of
-        the journey. With the default map and no local archive open, dl.forgesworn.dev on Hetzner receives
-        your IP and up to nine tile addresses. Moving the map and following your location request no
+        Start map on the first walk and Arrival map on the other stages each ask separately before
+        requesting a fixed neighbourhood around the planned start or end. With the default map and no local
+        archive open, dl.forgesworn.dev on Hetzner receives your IP and up to nine tile addresses per map. Moving the map and following your location request no
         further tiles. This detail is discarded when you close the journey.
       </p>
       <p>
@@ -162,7 +164,7 @@
       </p>
       <p>
         Save offline in the journey view keeps the app and one route in this browser, including its start,
-        destination, travel modes, paths and directions for both stages if you added a final walk. This
+        destination, travel modes, paths and directions for all stages, including any walks. This
         replaces any previously saved journey. Live position updates, group details and invitation keys are
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.
         Choose Maps &amp; offline, then Delete journey to remove it. Delete saved also removes the local map and offline app.

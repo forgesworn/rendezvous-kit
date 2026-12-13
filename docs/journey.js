@@ -4,9 +4,17 @@ import { overview } from './overview.js'
 import { directionArrow } from './trips.js'
 import { GuidanceCues } from './lib/index.js'
 import { installVoice, spokenTurn } from './voice.js'
-import { checkedWalk, prepareWalk, walkingRequest, walkNote, walkTime } from './approach.js'
+import {
+  checkedWalk,
+  prepareWalk,
+  walkingRequest,
+  walkingNotes,
+  walkingMinutes,
+  walkTime,
+  remainingGaps,
+} from './approach.js'
 import { recoverySession, router, routerAvailable } from './recovery.js'
-import { prepareGuide, roadEnd } from './guidance.js'
+import { prepareGuide, roadEnd, accessNote } from './guidance.js'
 import { readJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -24,6 +32,9 @@ const buttonIds = [
   'guide-detail',
   'guide-save',
   'guide-close',
+  'guide-check-first',
+  'guide-first',
+  'guide-remove-first',
   'guide-check-walk',
   'guide-road',
   'guide-walk',
@@ -53,7 +64,7 @@ export function savedJourneys(basemap) {
   }
 }
 
-// Only a local archive can follow the viewport. A requested arrival map
+// Only a local archive can follow the viewport. A requested start or arrival map
 // is a fixed neighbourhood independent of panning, rerouting and GPS.
 function localMap(map, area, signal) {
   const layer = overview(map, region, () => $('desk').classList.contains('night'), 'guide-overview')
@@ -135,15 +146,15 @@ function streetLabels(map, shape, steps, arrows) {
 }
 
 /** Preview one journey on a dedicated local map. Position updates are opt-in. */
-export function openJourney(plan, area, { destination, onWalk } = {}) {
+export function openJourney(plan, area, { origin, destination, onWalk } = {}) {
   const primary = prepareGuide(plan)
   const { name } = plan
-  let foot = prepareWalk(plan),
-    pending
-  let journey = plan,
-    original = primary,
+  const prepared = { firstWalk: prepareWalk(plan, 'firstWalk'), walk: prepareWalk(plan) }
+  let pending
+  let journey = plan.firstWalk ?? plan,
+    original = prepared.firstWalk ?? primary,
     guide = original,
-    mode = plan.mode
+    mode = journey.mode
   let cues = new GuidanceCues(mode)
   let recovery, spoken, path, steps, last, shape, labels
   const dialog = $('guide')
@@ -177,7 +188,8 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   const backdrop = localMap(map, area, signal)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
-  let detailed = false
+  const neighbourhoods = new Map()
+  const mapEnd = () => (journey === plan.firstWalk ? 'Start' : 'Arrival')
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
   const casing = line([], '#fff', 10)
   const routeLine = line([], '#257965', 6)
@@ -228,9 +240,11 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
   }
   draw(journey, original)
   function endNote(rerouted) {
+    if (journey === plan.firstWalk)
+      return 'First walk ends here. Check access, then select ' + modes[plan.mode] + ' when ready.'
     if (journey.walk)
       return (
-        'Road route ends here. Once stopped, select Walk for the final ' +
+        'Road route ends here. Once stopped, select Final walk for the last ' +
         walkTime(journey.walk) +
         ' min. Check access.'
       )
@@ -253,7 +267,7 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
       until == null ? 'Step ' + (index + 1) : until > 4 ? 'In ' + distance(until) : 'Now'
     $('guide-index').textContent =
       until == null ? 'of ' + steps.length : 'Step ' + (index + 1) + ' of ' + steps.length
-    const short = index === last && (original.endGap || guide.endGap)
+    const short = index === last && (journey === plan.firstWalk || original.endGap || guide.endGap)
     const text = short
       ? endNote(guide !== original)
       : index === last && until !== null
@@ -295,121 +309,147 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
   }
   function preview(index, whole = false) {
     showTurn(index, null, guide.track.lengthMetres - guide.starts[index], guide.times[index])
-    status(
-      plan.walk
-        ? walkNote(plan.walk) +
-            ' · ' +
-            (Math.ceil(primary.times[0]) + walkTime(plan.walk)) +
-            ' min total. Check ' +
-            (plan.mode === 'drive' ? 'parking' : 'cycle parking') +
-            ' and access.'
-        : 'Preview · Use the arrows to check each step.',
-    )
+    const gaps = accessNote(remainingGaps(plan, [plan.startGap, plan.endGap]))
+    const walks = walkingNotes(plan)
+    if (walks) {
+      const minutes = Math.ceil(primary.times[0]) + walkingMinutes(plan)
+      const check = plan.mode === 'drive' ? 'Check parking and access.' : 'Check cycle parking and access.'
+      status(walks + ' · ' + minutes + ' min total. ' + (gaps || check))
+    } else status(gaps || 'Preview · Use the arrows to check each step.')
     map.invalidateSize({ pan: false })
     frame(whole ? shape : shape.slice(steps[index].index, (steps[index + 1]?.index ?? path.length - 1) + 1))
   }
   function controls(live) {
-    $('guide-detail').hidden = live || detailed || !canLoadDetail()
-    $('guide-start').textContent = plan.walk
-      ? 'Follow ' + (journey === plan ? 'road route' : 'walk')
-      : 'Follow my location'
+    $('guide-detail').hidden = live || neighbourhoods.has(mapEnd()) || !canLoadDetail()
+    $('guide-detail').textContent = mapEnd() + ' map'
+    $('guide-start').textContent =
+      plan.firstWalk || plan.walk
+        ? 'Follow ' + (journey === plan ? 'road route' : 'walk')
+        : 'Follow my location'
     $('guide-start').hidden = live
     $('guide-stop').hidden = !live
     $('guide-prev').hidden = $('guide-next').hidden = live
     $('guide-save').hidden = live
     $('guide-centre').hidden = true
-    const check = $('guide-check-walk')
-    check.hidden = live || !onWalk || !walkingRequest(plan, destination) || !routerAvailable()
-    if (!check.hidden) check.textContent = 'Check final walk · ' + plan.endGap + ' m gap'
-    $('guide-legs').hidden = live || !plan.walk
-    if (plan.walk) {
-      $('guide-road').textContent = modes[plan.mode] + ' · ' + Math.ceil(primary.times[0]) + ' min'
-      $('guide-walk').textContent = 'Walk · ' + walkTime(plan.walk) + ' min'
-      $('guide-road').setAttribute('aria-pressed', String(journey === plan))
-      $('guide-walk').setAttribute('aria-pressed', String(journey === plan.walk))
-      $('guide-remove').hidden = !onWalk
+    for (const leg of walks) {
+      const { key, pin, label, gap, check, select, remove } = leg
+      check.hidden = live || !onWalk || !walkingRequest(plan, pin, key) || !routerAvailable()
+      if (!check.hidden) check.textContent = 'Check ' + label.toLowerCase() + ' · ' + gap + ' m gap'
+      select.hidden = !plan[key]
+      remove.hidden = !onWalk || !plan[key]
+      if (plan[key]) {
+        select.textContent = label + '\n' + walkTime(plan[key]) + ' min'
+        select.setAttribute('aria-pressed', String(journey === plan[key]))
+      }
     }
+    $('guide-legs').hidden = live || !(plan.firstWalk || plan.walk)
+    $('guide-road').textContent = modes[plan.mode] + '\n' + Math.ceil(primary.times[0]) + ' min'
+    $('guide-road').setAttribute('aria-pressed', String(journey === plan))
     if (live) map.invalidateSize({ pan: false })
   }
   // Each leg owns its own track, prompts and permission to follow location.
-  function stage(walking) {
+  function stage(key) {
     voice.cancel()
-    journey = walking ? plan.walk : plan
-    original = walking ? foot : primary
+    journey = key ? plan[key] : plan
+    original = key ? prepared[key] : primary
     mode = journey.mode
     cues = new GuidanceCues(mode)
     draw(journey, original)
     controls(false)
     preview(0, true)
   }
-  function changeWalk(walk) {
-    const next = { ...plan, walk }
-    foot = prepareWalk(next)
+  function changeWalk(key, walk) {
+    const next = { ...plan, [key]: walk }
+    prepared[key] = prepareWalk(next, key)
     plan = next
-    onWalk(walk)
-    stage(!!walk)
+    onWalk(key, walk)
+    stage(walk ? key : null)
   }
+  const walks = [
+    {
+      key: 'firstWalk',
+      pin: origin,
+      label: 'First walk',
+      gap: plan.startGap,
+      check: $('guide-check-first'),
+      select: $('guide-first'),
+      remove: $('guide-remove-first'),
+    },
+    {
+      key: 'walk',
+      pin: destination,
+      label: 'Final walk',
+      gap: plan.endGap,
+      check: $('guide-check-walk'),
+      select: $('guide-walk'),
+      remove: $('guide-remove'),
+    },
+  ]
   function busy(value) {
-    for (const id of [
-      'guide-start',
-      'guide-save',
-      'guide-check-walk',
-      'guide-remove',
-      'guide-detail',
-      'guide-road',
-      'guide-walk',
-    ])
-      $(id).disabled = value
+    for (const id of ['guide-start', 'guide-save', 'guide-detail', 'guide-road']) $(id).disabled = value
+    for (const { check, select, remove } of walks) check.disabled = select.disabled = remove.disabled = value
   }
   busy(false)
-  $('guide-road').onclick = () => stage(false)
-  $('guide-walk').onclick = () => stage(true)
-  $('guide-remove').onclick = () => changeWalk(undefined)
-  $('guide-check-walk').onclick = async () => {
-    const request = walkingRequest(plan, destination)
+  $('guide-road').onclick = () => stage()
+  for (const leg of walks) {
+    leg.select.onclick = () => stage(leg.key)
+    leg.remove.onclick = () => changeWalk(leg.key, undefined)
+    leg.check.onclick = () => checkWalk(leg)
+  }
+  async function checkWalk({ key, pin, gap, label }) {
+    const request = walkingRequest(plan, pin, key)
     if (!request || pending || !onWalk || !routerAvailable()) return
+    const first = key === 'firstWalk'
+    const points = first ? 'starting pin and planned road start' : 'planned road endpoint and destination pin'
     if (
       !(await permission(
-        'Check a final walk?',
-        'dl.forgesworn.dev on Hetzner will receive the planned road endpoint, destination pin, walking mode and IP for one request. No live location or group details. A matching walk will be added to this journey. Check access and parking.',
+        'Check ' + label.toLowerCase() + '?',
+        'dl.forgesworn.dev on Hetzner will receive the ' +
+          points +
+          ', walking mode and IP for one request. No live location or group details. A matching walk will be added to this journey. Check access and parking.',
       ))
     )
       return
     if (signal.aborted || !dialog.open || document.hidden || !routerAvailable()) return
     await requestExtra(
-      'Checking the path to your destination…',
-      'Could not confirm a walking connection. Check access across the ' + plan.endGap + ' m gap.',
+      first ? 'Checking the path to the road…' : 'Checking the path to your destination…',
+      'Could not confirm a walking connection. Check access across the ' + gap + ' m gap.',
       async (signal) => {
         const route = await router.computeRoute(request.from, request.to, 'walk', signal)
-        const walk = checkedWalk(plan, destination, route)
-        return () => changeWalk(walk)
+        const walk = checkedWalk(plan, pin, route, key)
+        return () => changeWalk(key, walk)
       },
     )
   }
   $('guide-detail').onclick = async () => {
-    if (!canLoadDetail() || pending || detailed) return
+    const end = mapEnd()
+    const first = end === 'Start'
+    if (!canLoadDetail() || pending || neighbourhoods.has(end)) return
     if (
       !(await permission(
-        'Load an arrival map?',
-        'dl.forgesworn.dev on Hetzner will receive your IP and a fixed area around the planned end of this journey. Up to nine street tiles. No live position or map movements. This detail lasts until you close the journey.',
+        first ? 'Load a start map?' : 'Load an arrival map?',
+        'dl.forgesworn.dev on Hetzner will receive your IP and a fixed area around the planned ' +
+          (first ? 'start' : 'end') +
+          ' of this journey. Up to nine street tiles. No live position or map movements. This detail lasts until you close the journey.',
       ))
     )
       return
-    if (!canLoadDetail()) return
-    const [lat, lon] = (plan.walk ?? plan).path.at(-1)
+    if (!canLoadDetail() || end !== mapEnd()) return
+    const [lat, lon] = first ? plan.firstWalk.path[0] : (plan.walk ?? plan).path.at(-1)
     await requestExtra(
-      'Loading the arrival area…',
-      'Arrival map unavailable. You can still use the overview.',
+      first ? 'Loading the starting area…' : 'Loading the arrival area…',
+      end + ' map unavailable. You can still use the overview.',
       async (signal) => {
         const { detail } = await nearby({ lat, lon }, [], null, signal)
         if (!detail[[15, ...tileAt(lat, lon, 15)].join('/')]) throw Error('Missing centre tile')
         return () => {
-          detailed = true
+          neighbourhoods.set(end, detail)
           $('guide-detail').hidden = true
-          backdrop.replace(detail)
-          if (plan.walk) stage(true)
+          backdrop.replace(Object.assign({}, ...neighbourhoods.values()))
+          if (first) stage('firstWalk')
+          else if (plan.walk) stage('walk')
           else preview(last)
-          status('Arrival map loaded. Street detail stays in this view until you close the journey.')
+          status(end + ' map loaded. Street detail stays in this view until you close the journey.')
         }
       },
     )
@@ -542,14 +582,18 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
       if (update.state === 'uncertain') return lost('Low accuracy. Waiting for a clearer position.')
       const cue = cues.update({ ...update, accuracy }, timestamp)
       if (update.state === 'arrived') {
-        const short = original.endGap || guide.endGap
+        const short = journey === plan.firstWalk || original.endGap || guide.endGap
         const rerouted = guide !== original
         stop()
         preview(last)
         if (short) {
           const note = endNote(rerouted)
           $('guide-turn').textContent = spoken = note
-          status('Road route ended. Location stopped.')
+          status(
+            journey === plan.firstWalk
+              ? 'First walk ended. Location stopped.'
+              : 'Road route ended. Location stopped.',
+          )
           voice.say(note)
         } else {
           status('You have arrived. Location stopped.')
@@ -608,6 +652,7 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
       else $('guide-centre').hidden = false
     }
     recovery = recoverySession(journey, {
+      join: journey === plan.firstWalk ? plan.path[0] : journey.walk?.path[0],
       auto: $('guide-auto'),
       once: $('guide-reroute'),
       current,
@@ -641,7 +686,7 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
       !(await permission(
         'Save this journey offline?',
         'This browser will keep the planner and ' +
-          (plan.walk ? 'both stages of this journey' : 'one route') +
+          (plan.firstWalk || plan.walk ? 'all stages of this journey' : 'one route') +
           ', including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
       ))
     )
@@ -697,7 +742,9 @@ export function openJourney(plan, area, { destination, onWalk } = {}) {
         'left',
         'time',
         'road',
+        'first',
         'walk',
+        'check-first',
         'check-walk',
       ])
         $('guide-' + id).textContent = ''

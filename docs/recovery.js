@@ -25,7 +25,7 @@ export const router = new ValhallaEngine({
 
 // Keep the requested destination stable across detours. Only this traveller's
 // two road coordinates and mode are passed to the routing adapter.
-async function newRoad(journey, sample, signal) {
+async function newRoad(journey, sample, signal, join) {
   const [lat, lon] = journey.path.at(-1)
   const route = await router.computeRoute(
     { lat: sample.lat, lon: sample.lon },
@@ -37,8 +37,8 @@ async function newRoad(journey, sample, signal) {
   const next = journeyFor(route, journey.name, journey.mode)
   const guide = prepareGuide(next)
   if (
-    // A detour must still join the confirmed walking stage.
-    (journey.walk && distanceFromCoords(...next.path.at(-1), ...journey.walk.path[0]) > 15) ||
+    // A detour must still join the next stage.
+    (join && distanceFromCoords(...next.path.at(-1), ...join) > 15) ||
     distanceFromCoords(...next.path.at(-1), lat, lon) > 50 ||
     distanceFromCoords(...next.path[0], sample.lat, sample.lon) > 35
   )
@@ -47,7 +47,10 @@ async function newRoad(journey, sample, signal) {
 }
 
 /** Session-scoped opt-in. The caller supplies only accurate off-route samples. */
-export function recoverySession(journey, { auto, once, current, report, serviceLabel, replace, resetCues }) {
+export function recoverySession(
+  journey,
+  { join, auto, once, current, report, serviceLabel, replace, resetCues },
+) {
   let automatic = false,
     latest,
     pending,
@@ -97,7 +100,7 @@ export function recoverySession(journey, { auto, once, current, report, serviceL
     failed = false
     update()
     try {
-      const { next, guide } = await newRoad(journey, latest, job.signal)
+      const { next, guide } = await newRoad(journey, latest, job.signal, join)
       if (job !== pending || !current()) return
       if (!usable() || guide.track.locate(latest.lat, latest.lon).offsetMetres > 35)
         throw Error('Stale position')
