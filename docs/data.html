@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>What gets shared · Rendezvous Kit</title>
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      article {
+        max-width: 700px;
+        margin: 5vh auto;
+        padding: 20px;
+        line-height: 1.65;
+      }
+      article a {
+        text-decoration: underline;
+      }
+      h1 {
+        font-size: 54px;
+      }
+      h2 {
+        font-size: 30px;
+        margin: 30px 0 15px;
+      }
+      li {
+        margin: 12px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <article>
+      <a href="./">← Back to Rendezvous Kit</a>
+      <h1>What gets shared</h1>
+      <p>
+        The planner is a static site on
+        <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages"
+          >GitHub Pages</a
+        >. GitHub receives ordinary requests for the page, fonts, town list and other assets, including your
+        IP address. No sign-in, analytics or central group database is required.
+      </p>
+      <h2>On your device</h2>
+      <p>
+        Town search, estimates, manual pins, examples, imported maps, link generation and QR codes run
+        locally. Location is requested only when you choose it. Your browser and device may use their own
+        positioning services. The separate personal estimate clears its input. The planner keeps the group in
+        memory while this page is open. Reset clears it. The code example can contain precise starts. Check
+        before copying.
+      </p>
+      <p>
+        Save offline stores a copy of the planner and one map in this browser. Other pages on the same origin
+        can access browser storage. The archive can identify an area. Select Maps &amp; offline, then Delete
+        saved to remove it. Your browser may evict it. Delete any separate downloads, clipboard contents or
+        invitations yourself.
+      </p>
+      <h2>Optional services</h2>
+      <p>
+        Each provider receives your IP and ordinary connection details. The default local map makes no live
+        street, address, venue or route requests. The settings let you change providers for this tab.
+      </p>
+      <ul>
+        <li>
+          Streets sends visible map areas as you move to <a href="https://openfreemap.org/">OpenFreeMap</a> by
+          default. This can reveal a group’s location. Switch Streets off to stop. Find places requests nearby
+          map tiles around the selected destination, or a search box from your Overpass provider. A loaded
+          local archive takes priority. A photo loads only after you agree to contact the image host.
+        </li>
+        <li>
+          Search online sends the submitted query to <a href="https://github.com/komoot/photon">Photon</a> by
+          default. Use public landmarks. Check the returned town and postcode.
+        </li>
+        <li>
+          Live times and directions send displayed starting coordinates, modes and destinations to the routing
+          provider. For approximate starts the planner sends area centres. Ask everyone first. Default road
+          routing uses
+          <a href="https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/">FOSSGIS Valhalla</a
+          >. A configured OpenTripPlanner server receives transit journeys and the meeting time if supplied.
+          Coverage varies. Straight-line estimates ignore roads, barriers and service times. Check opening
+          hours and accessibility with the venue.
+        </li>
+        <li>
+          Fetching an archive sends the map bounds to the extractor you specify. A group relay is optional.
+          Its operator sees the room identifier, connection times, IPs and encrypted messages. Only use
+          servers you trust. Disconnect to stop polling. Other providers may retain their own logs.
+        </li>
+      </ul>
+      <h2>Sharing with friends</h2>
+      <p>
+        Plain area links openly include approximate starts and preferences. An encrypted invitation contains
+        approximate starts, preferences, votes, the shortlist and proposed time. Invitations round the
+        suggested centre to a six-character geohash. Venues, hand-picked pins and confirmed destinations are
+        shared precisely. An approximate area may still identify a home. Confirmed meeting links contain only
+        the destination and time.
+      </p>
+      <p>
+        The decryption key travels in the link fragment. Browsers omit it from the page request. Anyone who
+        gets the full link, including a chat service, extension or clipboard reader with access, can read it.
+        Invitations are shared secrets. They do not verify identities. Group members with the secret can
+        create messages. Use a private channel and verify decisions with the group.
+      </p>
+      <p>
+        Keep the organiser’s tab open. Replies use the invitation key. A fresh invitation starts a new
+        session, so collect outstanding replies first. Already shared copies cannot be revoked. Calendar files
+        and links opened in another app leave this page under your control.
+      </p>
+      <p>
+        <a href="credits.txt">Sources and licences</a> · <a href="https://github.com/forgesworn/rendezvous-kit/security/policy">Contact</a>
+      </p>
+    </article>
+  </body>
+</html>

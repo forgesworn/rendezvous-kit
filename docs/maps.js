@@ -1,0 +1,439 @@
+import { mapStyle, createMapper, tileAt, matchCities } from './map/index.js'
+import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
+
+const $ = (id) => document.getElementById(id)
+export function permission(action, detail) {
+  const dialog = $('consent')
+  $('action').textContent = action
+  $('disclosure').textContent = detail
+  dialog.returnValue = 'no'
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true })
+    dialog.showModal()
+  })
+}
+export function endpoint(id) {
+  let url
+  try {
+    url = new URL($(id).value.trim())
+  } catch {
+    throw Error('Check the URL in Maps & offline.')
+  }
+  if (
+    (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) ||
+    url.username ||
+    url.password ||
+    url.hash
+  )
+    throw Error('Use an HTTPS service without credentials.')
+  return url
+}
+export async function read(url, options = {}) {
+  const res = await fetch(url, {
+    credentials: 'omit',
+    redirect: 'error',
+    ...options,
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)])
+      : AbortSignal.timeout(15000),
+  })
+  if (!res.ok) throw Error('Service unavailable (' + res.status + ').')
+  return res
+}
+let renderer
+function loadRenderer() {
+  if (!renderer)
+    renderer = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = './map/maplibre.js'
+      script.onload = () => resolve(window.maplibregl)
+      script.onerror = () => {
+        renderer = null
+        reject(Error('Map renderer unavailable.'))
+      }
+      document.head.append(script)
+    })
+  return renderer
+}
+const vectors = () => import('./map/vector.js')
+// Serve a compact town list even on static hosts without transfer compression.
+const cities = read('./map/cities.json.gz')
+  .then(async (res) => {
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes))
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    return new Response(stream).json()
+  })
+  .catch(() => [])
+export async function localSearch(query) {
+  return matchCities(await cities, query)
+}
+export async function address(query, signal) {
+  const url = endpoint('photon')
+  url.searchParams.set('q', query)
+  url.searchParams.set('limit', '6')
+  const data = await (await read(url, { signal })).json()
+  return data.features.slice(0, 6).flatMap((f) => {
+    const [lon, lat] = f.geometry?.coordinates || []
+    const { name, housenumber, street, city, postcode, country, state, county } = f.properties || {}
+    const label = [
+      ...new Set(
+        [
+          name,
+          [housenumber, street].filter(Boolean).join(' '),
+          city,
+          county,
+          state,
+          postcode,
+          country,
+        ].filter(Boolean),
+      ),
+    ].join(', ')
+    return Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      Math.abs(lat) <= 90 &&
+      Math.abs(lon) <= 180 &&
+      label
+      ? [{ lat, lon, name: label }]
+      : []
+  })
+}
+const mapper = read('./map/tiles.wasm')
+  .then((res) => res.arrayBuffer())
+  .then(createMapper)
+  .catch(() => ({ tileAt }))
+// Reuse a single bounded neighbourhood for venue searches. No remote fallback
+// for an offline archive. Tiles are decoded in memory and never prefetched.
+export async function nearby(point, types, area, signal) {
+  const { Pbf, VectorTile } = await vectors()
+  let template
+  if (!area) {
+    const source = endpoint('streets')
+    const { tiles } = await (await read(source, { signal })).json()
+    template = tiles[0]
+    if (new URL(template).origin !== source.origin) throw Error('Use a same-origin tile source.')
+  }
+  const z = area ? Math.min(15, area.header.maxZoom) : 14,
+    n = 2 ** z
+  const [cx, cy] = (await mapper).tileAt(point.lat, point.lon, z)
+  const places = new Map()
+  let loaded = 0
+  for (const [dx, dy] of [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+    [1, 1],
+    [-1, -1],
+    [-1, 1],
+    [1, -1],
+  ]) {
+    signal.throwIfAborted()
+    const x = (cx + dx + n) % n,
+      y = cy + dy
+    if (y < 0 || y >= n) continue
+    let bytes
+    if (area) bytes = (await area.archive.getZxy(z, x, y, signal))?.data
+    else {
+      const url = template.replace('{z}', z).replace('{x}', x).replace('{y}', y)
+      try {
+        bytes = await (await read(url, { signal })).arrayBuffer()
+      } catch {
+        signal.throwIfAborted()
+        continue
+      }
+    }
+    if (!bytes) continue
+    loaded++
+    const { layers } = new VectorTile(new Pbf(new Uint8Array(bytes)))
+    const layer = layers.pois || layers.poi
+    if (!layer) continue
+    for (let i = 0; i < layer.length; i++) {
+      const f = layer.feature(i),
+        p = f.properties
+      const name = p.name || p['name:en']
+      const type = [p.kind, p.kind_detail, p.subclass, p.class].find((t) => types.includes(t))
+      if (f.type !== 1 || !type || typeof name !== 'string') continue
+      const [lon, lat] = f.toGeoJSON(x, y, z).geometry.coordinates
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
+        continue
+      places.set(name + lon.toFixed(4) + ',' + lat.toFixed(4), {
+        name: name.slice(0, 100),
+        venueType: type,
+        lat,
+        lon,
+      })
+    }
+    if (places.size >= 60) break
+  }
+  if (!loaded)
+    throw Error(
+      area
+        ? 'Outside this archive. Load a map for the meeting area.'
+        : 'Map tiles unavailable. Try again later or pin a place.',
+    )
+  return [...places.values()]
+}
+export function installMap(map) {
+  let background,
+    archive,
+    file,
+    gl,
+    serial = 0,
+    night = false,
+    online = false
+  const labels = L.layerGroup()
+  const frame = $('basemap')
+  const message = (text) => ($('stored').textContent = text)
+  const streets = (enabled) => $('tiles').setAttribute('aria-pressed', String(enabled))
+  const note = (text) => ($('map-note').textContent = text)
+  map.createPane('land').style.zIndex = '150'
+  map.getPane('land').style.pointerEvents = 'none'
+  const landStyle = () => ({
+    color: night ? '#486353' : '#adc5a9',
+    weight: 1,
+    fillColor: night ? '#203828' : '#f6edd7',
+    fillOpacity: 1,
+  })
+  const land = read('./map/land.json')
+    .then((res) => res.json())
+    .catch(() => null)
+  const redraw = async () => {
+    labels.clearLayers()
+    const rows = await cities
+    if (gl) return
+    const bounds = map.getBounds(),
+      taken = []
+    for (const [name, , lat, lon] of rows) {
+      if (!bounds.contains([lat, lon])) continue
+      const p = map.latLngToContainerPoint([lat, lon])
+      if (p.x > map.getSize().x - 85 || p.y < 48 || p.y > map.getSize().y - 48) continue
+      if (taken.some((q) => Math.abs(q.x - p.x) < 105 && Math.abs(q.y - p.y) < 42)) continue
+      const tag = document.createElement('span')
+      tag.textContent = name
+      const icon = L.divIcon({ className: 'town', iconSize: [1, 1], html: tag })
+      L.marker([lat, lon], { icon, interactive: false, pane: 'land', keyboard: false }).addTo(labels)
+      taken.push(p)
+      if (taken.length >= 38) break
+    }
+  }
+  function world() {
+    labels.addTo(map)
+    if (background) background.setStyle(landStyle()).addTo(map)
+    redraw()
+  }
+  land.then((data) => {
+    if (!data) return
+    background = L.geoJSON(data, { interactive: false, style: landStyle, pane: 'land' })
+    if (!gl) world()
+  })
+  function sync() {
+    if (!gl) return
+    const { lat, lng } = map.getCenter()
+    gl.jumpTo({ center: [lng, lat], zoom: Math.max(0, map.getZoom() - 1) })
+  }
+  map
+    .on('move', sync)
+    .on('moveend', redraw)
+    .on('resize', () => {
+      gl?.resize()
+      sync()
+    })
+  function close() {
+    serial++
+    delete frame.dataset.ready
+    gl?.remove()
+    gl = null
+    file = null
+    archive = null
+    online = false
+    streets(false)
+    $('mode-label').textContent = 'On this device'
+    $('desk').classList.remove('has-vector')
+    $('credits').hidden = true
+    world()
+    note('Local map · Towns and straight-line estimates only.')
+  }
+  async function show(blob, focus = true) {
+    close()
+    const mine = serial
+    const [lib, tools] = await Promise.all([loadRenderer(), vectors()])
+    if (mine !== serial) return
+    const source = blob ? await openArea(blob, tools) : null
+    if (mine !== serial) return
+    if (source) {
+      lib.removeProtocol('pmtiles')
+      const protocol = new tools.Protocol()
+      protocol.add(source.archive)
+      lib.addProtocol('pmtiles', protocol.tile)
+      archive = source
+      file = blob
+      const h = source.header
+      if (focus)
+        map.fitBounds(
+          [
+            [h.minLat, h.minLon],
+            [h.maxLat, h.maxLon],
+          ],
+          { animate: false, maxZoom: 15 },
+        )
+    }
+    const url = source ? '' : endpoint('streets').href
+    const style = mapStyle(
+      source ? 'archive' : 'web',
+      night ? 'night' : 'day',
+      new URL('map/glyphs/', location.href).href + '{fontstack}/{range}.pbf',
+      url,
+    )
+    const { lng, lat } = map.getCenter()
+    const view = new lib.Map({
+      container: frame,
+      interactive: false,
+      style,
+      center: [lng, lat],
+      zoom: Math.max(0, map.getZoom() - 1),
+      attributionControl: false,
+      fadeDuration: 0,
+      renderWorldCopies: true,
+      transformRequest: (resource) => {
+        if (resource.startsWith('pmtiles://local.pmtiles')) return { url: resource }
+        if (resource.startsWith(new URL('map/glyphs/', location.href).href))
+          return { url: resource.replace(/Noto(?:%20| )Sans(?:%20| )Regular\//, '') }
+        if (!source && new URL(resource).origin === new URL(url).origin)
+          return { url: resource, credentials: 'omit' }
+        throw Error('Unexpected map origin')
+      },
+    })
+    gl = view
+    online = !source
+    labels.remove()
+    background?.remove()
+    $('desk').classList.add('has-vector')
+    $('mode-label').textContent = source ? 'Offline streets' : 'Live streets'
+    $('credits').hidden = false
+    $('provider-credit').hidden = !!source
+    streets(true)
+    sync()
+    note(
+      source
+        ? 'Local vector archive · Street and place coverage is limited to the saved area.'
+        : 'Street tiles from ' + new URL(url).host + ' · Turn Streets off to stop sharing the view.',
+    )
+    view.on('error', (e) => {
+      if (view !== gl || String(e.error).includes('glyph')) return
+      note('Some street details are unavailable. You can still use the pins.')
+    })
+    view.on('idle', () => {
+      if (view === gl) frame.dataset.ready = String(mine)
+    })
+    return true
+  }
+  $('settings').onclick = () => $('options').showModal()
+  $('private').onclick = () => {
+    close()
+    $('options').close()
+  }
+  $('tiles').onclick = async () => {
+    if (gl) {
+      close()
+      return
+    }
+    try {
+      const host = endpoint('streets').host
+      if (
+        !(await permission(
+          'Show live streets?',
+          host +
+            ' will see your IP and the map areas you view, including when you add or move people. Turn Streets off to stop. For local maps use Maps & offline.',
+        ))
+      )
+        return
+      await show()
+    } catch {
+      close()
+      note('Unable to load streets. Check the service and WebGL support.')
+    }
+  }
+  $('night').onclick = async () => {
+    night = !night
+    $('desk').classList.toggle('night', night)
+    $('night').setAttribute('aria-pressed', String(night))
+    if (gl) {
+      try {
+        await show(file, false)
+      } catch {
+        close()
+      }
+    } else world()
+  }
+  async function showFile(blob) {
+    if (!blob) throw Error('No saved map yet.')
+    let loaded
+    try {
+      loaded = await show(blob)
+    } catch (e) {
+      close()
+      throw e
+    }
+    if (loaded) {
+      message('Loaded ' + (blob.size / 1e6).toFixed(1) + ' MB. Choose Save offline to keep it.')
+      $('options').close()
+    }
+  }
+  const run = (fn) => async () => {
+    try {
+      message('Working…')
+      await fn()
+    } catch (e) {
+      message(e.message || 'Map unavailable. Try another file.')
+    }
+  }
+  $('town').onclick = run(async () => showFile(await (await read('map/harrogate.pmtiles')).blob()))
+  $('archive').onchange = run(async () => {
+    const blob = $('archive').files[0]
+    $('archive').value = ''
+    await showFile(blob)
+  })
+  $('save').onclick = run(async () => {
+    if (!file) throw Error('First load a local map or the Harrogate archive.')
+    const blob = file
+    if (!navigator.serviceWorker) throw Error('Offline use needs a browser with service workers.')
+    await navigator.serviceWorker.register('./offline.js')
+    const registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((_, reject) => setTimeout(() => reject(Error('Offline installation timed out.')), 60000)),
+    ])
+    if (!registration.active) throw Error('Offline planner unavailable.')
+    await saveArea(blob)
+    message('Saved the planner and map. Reopen this address and choose Open saved.')
+  })
+  $('load').onclick = run(async () => showFile(await savedArea()))
+  $('forget').onclick = run(async () => {
+    const scope = new URL('./', location.href).href
+    const reg = await navigator.serviceWorker?.getRegistration(scope)
+    if (reg?.scope === scope) await reg.unregister()
+    for (const key of await caches.keys()) if (key.startsWith('rendezvous-shell:')) await caches.delete(key)
+    await forgetArea()
+    if (file) close()
+    message('Deleted offline planner and map.')
+  })
+  $('extract').onclick = run(async () => {
+    const b = map.getBounds()
+    if (
+      Math.abs(b.getEast() - b.getWest()) > 0.5 ||
+      Math.abs(b.getNorth() - b.getSouth()) > 0.5 ||
+      b.getWest() < -180 ||
+      b.getEast() > 180
+    )
+      throw Error('Zoom into a smaller area on one side of the date line.')
+    const res = await read(endpoint('extractor'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], maxzoom: 15 }),
+    })
+    await showFile(await res.blob())
+  })
+  return { close, area: () => archive, live: () => online }
+}

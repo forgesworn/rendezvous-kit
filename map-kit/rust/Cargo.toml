@@ -1,0 +1,16 @@
+[package]
+name = "forgesworn-map"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/forgesworn/rendezvous-kit"
+license = "MIT"
+description = "Allocation-free Web Mercator XYZ tile addressing"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
+opt-level = 3

@@ -1,7 +1,23 @@
-Inter and Fraunces typefaces — see fonts/Inter-OFL.txt and fonts/Fraunces-OFL.txt
-Leaflet 1.9.4 — see leaflet/LICENSE
-geohash-kit — see lib/geohash/LICENSE
-Map data © OpenStreetMap contributors https://www.openstreetmap.org/copyright
-The live route view uses MapLibre GL JS, OpenFreeMap and OpenStreetMap.
-The folded map is an original illustration. The twelve sample trips use illustrative venue and journey data.
-@forgesworn/qr — see lib/qr/LICENSE
+Rendezvous Kit and @forgesworn/map-kit are MIT licensed. See map/LICENSE.
+Offline archive handling, bounding boxes and night colours adapted from ForgeSworn Flock (map/FLOCK-LICENSE).
+Inter and Fraunces typefaces — fonts/Inter-OFL.txt and fonts/Fraunces-OFL.txt
+Noto Sans Regular glyphs from https://github.com/protomaps/basemaps-assets — map/glyphs/Noto-OFL.txt
+Leaflet 1.9.4 — leaflet/LICENSE
+geohash-kit — lib/geohash/LICENSE
+@forgesworn/qr — lib/qr/LICENSE
+MapLibre GL JS — map/maplibre-LICENSE.txt
+PMTiles, fflate, @mapbox/vector-tile, @mapbox/point-geometry and pbf — map/vector-LICENSE.txt
+
+Town names and coordinates from GeoNames cities15000, sorted and abridged. Retrieved 13 December 2026.
+https://download.geonames.org/export/dump/ CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+World land outlines from Natural Earth at 1:110m, with feature metadata removed. Public domain.
+https://www.naturalearthdata.com/
+
+Street data © OpenStreetMap contributors https://www.openstreetmap.org/copyright
+ODbL 1.0 https://opendatacommons.org/licenses/odbl/1-0/
+Contribute or report a map error at https://www.openstreetmap.org/fixthemap
+Harrogate vector data from Protomaps https://protomaps.com/ via Flock.
+The supplied extract is the machine-readable map database at map/harrogate.pmtiles.
+Online streets and venue tiles from OpenFreeMap https://openfreemap.org/ © OpenMapTiles https://openmaptiles.org/
+Optional live search uses Photon. Optional default road routes use FOSSGIS Valhalla.
+The folded map is an original illustration. The twelve examples use illustrative venue and journey data.

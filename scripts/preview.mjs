@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
-const port = 48162
+const port = Number(process.env.PREVIEW_PORT || 48162)
 const host = '127.0.0.1'
 const root = await realpath('docs')
 const mime = {
@@ -13,6 +13,9 @@ const mime = {
   '.json': 'application/json',
   '.jpg': 'image/jpeg',
   '.png': 'image/png',
+  '.wasm': 'application/wasm',
+  '.pbf': 'application/x-protobuf',
+  '.pmtiles': 'application/octet-stream',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
 }

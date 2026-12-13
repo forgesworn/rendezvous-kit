@@ -6,7 +6,7 @@
 //   node docs/regenerate-scenarios.js
 //
 // Environment variables:
-//   VALHALLA_URL   — Valhalla server URL (default: https://routing.trotters.cc)
+//   VALHALLA_URL   — Valhalla server URL (required)
 //   L402_TOKEN     — L402 auth token as "macaroon:preimage" (optional)
 //   SCENARIO       — regenerate only one scenario by filename, e.g. "bristol" (optional)
 
@@ -23,7 +23,8 @@ const { ValhallaEngine, intersectPolygonsAll, searchVenues } = await import(
 
 // --- Configuration ---
 
-const VALHALLA_URL = process.env.VALHALLA_URL || 'https://routing.trotters.cc'
+const VALHALLA_URL = process.env.VALHALLA_URL
+if (!VALHALLA_URL) throw Error('Set VALHALLA_URL to your own server')
 const L402_TOKEN = process.env.L402_TOKEN || ''
 const SCENARIO_FILTER = process.env.SCENARIO || ''
 

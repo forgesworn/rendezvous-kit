@@ -25,9 +25,11 @@ jobs:
       - run: npm test
 
       - run: node scripts/conformance.mjs
+      - run: npm run check:map
+      - run: cargo test --manifest-path map-kit/rust/Cargo.toml --locked
       - run: npm run pack:standalone
       - name: Check the playground on desktop and mobile
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright@1.65.0
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" node scripts/browser.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" npm run check:browser
