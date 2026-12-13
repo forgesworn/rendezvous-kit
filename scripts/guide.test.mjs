@@ -29,6 +29,29 @@ let update = at(0, 0.001)
 assert.equal(update.step, 1)
 assert.ok(Math.abs(update.until - 111) < 1)
 assert.ok(Math.abs(update.minutes - 5.5) < 0.01)
+// Sparse fixes can jump straight from departure to a junction.
+guide.reset()
+assert.equal(at(0, 0).step, 0)
+assert.equal(at(0, 0.002).step, 1)
+assert.equal(at(0.00001, 0.002).step, 1)
+assert.equal(at(0.00001, 0.002).until, 0)
+assert.equal(at(0.00004, 0.002).step, 2)
+// Show the next instruction even if the first road is shorter than eight metres.
+const tiny = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.00002],
+    [0, 0.00004],
+    [0.00006, 0.00004],
+  ],
+})
+assert.equal(tiny.fix(0, 0, 5).step, 0)
+assert.equal(tiny.fix(0, 0.00003, 5).step, 1)
+assert.equal(tiny.fix(0, 0.00003, 5).state, 'following')
+assert.equal(tiny.fix(0.000025, 0.00004, 5).step, 2)
+assert.equal(tiny.fix(0.00006, 0.00004, 5).state, 'following')
+assert.equal(tiny.fix(0.00006, 0.00004, 5).state, 'arrived')
 assert.equal(at(0.0002, 0.002, 100).state, 'uncertain')
 assert.equal(at(0.001, 0.001).state, 'away')
 assert.equal(at(0.0002, 0.002).step, 2)
