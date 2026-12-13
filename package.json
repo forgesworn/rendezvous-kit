@@ -50,7 +50,7 @@
     "@forgesworn/qr": "0.3.17",
     "@mapbox/vector-tile": "2.0.4",
     "esbuild": "0.28.2",
-    "maplibre-gl": "5.20.2",
+    "maplibre-gl": "5.24.1",
     "pbf": "4.0.1",
     "pmtiles": "4.4.1",
     "typescript": "^6.0.2",
