@@ -4,6 +4,7 @@ import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { journeyFor } from './guidance.js'
 import { openJourney, savedJourneys } from './journey.js'
+import { transitStages, transitPlayback } from './transit.js'
 import { walkTime } from './approach.js'
 import { departureMinutes, departures, directionArrow, drawWalk, recordMatrix, routeSteps } from './trips.js'
 import { mapControls, placeControls, sections } from './controls.js'
@@ -288,7 +289,8 @@ function fit(reach = false) {
     const extent = L.latLngBounds(locations.map(ll))
     for (const parts of paths)
       if (parts) {
-        for (const point of parts.road) extent.extend(point)
+        for (const point of parts.road ?? []) extent.extend(point)
+        for (const stage of parts.stages ?? []) for (const point of stage) extent.extend(point)
         for (const point of parts.foot ?? []) extent.extend(point)
       }
     map.fitBounds(extent, {
@@ -644,10 +646,21 @@ function drawPeople() {
   })
 }
 
+function timedRoutes(choice) {
+  const routes = shapes.get(choice?.venue)
+  if (!choice || !routed || !checked || routes || !points.some((p) => p.mode === 'public_transit'))
+    return routes
+  // A comparison has times even before the user requests detailed shapes.
+  return points.map((p) => {
+    if (p.mode !== 'public_transit') return null
+    const timetable = checked.matrix.schedule(approximate(p), choice.venue)
+    return timetable ? { timetable } : null
+  })
+}
 function refreshDepartures() {
   const current = ranked[selected]
   $('arrive-by').value = $('when').value
-  departures(points, current && effectiveTimes(current), shapes.get(current?.venue), modes, colours, routed)
+  departures(points, current && effectiveTimes(current), timedRoutes(current), modes, colours, routed)
 }
 $('arrive-by').onchange = () => {
   $('when').value = $('arrive-by').value
@@ -941,6 +954,9 @@ async function update(refit = false, live = null, reuse = false) {
   $('jump').hidden = !custom || points.length < (meeting ? 1 : 2)
   $('jump-starts').textContent = meeting ? 'My start' : 'Starts · ' + points.length
   $('jump-trips').disabled = true
+  $('roads').textContent = points.some((p) => p.mode === 'public_transit')
+    ? 'Compare journeys'
+    : 'Compare road routes'
   $('roads').disabled = true
   searchRequest?.abort()
   action?.abort()
@@ -1292,7 +1308,10 @@ function resetPlayer() {
   playing = false
   animation.clearLayers()
   travellers.length = 0
-  $('play').textContent = custom && $('when').value ? '▷ Arrive together' : '▷ Play journeys'
+  $('play').textContent =
+    custom && $('when').value && !points.some((p) => p.mode === 'public_transit')
+      ? '▷ Arrive together'
+      : '▷ Play journeys'
   $('clock').textContent = '0 min'
   $('progress').value = 0
   $('progress').disabled = $('play').disabled = !ranked.length
@@ -1304,14 +1323,16 @@ function seek(value) {
   const end = ll(choice.venue)
   const arrival = custom ? Date.parse($('when').value) : NaN
   const dated = Number.isFinite(arrival)
-  const routes = shapes.get(choice.venue)
+  const routes = timedRoutes(choice)
   const times = effectiveTimes(choice).map((t, i) =>
-    dated || routes?.[i]?.firstWalk || routes?.[i]?.walk ? departureMinutes(t, routes?.[i]) : t,
+    dated || routes?.[i]?.timetable || routes?.[i]?.firstWalk || routes?.[i]?.walk
+      ? departureMinutes(t, routes?.[i])
+      : t,
   )
   const longest = Math.max(...times)
   const time = value * longest
   $('clock').textContent = dated
-    ? playbackClock.format(arrival - Math.round(longest - time) * 60000)
+    ? playbackClock.format(arrival - Math.round((longest - time) * 60000))
     : time.toFixed(1) + ' min'
   $('progress').value = Math.round(value * 1000)
   for (const [i, p] of points.entries()) {
@@ -1327,7 +1348,14 @@ function seek(value) {
     const fraction = value === 1 ? 1 : Math.min(1, elapsed / Math.max(0.01, duration))
     const path = leaving ? paths[i]?.first : arriving ? paths[i]?.foot : paths[i]?.road
     if (path && !samplers.has(path)) samplers.set(path, prepareRoute(path))
-    const position = path ? samplers.get(path)(fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
+    const timetable = routes?.[i]?.timetable
+    if (timetable && !samplers.has(timetable))
+      samplers.set(timetable, transitPlayback(timetable, paths[i]?.stages, start, end))
+    const position = timetable
+      ? samplers.get(timetable)(moving)
+      : path
+        ? samplers.get(path)(fraction)
+        : start.map((x, j) => x + (end[j] - x) * fraction)
     const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(moving, p.maxTimeMinutes)) / 60
     if (travellers[i]) {
       travellers[i].pin.setLatLng(position)
@@ -1396,20 +1424,24 @@ function explain() {
     .filter((p, i) => times[i] === longest)
     .map((p) => p.label)
     .join(' and ')
+  const scheduled = timedRoutes(choice)?.some((route) => route?.timetable)
   $('reason').textContent =
     choice.venue.name +
     ' · ' +
     who +
     ' ' +
-    (times.filter((v) => v === longest).length > 1 ? 'travel' : 'travels') +
-    ' longest at ' +
+    (scheduled
+      ? '· Longest time including waits '
+      : (times.filter((v) => v === longest).length > 1 ? 'travel' : 'travels') + ' longest at ') +
     longest +
     ' min. ' +
     times.reduce((n, t) => n + t, 0).toFixed(1) +
     ' min in total. ' +
-    (paths.some(Boolean)
-      ? 'Playback follows available routes at an average speed.'
-      : 'Playback uses direct lines and estimated reach.')
+    (scheduled
+      ? 'Playback uses timetable times and pauses for connections. A dashed line between pins is a direct estimate.'
+      : paths.some(Boolean)
+        ? 'Playback follows available routes at an average speed.'
+        : 'Playback uses direct lines and estimated reach.')
   let bestByPriority = comparisons.get(pool)
   if (!bestByPriority) {
     bestByPriority = priorityWinners(pool, points, Object.keys(strategies))
@@ -1751,7 +1783,9 @@ $('roads').onclick = async () => {
     if (version + 1 === revision && routed) {
       $('lookup').textContent = roadReach
         ? 'Road reach · Valhalla followed the street network for each time limit.'
-        : 'Road times available. Reach is still estimated for this group.'
+        : points.some((p) => p.mode === 'public_transit')
+          ? 'Timetable times available. Reach is still estimated for this group.'
+          : 'Road times available. Reach is still estimated for this group.'
       jumpTo('trips')
       await directions(live)
     }
@@ -1796,7 +1830,12 @@ function paintRoutes(routes) {
         $('timing-note').textContent = 'No continuous route to follow. Use the directions below.'
       }
     }
-    const fold = routeSteps(route, path, title, colours[i], focusRoute, follow)
+    const stages = route.timetable ? transitStages(route, ll, journeys, colours[i]) : undefined
+    if (stages) {
+      paths[i] = { stages }
+      if (stages.every((stage) => stage.length)) journeys.removeLayer(lines[i])
+    }
+    const fold = routeSteps(route, path, title, colours[i], focusRoute, follow, stages)
     fold.open = !steps.querySelector('details')
     steps.append(fold)
     if (path.length > 1) {
@@ -1863,7 +1902,9 @@ async function directions(approved) {
     shapes.set(best.venue, routes)
     if (meeting) {
       routed = true
-      best.travelTimes[points[0].label] = Math.ceil(routes[0].durationMinutes)
+      best.travelTimes[points[0].label] = Math.ceil(
+        routes[0].timetable?.requiredMinutes ?? routes[0].durationMinutes,
+      )
     }
     if (meeting) choose(selected)
     else paintRoutes(routes)

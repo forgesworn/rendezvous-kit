@@ -783,6 +783,7 @@ body:has(.expanded) {
 }
 #steps li button,
 #steps li span {
+  overflow-wrap: anywhere;
   display: block;
   text-align: left;
   padding: 9px;

@@ -35,6 +35,8 @@ try {
     'types',
     'geodesy',
     'geojson',
+    'engines/polyline',
+    'engines/timetable',
     ...['offline', 'cached', 'osrm', 'openrouteservice', 'graphhopper', 'valhalla'].map(
       (n) => 'engines/' + n,
     ),
@@ -68,6 +70,7 @@ try {
       [0.00001, 0],
     ],
   )
+  assert.equal(api.timetableQuery({ lat: 0, lon: 0 }, { lat: 1, lon: 1 }).read({}), null)
   const cues = new api.GuidanceCues('walk')
   assert.equal(cues.update({ state: 'following', step: 1, until: 20 }).prompt, 'near')
   const engine = new api.CachedEngine(new api.OfflineEngine())

@@ -1,3 +1,4 @@
+import { decodePolyline } from './polyline.js'
 import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
   TransportMode, LatLon, GeoJSONPolygon, RouteLeg,
@@ -18,34 +19,6 @@ export class ValhallaError extends Error {
     super(message)
     this.name = 'ValhallaError'
   }
-}
-
-/** Decode a polyline encoded with precision 6 (Valhalla default) into [lon, lat] pairs. */
-function decodePolyline6(encoded: string): number[][] {
-  if (typeof encoded !== 'string' || !encoded) throw new Error('Missing Valhalla route shape')
-  const coordinates: number[][] = []
-  let index = 0
-  let lat = 0
-  let lon = 0
-  function delta(): number {
-    let value = 0
-    // A longitude change of 360 degrees fits in six five-bit groups.
-    for (let shift = 0; shift < 30 && index < encoded.length; shift += 5) {
-      const byte = encoded.charCodeAt(index++) - 63
-      if (byte < 0 || byte > 63) break
-      value |= (byte & 31) << shift
-      if (byte < 32) return (value & 1) ? ~(value >> 1) : (value >> 1)
-    }
-    throw new Error('Invalid Valhalla route shape')
-  }
-  while (index < encoded.length) {
-    lat += delta()
-    lon += delta()
-    if (Math.abs(lat) > 90e6 || Math.abs(lon) > 180e6) throw new Error('Invalid Valhalla coordinate')
-    coordinates.push([lon / 1e6, lat / 1e6])
-  }
-  if (coordinates.length < 2) throw new Error('Incomplete Valhalla route shape')
-  return coordinates
 }
 
 const COSTING: Record<TransportMode, string> = {
@@ -277,7 +250,7 @@ function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: Trans
     throw new Error('Invalid Valhalla trip')
   }
   const tripLeg = trip.legs[0]
-  const coordinates = decodePolyline6(tripLeg.shape)
+  const coordinates = decodePolyline(tripLeg.shape, 1e6)
 
   const legs: RouteLeg[] = tripLeg.maneuvers.map((m) => ({
     instruction: m.instruction,

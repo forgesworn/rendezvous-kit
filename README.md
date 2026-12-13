@@ -179,6 +179,32 @@ check offline journey times and weighted scores with `node scripts/conformance.m
 
 Use `ValhallaEngine.computeRoutes(origin, destination, mode, signal?)` for one traveller. The same method is available in the standalone Routing Kit. One request returns the preferred route followed by up to two alternatives, in router order. Each has its own geometry, duration and turns. The router may find only one path. Duplicate shapes and malformed optional paths are skipped. Use `computeRoute` to request just the preferred path.
 
+### Public transport timetables
+
+Use `timetableQuery(origin, destination, { latestArrival, geometry })` from either routing build. It returns a GraphQL POST body and a matching response reader. The caller chooses the server and controls consent, cancellation and transport.
+
+```ts
+import { timetableQuery } from 'rendezvous-kit/routing'
+
+const { body, read } = timetableQuery(origin, destination, { latestArrival: meeting.getTime() })
+const response = await fetch(myTimetableUrl, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+  redirect: 'error',
+  credentials: 'omit',
+  referrerPolicy: 'no-referrer',
+  cache: 'no-store',
+  signal,
+})
+if (!response.ok) throw new Error('Timetable unavailable')
+const journey = read(await response.json())
+```
+
+Times are Unix milliseconds. Among the first three [OpenTripPlanner connections](https://docs.opentripplanner.org/api/dev-2.x/graphql-gtfs/queries/planConnection), the reader chooses the latest departure that arrives on time. Omit `latestArrival` for the earliest arrival. A journey needs a transit leg, valid timing through each connection and a complete response. The reader returns `null` if none qualify.
+
+Use `durationMinutes` for travel including transfers and `requiredMinutes` for the time from departure until the meeting. Without a deadline these are equal. Pass `geometry: false` for smaller time comparisons. Each leg has its own array of longitude and latitude pairs. The array is empty for missing or unusable geometry.
+
 ### Guidance on the device
 
 `GuidanceCues` works with a route matcher such as [Map Kit](./map-kit). It holds the current turn and timing state in memory and has no access to coordinates, speech or the network.
@@ -373,7 +399,8 @@ Town search, the overview, venue filtering, direct-line estimates and saved maps
 - **Starts** lets you change transport and set limits. A change of start or mode restores estimates.
 - **Places** searches a 2, 10 or 25 km radius on the device. The planner uses your saved search area when it covers the centre. Elsewhere, the first radius search loads the same 5.1 MB directory of named places in Britain and Ireland for everyone. Type part of a name to filter all matches. Browse the results five at a time. The map, votes and invitations use the five on the current page. Pan and choose **Search this area** to move the centre. A loaded archive starts in local map mode. Choose **Nearby map tiles** for more street detail, or **Venue service** if you configured Overpass. Hours and access information may be missing.
 - **Choose an entrance** appears on supported places in the on-device shortlist. Preview the group’s estimated times to each gate before committing. **Cancel** keeps the original choice and its road times. **Use this meeting point** updates the entire shortlist with straight-line estimates if the point changed. Check road routes again for the new coordinates. Encrypted invitations include only the chosen point for each venue.
-- **Compare road routes** asks before sending starts and candidate coordinates. ForgeSworn compares the five on screen plus up to 20 alternatives from different streets among the top estimates. This is a sample of the search results. If Valhalla rejects the wider set as unroutable, the planner tries the visible places alone. Custom routers and transit plans use up to five. The planner requests a contour for each road traveller on road-only plans and directions to the winner. Changing priority or weight reuses the checked times for that shortlist. Changing limits uses estimated reach until checked again. Previously unseen candidates need a fresh road check. Travel estimates do not include live traffic. Timetables need an OpenTripPlanner GTFS GraphQL endpoint supporting `planConnection`. Without one, transit is an estimate.
+- **Compare road routes** asks before sending starts and candidate coordinates. ForgeSworn compares the five on screen plus up to 20 alternatives from different streets among the top estimates. This is a sample of the search results. If Valhalla rejects the wider set as unroutable, the planner tries the visible places alone. Custom routers and transit plans use up to five. The planner requests a contour for each road traveller on road-only plans and directions to the winner. Changing priority or weight reuses the checked times for that shortlist. Changing limits uses estimated reach until checked again. Previously unseen candidates need a fresh road check. Travel estimates do not include live traffic. Groups with transit see **Compare journeys** instead.
+- **Transit** uses your own OpenTripPlanner GTFS GraphQL endpoint under **Maps & offline → Map and routing services**. Without one, only rough travel estimates are available. Set a meeting time before comparing to include any wait at the destination in rankings and time limits. **Get directions** shows local departure and arrival times, services, changes and walks. Select a stage with a mapped path to see it. Playback pauses at transfers. Changing the meeting time clears the previous timetable and requires a fresh check.
 - **Journeys** shows departure times for a shared arrival. Times use the browser’s time zone and round journey durations up to whole minutes. Select a written direction to highlight its section of the route, or fit the whole journey. Playback follows available roads at an average speed and staggers starts when a meeting time is set. Dashed lines are direct estimates.
 - **Open journey** in a traveller’s road directions opens just their route, with turn previews, road labels and an independent local map. **Follow my location** asks before using the device position. The planner estimates distance to the next step and minutes left. Up to three close turns appear together. The planner uses reported accuracy to distinguish nearby sections of the same route. A sudden jump on a bend may need a second reading before the instruction changes. On a short final leg, two endpoint readings can confirm arrival even with one uncertain reading between them on that leg. It pauses on poor readings or a substantial deviation and stops on arrival, when hidden or closed, or when you choose **Stop location**. Use **Save offline** here to save one journey, then **Maps & offline → Open journey** to use it without a connection. See [privacy and limitations](./docs/data.html).
 
