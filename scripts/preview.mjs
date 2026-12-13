@@ -3,7 +3,9 @@ import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
-const port = Number(process.env.PREVIEW_PORT || 48162)
+import { once } from 'node:events'
+import { pathToFileURL } from 'node:url'
+
 const host = '127.0.0.1'
 const root = await realpath('docs')
 const mime = {
@@ -20,7 +22,7 @@ const mime = {
   '.woff2': 'font/woff2',
 }
 
-createServer(async (req, res) => {
+async function serve(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
   try {
     const url = new URL(req.url, 'http://' + host)
@@ -36,4 +38,26 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end()
   }
-}).listen(port, host, () => console.log('Preview at http://' + host + ':' + port + '/'))
+}
+
+/** Bind an OS-assigned loopback port for each browser check. */
+export async function startPreview(port = 0) {
+  const server = createServer(serve)
+  server.listen(port, host)
+  await once(server, 'listening')
+  let closing
+  return {
+    site: 'http://' + host + ':' + server.address().port + '/',
+    close() {
+      return (closing ??= new Promise((resolve) => {
+        server.close(resolve)
+        server.closeAllConnections()
+      }))
+    },
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { site } = await startPreview(Number(process.env.PREVIEW_PORT || 48162))
+  console.log('Preview at ' + site)
+}

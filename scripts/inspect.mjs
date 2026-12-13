@@ -1,14 +1,10 @@
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { startPreview } from './preview.mjs'
 import assert from 'node:assert/strict'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = process.env.SITE_URL || 'http://127.0.0.1:48164/'
-const server = process.env.SITE_URL
-  ? null
-  : spawn(process.execPath, ['scripts/preview.mjs'], { env: { ...process.env, PREVIEW_PORT: '48164' } })
+const server = process.env.SITE_URL ? null : await startPreview()
+const site = process.env.SITE_URL || server.site
 let browser
 try {
-  if (server) await once(server.stdout, 'data')
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
   const context = await browser.newContext({
     viewport: { width: 1320, height: 910 },
@@ -117,5 +113,5 @@ try {
   console.log('Local vector search, full screen, offline reload, theme, deletion passed')
 } finally {
   await browser?.close()
-  server?.kill()
+  await server?.close()
 }

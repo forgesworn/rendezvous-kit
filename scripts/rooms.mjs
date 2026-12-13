@@ -3,17 +3,16 @@
 import { strict as assert } from 'node:assert'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const origin = 'http://127.0.0.1:48166'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48166' },
-})
+const server = await startPreview()
+const origin = new URL(server.site).origin
 const relay = spawn(process.execPath, ['examples/room.mjs'], {
   env: { ...process.env, ORIGIN: origin, PORT: '0' },
 })
 let browser
 try {
-  const [, [data]] = await Promise.all([once(server.stdout, 'data'), once(relay.stdout, 'data')])
+  const [data] = await once(relay.stdout, 'data')
   const url = 'http://127.0.0.1:' + data.toString().trim().split(' ').at(-1)
   browser = await chromium.launch()
   const pages = [],
@@ -71,6 +70,6 @@ try {
   console.log('Two independent browsers synced an encrypted reply and meeting through a temporary relay')
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
   relay.kill()
 }

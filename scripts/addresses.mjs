@@ -1,7 +1,6 @@
 // Exercise the same local search for solo and group journeys.
 // Intercept the fixed datasets with synthetic addresses.
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { buildStreets } from './build-streets.mjs'
@@ -16,14 +15,11 @@ const { streets, numbers } = await buildStreets([
   'Quayside\t\t5151400\t-14000',
   'Stone Road\t\t5151400\t-14500',
 ])
-const site = 'http://127.0.0.1:48193/'
+const server = await startPreview()
+const site = server.site
 const pack = 'https://dl.forgesworn.dev/rendezvous/search/20261212/numbers.bin.gz'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48193' },
-})
 let browser
 try {
-  await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const width of [1280, 390, 320]) {
     const page = await browser.newPage({
@@ -200,5 +196,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
 }

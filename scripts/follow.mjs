@@ -1,15 +1,11 @@
 // Simulate a walk on a deterministic route. Nothing in this test needs a live service.
 import { strict as assert } from 'node:assert'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const base = 'http://127.0.0.1:48176/'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48176' },
-})
+const server = await startPreview()
+const base = server.site
 let browser
 try {
-  await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const width of [1280, 320, 393]) {
     const context = await browser.newContext({
@@ -155,9 +151,7 @@ try {
       await el('guide-status').filter({ hasText: 'Saved' }).waitFor({ timeout: 60000 })
       await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
       // Simulate a real outage even on engines that skip workers in offline emulation.
-      const exit = once(server, 'exit')
-      server.kill()
-      await exit
+      await server.close()
       if (browser.browserType().name() !== 'webkit') await context.setOffline(true)
       await page.reload()
       await click('settings')
@@ -218,5 +212,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
 }
