@@ -15,6 +15,7 @@ export function drawWalk(layer, path, first = false) {
 
 /** Allow for a longer road estimate and round each stage up to a whole minute. */
 export function departureMinutes(estimate, route) {
+  if (route?.timetable) return route.timetable.requiredMinutes
   return Math.ceil(Math.max(estimate, route?.durationMinutes ?? 0)) + walkingMinutes(route)
 }
 const $ = (id) => document.getElementById(id)
@@ -25,6 +26,8 @@ const distance = (km) => (km >= 1 ? km.toFixed(1) + ' km' : Math.round(km * 1000
 /** Keep only the approved matrix in memory. Replays have no access to the router. */
 export function recordMatrix() {
   const matrices = new Map()
+  const schedules = new Map()
+  const pair = (a, b) => JSON.stringify([a.lat, a.lon, b.lat, b.lon])
   const key = (mode, from, to) => JSON.stringify([mode, from, to])
   const replay = {
     async computeRouteMatrix(from, to, mode) {
@@ -35,17 +38,34 @@ export function recordMatrix() {
   }
   return {
     replay,
+    schedule(from, to) {
+      return schedules.get(pair(from, to))
+    },
     capture(live) {
       return {
         async computeRouteMatrix(from, to, mode, signal) {
           const matrix = await live.computeRouteMatrix(from, to, mode, signal)
           signal.throwIfAborted()
           matrices.set(key(mode, from, to), matrix)
+          if (mode === 'public_transit') {
+            for (const { originIndex, destinationIndex, timetable } of matrix.entries)
+              if (timetable) schedules.set(pair(from[originIndex], to[destinationIndex]), timetable)
+          }
           return matrix
         },
       }
     },
   }
+}
+
+const sameDate = (a, b) => new Date(a).toDateString() === new Date(b).toDateString()
+const localTime = (at, reference) => (sameDate(at, reference) ? '' : day.format(at) + ' ') + clock.format(at)
+
+// A time between two services is interchange time. Keep the last wait at the
+// meeting point separate from the time spent travelling.
+function timetableNote(trip) {
+  const wait = Math.floor(Math.round((trip.requiredMinutes - trip.durationMinutes) * 60000) / 60000)
+  return 'Arrive ' + localTime(trip.arrival, trip.departure) + (wait > 0 ? ' · ' + wait + ' min early' : '')
 }
 
 /** Show a local departure board for the current selection. Personal departure times stay on the device. */
@@ -68,11 +88,14 @@ export function departures(points, times, routes, modes, colours, routed) {
     title.textContent = p.origin || p.geohash || p.label
     const sub = document.createElement('small')
     // A matrix cell and a route to the same place can differ slightly.
-    const minutes = departureMinutes(times[i], route)
+    const schedule = route?.timetable
+    const transit = p.mode === 'public_transit'
+    const minutes = schedule ? Math.ceil(schedule.durationMinutes) : departureMinutes(times[i], route)
     sub.textContent = [
       (route?.firstWalk ? 'Walk + ' : '') + modes[p.mode] + (route?.walk ? ' + walk' : ''),
       Number.isFinite(route?.distanceKm) ? distance(route.distanceKm + walkingKm(route)) : '',
       minutes + ' min',
+      schedule ? timetableNote(schedule) : transit ? 'No timetable' : '',
       walkingNotes(route),
       route && accessNote(remainingGaps(route, accessGaps(route))),
     ]
@@ -80,29 +103,37 @@ export function departures(points, times, routes, modes, colours, routed) {
       .join(' · ')
     name.append(title, sub)
     row.append(label, name)
-    if (dated) {
-      const start = new Date(arrival.getTime() - minutes * 60000)
+    if (schedule || (dated && !transit)) {
+      const start = new Date(schedule?.departure ?? arrival.getTime() - minutes * 60000)
       const leave = document.createElement('time')
       leave.dateTime = start.toISOString()
       leave.textContent = clock.format(start)
       const text = document.createElement('small')
-      text.textContent = start.toDateString() === arrival.toDateString() ? 'Leave by' : day.format(start)
+      text.textContent = dated && sameDate(start, arrival) ? 'Leave by' : day.format(start)
       leave.prepend(text)
       row.append(leave)
     }
     board.append(row)
   }
-  $('timing-note').textContent =
-    (dated ? 'Departures in your time zone. ' : 'Set a time to see when to leave. ') +
-    (points.some((p) => p.mode === 'public_transit')
-      ? 'Check timetables before leaving.'
-      : routed || routes?.every(Boolean)
+  const scheduled = routes?.some((route) => route?.timetable)
+  const missing = points.some((p, i) => p.mode === 'public_transit' && !routes?.[i]?.timetable)
+  $('timing-note').textContent = [
+    dated || scheduled ? 'Times in your time zone.' : 'Set a time to see when to leave.',
+    scheduled && dated && routed ? 'Comparisons include time waiting at the meeting point.' : '',
+    scheduled ? 'Check services before leaving.' : '',
+    missing ? 'Transit needs a timetable for departure times.' : '',
+    points.some((p) => p.mode !== 'public_transit')
+      ? routed || routes?.every(Boolean)
         ? 'Road estimates exclude live traffic.'
-        : 'Straight-line estimates ignore roads and barriers.')
+        : 'Straight-line estimates ignore roads and barriers.'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 
 /** Bind a direction to the actual points in Valhalla's polyline, when provided. */
-export function routeSteps(route, path, label, colour, focus, follow) {
+export function routeSteps(route, path, label, colour, focus, follow, stages) {
   const fold = document.createElement('details')
   const summary = document.createElement('summary')
   summary.style.setProperty('--person', colour)
@@ -133,17 +164,31 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     }
   }
   const list = document.createElement('ol')
-  for (const leg of route.legs) {
+  for (const [i, leg] of route.legs.entries()) {
     const li = document.createElement('li')
     const { beginShapeIndex: a, endShapeIndex: b } = leg
     const shown = Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b >= a && b < path.length
-    const instruction = document.createElement(shown ? 'button' : 'span')
+    const stage = stages?.[i]
+    const instruction = document.createElement(shown || stage?.length ? 'button' : 'span')
     instruction.textContent =
       route.walk && leg === route.legs.at(-1)
         ? 'Road route ends here. Open journey and select Final walk for the last directions.'
         : gaps[1] && leg === route.legs.at(-1)
           ? roadEnd(gaps[1])
           : leg.instruction || leg.streetNames?.join(' / ') || 'No instruction available'
+    if (route.timetable) {
+      const timetable = route.timetable
+      const { departure, arrival } = timetable.legs[i]
+      const wait = i && Math.floor((departure - timetable.legs[i - 1].arrival) / 60000)
+      const timing = document.createElement('small')
+      timing.textContent =
+        localTime(departure, timetable.departure) +
+        '–' +
+        localTime(arrival, departure) +
+        (wait ? ' · ' + wait + ' min wait to board' : '')
+      instruction.append(timing)
+      if (stage?.length) instruction.onclick = () => focus(stage, colour, instruction)
+    }
     if (leg.distanceKm > 0) {
       const length = document.createElement('small')
       length.textContent = distance(leg.distanceKm)

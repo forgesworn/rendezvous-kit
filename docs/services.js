@@ -1,5 +1,5 @@
 import { home } from './places.js'
-import { ValhallaEngine } from './lib/index.js'
+import { ValhallaEngine, timetableQuery } from './lib/index.js'
 import { areaBounds, clipBox } from './map/index.js'
 import { permission, read } from './maps.js'
 const $ = (id) => document.getElementById(id)
@@ -18,29 +18,28 @@ function paced(signal, fn) {
   queue = pending.catch(() => {})
   return pending
 }
-const locationInput = ({ lat, lon }) => ({ location: { coordinate: { latitude: lat, longitude: lon } } })
-async function timetable(url, origin, destination, when, signal) {
-  const variables = {
-    origin: locationInput(origin),
-    destination: locationInput(destination),
-    dateTime: when ? { latestArrival: new Date(when).toISOString() } : null,
-  }
-  const query =
-    'query Trip($origin:PlanLabeledLocationInput!,$destination:PlanLabeledLocationInput!,$dateTime:PlanDateTimeInput){planConnection(origin:$origin,destination:$destination,dateTime:$dateTime,first:3){edges{node{duration legs{mode from{name} to{name}}}}}}'
+async function timetable(url, origin, destination, when, signal, geometry) {
+  const request = timetableQuery(origin, destination, {
+    latestArrival: when ? Date.parse(when) : undefined,
+    geometry,
+  })
   const res = await read(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }),
+    body: JSON.stringify(request.body),
     signal,
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
   })
-  const result = await res.json()
-  const plan = result.data?.planConnection?.edges?.[0]?.node
-  if (!Number.isFinite(plan?.duration) || plan.duration < 0) return null
-  return {
-    durationMinutes: plan.duration / 60,
-    legs: plan.legs.map((l) => ({ instruction: l.mode + ' · ' + l.from.name + ' → ' + l.to.name })),
-    geometry: { coordinates: [] },
-  }
+  return request.read(await res.json())
+}
+function connection(plan) {
+  const legs = plan.legs.map((leg) => {
+    const mode = leg.mode[0] + leg.mode.slice(1).toLowerCase().replaceAll('_', ' ')
+    const title = [mode, leg.service, leg.headsign && 'towards ' + leg.headsign].filter(Boolean).join(' ')
+    return { instruction: title + ' · ' + leg.from + ' → ' + leg.to }
+  })
+  return { timetable: plan, durationMinutes: plan.durationMinutes, legs, geometry: { coordinates: [] } }
 }
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
 export function liveEngine(road, transit, when) {
@@ -88,8 +87,13 @@ export function liveEngine(road, transit, when) {
       const entries = []
       for (const [i, a] of from.entries())
         for (const [j, b] of to.entries()) {
-          const trip = await timetable(transit, a, b, when, signal)
-          entries.push({ originIndex: i, destinationIndex: j, durationMinutes: trip?.durationMinutes ?? -1 })
+          const trip = await timetable(transit, a, b, when, signal, false)
+          entries.push({
+            originIndex: i,
+            destinationIndex: j,
+            durationMinutes: trip?.requiredMinutes ?? -1,
+            timetable: trip,
+          })
         }
       return { entries }
     },
@@ -102,9 +106,9 @@ export function liveEngine(road, transit, when) {
     async computeRoute(from, to, mode, signal) {
       if (mode !== 'public_transit')
         return request(signal, () => valhalla.computeRoute(from, to, mode, signal))
-      const plan = await timetable(transit, from, to, when, signal)
+      const plan = await timetable(transit, from, to, when, signal, true)
       if (!plan) throw Error('No itinerary')
-      return plan
+      return connection(plan)
     },
   }
 }

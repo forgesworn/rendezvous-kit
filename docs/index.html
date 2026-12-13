@@ -389,7 +389,7 @@
                   <summary>Travel limits &amp; privacy</summary>
                   <p>
                     Set minutes per person. A higher weight gives a journey more influence. Public transport
-                    is a rough estimate unless a timetable is connected.
+                    needs a timetable for departures. Without one, times are rough estimates.
                   </p>
                   <label class="check"
                     ><input type="checkbox" id="coarse" /> Approximate starts (up to 6 geohash
@@ -722,7 +722,7 @@
         <label for="overpass">Optional detailed venue source · Overpass</label
         ><input type="url" id="overpass" placeholder="Leave blank for our venue tiles" />
         <label for="transit">Timetable · OpenTripPlanner GraphQL</label
-        ><input type="url" id="transit" placeholder="Your OTP GTFS endpoint" />
+        ><input type="url" id="transit" placeholder="Your OTP GTFS GraphQL endpoint" />
         <label for="streets">Map · ForgeSworn or custom OpenMapTiles TileJSON</label
         ><input type="url" id="streets" value="https://dl.forgesworn.dev/rendezvous/map.json" />
       </details>

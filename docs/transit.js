@@ -1,0 +1,56 @@
+import { prepareRoute } from './map/index.js'
+
+/** Draw each reported stage independently. Missing shapes cannot join unrelated stops. */
+export function transitStages(route, project, layer, colour) {
+  const stages = route.timetable.legs.map((leg) => leg.coordinates.map(([lon, lat]) => project({ lat, lon })))
+  for (const [i, path] of stages.entries()) {
+    if (!path.length) continue
+    const walk = route.timetable.legs[i].mode === 'WALK'
+    L.polyline(path, { color: 'white', weight: 8, interactive: false }).addTo(layer)
+    L.polyline(path, {
+      color: colour,
+      weight: 5,
+      dashArray: walk ? '4 6' : undefined,
+      className: 'transit-route',
+      interactive: false,
+    }).addTo(layer)
+    if (!walk) {
+      for (const point of [path[0], path.at(-1)])
+        L.circleMarker(point, {
+          radius: 4,
+          color: colour,
+          weight: 2,
+          fillColor: 'white',
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(layer)
+    }
+  }
+  return stages
+}
+
+/** Interpolate by time within each stage and hold position during a wait.
+ * Without a continuous set of shapes use the same direct estimate as the map. */
+export function transitPlayback(schedule, stages, start, end) {
+  const { legs, departure, arrival } = schedule
+  const mapped = stages?.every((path) => path.length)
+  const sample = mapped ? stages.map((path) => prepareRoute(path)) : null
+  const duration = legs.reduce((sum, leg) => sum + (leg.arrival - leg.departure), 0)
+  return (minutes) => {
+    const now = departure + minutes * 60000
+    if (now <= departure) return sample ? sample[0](0) : start
+    if (now >= arrival) return sample ? sample.at(-1)(1) : end
+    let elapsed = 0
+    for (const [i, leg] of legs.entries()) {
+      const span = leg.arrival - leg.departure
+      if (now <= leg.arrival) {
+        const progress = Math.max(0, now - leg.departure)
+        if (sample) return now < leg.departure && i ? sample[i - 1](1) : sample[i](span ? progress / span : 1)
+        const fraction = (elapsed + progress) / duration
+        return start.map((n, j) => n + (end[j] - n) * fraction)
+      }
+      elapsed += span
+    }
+    return end
+  }
+}
