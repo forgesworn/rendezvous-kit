@@ -26,8 +26,11 @@ try {
     if (r.failure()?.errorText !== 'net::ERR_ABORTED')
       console.log('failed', new URL(r.url()).host, r.failure()?.errorText)
   })
-  const turns = []
+  const turns = [],
+    matrices = []
   page.on('response', (r) => {
+    if (r.url().endsWith('/api/sources_to_targets') && r.request().method() === 'POST')
+      matrices.push(r.request().postDataJSON())
     if (r.url().endsWith('/api/route') && r.request().method() === 'POST') turns.push(r.json())
     if (!r.ok() || r.url().includes('/api/'))
       console.log(r.status(), new URL(r.url()).host, new URL(r.url()).pathname.slice(0, 40))
@@ -61,6 +64,7 @@ try {
       .click()
   }
   await page.locator('.result').first().waitFor()
+  await el('radius').selectOption('0')
   await allow('find')
   // Consent dialogs resolve asynchronously. Wait for the new result, since
   // the previous message can still be visible after the click returns.
@@ -68,7 +72,9 @@ try {
     .filter({ hasText: /places found · map data/ })
     .waitFor()
   console.log('Venues', await page.locator('.result-name b').allTextContents())
-  await allow('roads')
+  await click('roads')
+  assert.match(await el('disclosure').textContent(), /up to 25 destination/)
+  await page.locator('#consent [value=yes]').click()
   await el('lookup').filter({ hasText: 'Road reach · Valhalla' }).waitFor()
   const roadStatus = await el('status').textContent()
   console.log(roadStatus, (await el('results').textContent()).slice(0, 140))
@@ -111,8 +117,17 @@ try {
   assert.equal(await page.locator('path.road-route').count(), 2)
   assert.ok([...seen].every((o) => o === new URL(site).origin || o === 'https://dl.forgesworn.dev'))
   console.log('Only contacted', ...seen)
-  assert.match(roadStatus, /Live travel times · [1-5]/)
+  assert.match(roadStatus, /Live travel times · [1-9]\d* of 25/)
+  assert.deepEqual(
+    matrices.map((m) => [m.sources.length, m.targets.length]),
+    [[2, 25]],
+  )
   assert.equal(await page.locator('#steps details').count(), 2)
+  await el('fairness').selectOption('min_total')
+  await el('lookup').filter({ hasText: 'Reusing checked times' }).waitFor()
+  assert.match(await el('status').textContent(), /of 25/)
+  assert.equal(matrices.length, 1)
+  assert.equal(turns.length, 2)
   assert.deepEqual(errors, [])
   console.log('Soho and Bloomsbury routes passed')
 } finally {

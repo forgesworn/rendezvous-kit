@@ -47,6 +47,7 @@ export function liveEngine(road, transit, when) {
   const valhalla = road ? new ValhallaEngine({ baseUrl: road.href, timeoutMs: 15000 }) : null
   const request = (signal, fn) => (road?.href === home + 'api' ? fn() : paced(signal, fn))
   return {
+    maxDestinations: !transit && road?.href === home + 'api' ? 25 : 5,
     async computeIsochrone(origin, mode, minutes, signal) {
       if (mode === 'public_transit') throw Error('Transit reach requires a timetable.')
       const result = await request(signal, () => valhalla.computeIsochrone(origin, mode, minutes, signal))
