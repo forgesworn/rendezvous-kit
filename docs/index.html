@@ -202,6 +202,7 @@
             </div>
             <div class="key" id="solo-key" hidden>
               <div id="solo-summary"></div>
+              <button id="access-done" hidden>Done</button>
               <button id="map-open" aria-label="Open selected journey" hidden>Open →</button>
             </div>
             <div class="key" id="turn-card" hidden>
@@ -235,6 +236,7 @@
                 ><button id="settings">Maps &amp; offline</button>
               </div>
               <section id="solo" hidden aria-label="Directions">
+                <h3 id="door-place" hidden></h3>
                 <div class="endpoints">
                   <div class="endpoint">
                     <label for="from"><span>A</span>From</label>
@@ -251,6 +253,12 @@
                     />
                   </div>
                   <div id="from-list" class="local-results" role="listbox" aria-label="Start matches"></div>
+                  <div class="door-choice" hidden>
+                    <select id="from-access" aria-label="Start access point"></select>
+                    <button id="from-view" aria-label="Show start entrances on the map" aria-pressed="false">
+                      View
+                    </button>
+                  </div>
                   <div class="endpoint">
                     <label for="to"><span>B</span>To</label>
                     <input
@@ -271,6 +279,16 @@
                     role="listbox"
                     aria-label="Destination matches"
                   ></div>
+                  <div class="door-choice" hidden>
+                    <select id="to-access" aria-label="Destination access point"></select>
+                    <button
+                      id="to-view"
+                      aria-label="Show destination entrances on the map"
+                      aria-pressed="false"
+                    >
+                      View
+                    </button>
+                  </div>
                   <button
                     id="reverse"
                     aria-label="Swap start and destination"
@@ -290,6 +308,10 @@
                       <path d="M7 20V4L3 8M7 4l4 4m6-4v16l4-4m-4 4-4-4" />
                     </svg>
                   </button>
+                </div>
+                <div id="door-estimates" hidden>
+                  Straight-line estimates
+                  <ul id="door-times" aria-live="polite"></ul>
                 </div>
                 <div class="row solo-tools">
                   <button id="solo-here">◎ Use my location</button><button id="solo-clear">Clear trip</button>
@@ -402,7 +424,7 @@
                     </select>
                     <button id="find">Find places</button>
                   </div>
-                  <p id="range-note">Britain &amp; Ireland · One 4 MB list. Searches run on this device.</p>
+                  <p id="range-note">Britain &amp; Ireland · One 4.7 MB list. Searches run on this device.</p>
                   <div class="links">
                     <button id="pin" aria-pressed="false">＋ Pin a place</button
                     ><button id="roads">Compare road routes</button>
@@ -438,6 +460,7 @@
               <div id="destination" hidden>
                 <h3 id="picked"></h3>
                 <div id="metadata"></div>
+                <button id="review-entrances" class="wide" hidden>Choose an entrance</button>
                 <p id="difference" hidden></p>
                 <div id="itinerary">
                   <label for="arrive-by">Arrive together · local time</label>

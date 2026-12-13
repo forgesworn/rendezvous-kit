@@ -89,6 +89,13 @@ export function placeField(field, results, status, { select, hint, change, near,
       if (point.hint) {
         const detail = document.createElement('small')
         detail.textContent = point.hint
+        if (point.access && change) {
+          const count = point.access.length - 1
+          const main = point.access.filter((p) => p.kind === 'main').length === 1
+          detail.textContent += main
+            ? ' · Main entrance'
+            : ' · ' + count + ' access point' + (count === 1 ? '' : 's')
+        }
         b.append(detail)
       }
       b.onclick = () => {

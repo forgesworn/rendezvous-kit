@@ -69,6 +69,10 @@ try {
       .click()
     assert.equal(await el('from').inputValue(), 'British Museum')
     assert.equal(await el('to').inputValue(), 'Tower of London')
+    // Keep this public landmark comparison on its original place pins.
+    for (const id of ['from-access', 'to-access']) {
+      if (await el(id).isVisible()) await el(id).selectOption('0')
+    }
     await el('solo-status')
       .filter({ hasText: /Straight-line/ })
       .waitFor()

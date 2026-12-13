@@ -17,6 +17,24 @@ try {
     assert.ok(lat > 5390000 && lat < 5410000 && lon > -170000 && lon < -140000)
     if (i) assert.ok(lat >= rows[i - 1][2])
   }
+  const sources = join(tmp, 'sources.json.gz')
+  execFileSync(process.execPath, [
+    'scripts/build-venues.mjs',
+    'docs/map/harrogate.pmtiles',
+    sources,
+    '--sources',
+  ])
+  const tagged = JSON.parse(gunzipSync(readFileSync(sources)))
+  assert.deepEqual(
+    tagged.map((row) => row.slice(0, 4)),
+    rows,
+  )
+  assert.ok(
+    tagged.some((row) => /^w[1-9]\d*$/.test(row[4])),
+    'Expected OpenStreetMap way identifiers',
+  )
+  assert.ok(tagged.every((row) => row[4] === null || /^[nwr][1-9]\d*$/.test(row[4])))
+  assert.ok(rows.every((row) => row.length === 4))
   console.log('Sorted local venue index from the town archive passed')
 } finally {
   rmSync(tmp, { recursive: true, force: true })

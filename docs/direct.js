@@ -4,6 +4,7 @@ import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
 import { liveEngine } from './services.js'
 import { accessNote } from './guidance.js'
+import { chooseAccess, selectedPoint, venueOutline } from './entrances.js'
 import { journeyChoices } from './choices.js'
 import { openJourney } from './journey.js'
 import { directionArrow } from './trips.js'
@@ -35,6 +36,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   const ends = [null, null]
   let active = false,
     target = 0,
+    viewing = -1,
+    picking,
     mode = 'walk',
     trips = {},
     options = {},
@@ -48,7 +51,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       near: () =>
         ends[1 - i] ||
         (map.getZoom() >= 9 ? { lat: map.getCenter().lat, lon: map.getCenter().wrap().lng } : null),
-      select: (point) => choose(i, point),
+      select: (point) => choose(i, chooseAccess(point)),
       change() {
         target = i
         boxes[1 - i].cancel()
@@ -66,6 +69,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
   })
   function invalidate() {
+    viewing = -1
     revision++
     request?.abort()
     request = undefined
@@ -86,6 +90,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     else $('sheet').scrollTop = 0
   }
   function pin(lat, lon, i = target) {
+    if (picking) return
+    if (viewing !== -1) return finishView()
     choose(i, { name: lat.toFixed(5) + ', ' + lon.toFixed(5), lat, lon })
   }
   function arrive() {
@@ -108,7 +114,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       const h = map.getSize().y
       map.fitBounds(bounds, {
         animate: false,
-        maxZoom: ends.every(Boolean) ? 17 : 14,
+        maxZoom: viewing !== -1 ? 19 : ends.every(Boolean) ? 17 : 14,
         paddingTopLeft: [36, Math.min(76, h * 0.3)],
         paddingBottomRight: [36, Math.min(88, h * 0.32)],
       })
@@ -123,11 +129,15 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   }
   const list = $('path-list')
   const badges = []
+  const doorMarkers = []
+  const leaders = L.layerGroup()
   let rendered
   function select(trip) {
     if (!active || !options[mode]?.includes(trip) || trips[mode] === trip) return
     trips[mode] = trip
-    paint(false)
+    const wasViewing = viewing !== -1
+    viewing = -1
+    paint(wasViewing)
   }
   function renderChoices() {
     const paths = options[mode]
@@ -247,8 +257,11 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     positionBadges()
   }
   function draw(trip) {
+    leaders.clearLayers()
+    doorMarkers.length = 0
     badges.length = 0
     layers.clearLayers()
+    if (viewing !== -1) return drawDoors(viewing)
     const points = ends.map((p) => p && coords(p.lat, p.lon))
     if (trip) {
       const path = trip.journey ? trip.journey.path.map(([lat, lon]) => coords(lat, lon)) : points
@@ -284,7 +297,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       const pinMarker = L.marker(p, {
         icon,
         draggable: true,
-        title: ends[i].name,
+        title: selectedPoint(ends[i]).name,
         alt: i ? 'Destination' : 'Start',
       }).addTo(layers)
       pinMarker.getElement()?.classList.toggle('finish', !!i)
@@ -293,11 +306,152 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         pin(ll.lat, ll.lng, i)
       })
       const name = document.createElement('span')
-      name.textContent = ends[i].name
+      name.textContent = selectedPoint(ends[i]).name
       pinMarker.bindTooltip(name)
     })
   }
+  // The access view reuses the same map. Inspecting choices never discards
+  // checked paths. Changing the selected point invalidates all three modes.
+  function changeDoor(i, index) {
+    const place = ends[i]
+    if (!place?.access?.[index] || index === place.entry) return
+    const keepView = viewing === i
+    invalidate()
+    ends[i] = chooseAccess(place, index)
+    if (keepView) viewing = i
+    paint(!keepView)
+  }
+  function finishView() {
+    if (picking) {
+      close()
+      $('review-entrances').focus({ preventScroll: true })
+      return
+    }
+    const i = viewing
+    viewing = -1
+    paint()
+    if (i !== -1) $((i ? 'to' : 'from') + '-view').focus({ preventScroll: true })
+  }
+  $('access-done').onclick = finishView
+  const doors = fields.map((field, i) => {
+    const menu = $(field.id + '-access')
+    const button = $(field.id + '-view')
+    let previous
+    menu.onchange = () => changeDoor(i, menu.selectedIndex)
+    button.onclick = () => {
+      if (viewing === i) return finishView()
+      boxes.forEach((box) => box.cancel())
+      viewing = i
+      paint()
+    }
+    return () => {
+      const place = ends[i]
+      if (previous !== place?.access) {
+        previous = place?.access
+        menu.replaceChildren()
+        menu.parentElement.hidden = !previous
+        previous?.forEach((entry, index) =>
+          menu.add(new Option((index ? index + ' · ' : '') + entry.label, String(index))),
+        )
+      }
+      if (previous) menu.selectedIndex = place.entry
+      button.setAttribute('aria-pressed', String(viewing === i))
+    }
+  })
+  // The marker anchor stays on the mapped point. Move only the numbered
+  // button if two doors would share a tap target. A leader shows the offset.
+  function spreadDoors() {
+    if (!doorMarkers.length) return
+    leaders.clearLayers()
+    const seen = []
+    const anchors = doorMarkers.map((marker) => map.latLngToContainerPoint(marker.getLatLng()))
+    const { x: width, y: height } = map.getSize()
+    for (const marker of doorMarkers) {
+      const el = marker.getElement()
+      if (!el) continue
+      const origin = anchors[seen.length]
+      let target = origin
+      if (seen.some((p) => p.distanceTo(origin) < 40)) {
+        search: for (let radius = 42; radius <= 126; radius += 42) {
+          for (let n = 0; n < 16; n++) {
+            const angle = (n * Math.PI) / 8
+            const p = origin.add([Math.round(radius * Math.cos(angle)), Math.round(radius * Math.sin(angle))])
+            if (p.x < 22 || p.y < 62 || p.x > width - 22 || p.y > height - 70) continue
+            if (
+              seen.some((other) => other.distanceTo(p) < 40) ||
+              anchors.some((other) => other.distanceTo(p) < 36)
+            )
+              continue
+            target = p
+            break search
+          }
+        }
+      }
+      seen.push(target)
+      const { x, y } = target.subtract(origin)
+      el.style.translate = x + 'px ' + y + 'px'
+      if (x || y) {
+        const from = marker.getLatLng()
+        const colour = '#185b40'
+        L.polyline([from, map.containerPointToLatLng(target)], {
+          weight: 2,
+          color: colour,
+          interactive: false,
+        }).addTo(leaders)
+        L.circleMarker(from, {
+          radius: 3,
+          fillColor: colour,
+          fillOpacity: 1,
+          weight: 1,
+          color: 'white',
+          interactive: false,
+        }).addTo(leaders)
+      }
+    }
+  }
+  map.on('moveend resize', spreadDoors)
+  function drawDoors(i) {
+    const place = ends[i]
+    const outline = venueOutline(place)
+    if (outline.length)
+      L.polyline(outline, {
+        className: 'venue-outline',
+        color: '#446456',
+        weight: 2.5,
+        opacity: 0.8,
+        interactive: false,
+      }).addTo(layers)
+    for (const [n, door] of place.access.entries()) {
+      const current = n === place.entry
+      const icon = L.divIcon({
+        className: 'door-pin' + (current ? ' current' : ''),
+        iconSize: [32, 32],
+        html: n ? String(n) : '•',
+      })
+      const marker = L.marker([door.lat, door.lon], {
+        icon,
+        title: door.label,
+        zIndexOffset: current ? 1000 : 0,
+        bubblingMouseEvents: false,
+        autoPanOnFocus: false,
+      })
+        .on('click', () => changeDoor(i, n))
+        .addTo(layers)
+      doorMarkers.push(marker)
+      const el = marker.getElement()
+      el.setAttribute('aria-label', n ? door.title + ' · ' + door.offset : door.label)
+      el.setAttribute('aria-pressed', String(current))
+      el.onkeydown = (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        e.preventDefault()
+        changeDoor(i, n)
+        $(fields[i].id + '-access').focus({ preventScroll: true })
+      }
+    }
+    spreadDoors()
+  }
   function paint(refit = true) {
+    doors.forEach((render) => render())
     const ready = ends.every(Boolean)
     if (ready && !roads) for (const m of modes) trips[m] = offline.measure(...ends, m)
     const trip = trips[mode]
@@ -353,6 +507,27 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (trip?.warnings?.includes('Rough surface')) status.textContent += ' Some surfaces may be rough.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
     if (trip?.gaps?.some(Boolean)) status.textContent += ' ' + accessNote(trip.gaps)
+    if (ends.some((p) => p?.entry)) status.textContent += ' Check entrance access and opening times.'
+    $('access-done').hidden = viewing === -1
+    if (viewing !== -1) {
+      const point = ends[viewing]
+      const selected = point.access[point.entry]
+      $('map-open').hidden = true
+      $('solo-summary').textContent =
+        (picking ? '' : (viewing ? 'B' : 'A') + ' · ') + (selected.title || selected.label)
+      status.textContent =
+        'Numbers mark entrances on this map. The dot (•) marks the original pin. Check access and opening times.'
+      if (picking) {
+        $('door-times').replaceChildren(
+          ...picking.times[point.entry].map(({ label, minutes, colour }) => {
+            const row = document.createElement('li')
+            row.textContent = label + ' ' + minutes + ' min'
+            row.style.color = colour
+            return row
+          }),
+        )
+      }
+    }
     arrive()
     draw(trip)
     if (refit) fit()
@@ -360,6 +535,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   for (const m of modes)
     $('by-' + m).onclick = () => {
       mode = m
+      viewing = -1
       paint()
     }
   $('reverse').onclick = () => {
@@ -375,10 +551,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     invalidate()
     boxes.forEach((b) => b.reset())
     ends.fill(null)
+    doors.forEach((render) => render())
     target = 0
     mode = 'walk'
     $('solo-time').value = ''
     $('leave-time').textContent = ''
+    leaders.clearLayers()
+    doorMarkers.length = 0
     badges.length = 0
     layers.clearLayers()
   }
@@ -437,9 +616,11 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       revision++
       token = revision
       loading = true
-      paint(false)
+      const wasViewing = viewing !== -1
+      viewing = -1
+      paint(wasViewing)
       status.textContent = 'Comparing road routes…'
-      const [from, to] = ends
+      const [from, to] = ends.map(selectedPoint)
       const answers = await Promise.all(
         modes.map(async (m) => {
           try {
@@ -479,9 +660,11 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   }
   $('use-place').onclick = () => {
     const point = ends[1]
+    const confirm = picking?.confirm
     if (!point || point.personal || !canMeet()) return
     close()
-    meet(point)
+    if (confirm) confirm(point)
+    else meet(selectedPoint(point))
   }
   function open() {
     if (active) return
@@ -489,14 +672,42 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     basemap.localOnly()
     enter()
     layers.addTo(map)
+    leaders.addTo(map)
     $('solo').hidden = $('solo-key').hidden = false
     $('sheet').scrollTop = 0
     paint()
   }
+  // The group can inspect the destination without copying any starting points.
+  function pickDoor(venue, times, confirm) {
+    if (active || !canMeet()) return
+    picking = { times, confirm }
+    ends[1] = chooseAccess(venue, venue.entry)
+    viewing = 1
+    document.body.classList.add('picking-door')
+    $('door-place').textContent = venue.name
+    $('door-place').hidden = false
+    $('door-estimates').hidden = false
+    $('access-done').textContent = 'Cancel'
+    $('use-place').textContent = 'Use this meeting point'
+    open()
+    $('planner-title').textContent = 'Where shall we meet?'
+    $('to-access').focus({ preventScroll: true })
+  }
   function close() {
     if (!active) return
+    if (picking) {
+      picking = undefined
+      document.body.classList.remove('picking-door')
+      $('door-place').textContent = ''
+      $('door-place').hidden = true
+      $('door-estimates').hidden = true
+      $('door-times').replaceChildren()
+      $('access-done').textContent = 'Done'
+      $('use-place').textContent = 'Use this destination for my group'
+    }
     active = false
     reset()
+    leaders.remove()
     layers.remove()
     $('mode-label').textContent = basemap.area() ? 'Offline streets' : 'On this device'
     basemap.localOnly()
@@ -505,11 +716,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   }
   return {
     open,
+    pickDoor,
     close,
     pin,
     fit,
     active: () => active,
     local() {
+      if (picking) return finishView()
       invalidate()
       paint(false)
     },

@@ -14,12 +14,12 @@ export function withinRadius(rows, centre, types, metres) {
   }
   const hits = []
   for (let i = lo; i < rows.length && rows[i][2] <= y + span; i++) {
-    const [name, venueType, latE5, lonE5] = rows[i]
+    const [name, venueType, latE5, lonE5, entries, outline] = rows[i]
     if (!types.includes(venueType)) continue
     const lat = latE5 / 1e5,
       lon = lonE5 / 1e5
     if (distanceFromCoords(centre.lat, centre.lon, lat, lon) <= metres)
-      hits.push({ name, venueType, lat, lon })
+      hits.push(entries ? { name, venueType, lat, lon, entries, outline } : { name, venueType, lat, lon })
   }
   return hits
 }

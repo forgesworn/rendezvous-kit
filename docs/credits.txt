@@ -23,7 +23,12 @@ the Protomaps 20261211 basemap. It contains road, water and selected park geomet
 scripts/overview.mjs. The decoder is in overview.js.
 The venue directory in map/venues.json.gz is a machine-readable extract of the same basemap
 under ODbL 1.0. Each JSON row holds the name, category, latitude and longitude in hundred-thousandths
-of a degree. Rebuild with node scripts/build-venues.mjs islands.pmtiles docs/map/venues.json.gz.
+of a degree. Optional additional fields contain entrance points in the same units with their type
+and an encoded outline. See docs/entrances.js for the decoder and server/README.md for the build.
+Entrance and boundary data © OpenStreetMap contributors under ODbL 1.0 via Geofabrik’s
+Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026.
+https://download.geofabrik.de/europe/great-britain.html
+https://download.geofabrik.de/europe/ireland-and-northern-ireland.html
 Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
 https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.
 UK postcodes from GeoNames GB_full.csv.zip, split into postcode areas.

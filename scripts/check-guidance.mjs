@@ -1,6 +1,7 @@
 // Manual live check. Only public landmarks or town centres go to ForgeSworn.
 // The simulated positions and all the matching stay in this process.
 import assert from 'node:assert/strict'
+import { pairs } from './landmarks.mjs'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { towns, home } from '../docs/places.js'
@@ -22,14 +23,6 @@ const routes = []
 const alternatives = process.argv.includes('--alternatives')
 if (alternatives) {
   const point = ([lat, lon]) => ({ lat, lon })
-  const pairs = [
-    ['London', [51.51931, -0.1267], [51.50822, -0.07619]],
-    ['York', [53.96236, -1.08208], [53.9605, -1.09611]],
-    ['Belfast', [54.60814, -5.90984], [54.59644, -5.92951]],
-    ['Edinburgh', [55.94869, -3.20043], [55.96529, -3.20886]],
-    ['Cardiff', [51.48233, -3.18117], [51.46268, -3.16787]],
-    ['Keswick', [54.60308, -3.13299], [54.60394, -3.14193]],
-  ]
   for (const [city, from, to] of pairs) {
     for (const mode of ['walk', 'drive', 'cycle']) {
       const paths = await engine.computeRoutes(point(from), point(to), mode)

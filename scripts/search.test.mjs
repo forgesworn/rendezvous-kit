@@ -41,7 +41,7 @@ for (const [lat, lon, metres] of [
   const hits = withinRadius(data, { lat, lon }, ['cafe'], metres)
   assert.ok(hits.length > 20)
   assert.deepEqual(
-    hits,
+    hits.map(({ name, venueType, lat, lon }) => ({ name, venueType, lat, lon })),
     data
       .filter(([, kind, y, x]) => kind === 'cafe' && distanceFromCoords(lat, lon, y / 1e5, x / 1e5) <= metres)
       .map(([name, venueType, y, x]) => ({ name, venueType, lat: y / 1e5, lon: x / 1e5 })),
@@ -95,3 +95,99 @@ assert.deepEqual(await namedPlaces(cities, search, 'British Museum, Lond'), [])
 assert.deepEqual(await namedPlaces(cities, search, 'British Museum, Glasgow'), [])
 assert.deepEqual(await namedPlaces(cities, search, 'SW1A 0AA'), [])
 console.log('Local search by landmark, town suffix, area restriction and postcode exclusion passed')
+
+// A main entrance is a distinct point. The search result stays at the venue
+// so filtering by town and range continues to work for large sites.
+import { accessPoints, chooseAccess, selectedPoint, venueOutline } from '../docs/entrances.js'
+const doors = [
+  [5100100, -10000, 'main'],
+  [5100000, -10050, 'entrance'],
+  [5100000, -10050, 'entrance'],
+  [5100400, -10050, 'private'],
+  [5300000, -10050, 'main'],
+  ['5100100', -10050, 'main'],
+  null,
+]
+const lookup = await openDirectory(
+  new TextEncoder().encode(
+    JSON.stringify([
+      ['City Hall', 'museum', 5100000, -10000, doors, 'A?GF'],
+      [
+        'City Gallery',
+        'museum',
+        5100000,
+        -10000,
+        [
+          [5100000, -10060, 'main'],
+          [5100050, -10000, 'main'],
+        ],
+      ],
+      ['City Park', 'park', 5100000, -10000, [[5100000, -10060, 'gate']]],
+      ['City Cafe', 'cafe', 5100000, -10000],
+    ]),
+  ),
+)
+const place = async (query) => (await lookup({ query }))[0]
+const nearby = await lookup({ centre: { lat: 51, lon: -0.1 }, types: ['museum'], metres: 500 })
+assert.deepEqual(nearby[0].entries, doors)
+const hall = await place('City Hall')
+assert.equal(hall.lat, 51)
+assert.equal(nearby[0].outline, 'A?GF')
+assert.deepEqual(venueOutline(chooseAccess(hall)), [
+  [
+    [51, -0.1],
+    [50.99996, -0.09998],
+  ],
+])
+assert.deepEqual(venueOutline({ ...hall, outline: 'A' }), [])
+assert.deepEqual(venueOutline({ ...hall, outline: 'A?'.repeat(4097) }), [])
+const entered = chooseAccess(hall)
+assert.equal(entered.lat, 51.001)
+assert.equal(entered.access.length, 3)
+assert.match(entered.access[1].label, /Main entrance.*111 m N$/)
+assert.match(entered.access[2].label, /Entrance.*35 m W$/)
+assert.equal(chooseAccess(entered, 0).lat, 51)
+assert.equal(chooseAccess(entered, 2).lon, -0.1005)
+assert.equal(selectedPoint(chooseAccess(entered, 2)).name, 'City Hall · Entrance · 35 m W of pin')
+const long = selectedPoint({ ...entered, name: 'x'.repeat(100) })
+assert.equal(long.name.length, 100)
+assert.ok(long.name.endsWith(' · Main entrance'))
+assert.deepEqual(selectedPoint(entered), { name: 'City Hall · Main entrance', lat: 51.001, lon: -0.1 })
+assert.deepEqual(selectedPoint(chooseAccess(entered, 0)), { name: 'City Hall', lat: 51, lon: -0.1 })
+assert.equal(chooseAccess(await place('City Gallery')).entry, 0)
+assert.equal(chooseAccess(await place('City Park')).entry, 0)
+assert.equal(chooseAccess(await place('City Cafe')).access, undefined)
+assert.equal(chooseAccess({ name: 'My location', personal: true }).personal, true)
+console.log('Local entrance choices, original pin and explicit point export passed')
+
+// Exercise the full published directory, including the compact paths generated
+// on the build host. A transient OSM identifier must never become an option.
+let venuesWithDoors = 0,
+  entryCount = 0,
+  outlineCount = 0
+for (const row of data) {
+  if (row.length === 4) continue
+  assert.ok(row.length === 5 || row.length === 6)
+  const [name, , y, x, entries, outline] = row
+  const pin = { name, lat: y / 1e5, lon: x / 1e5 }
+  const access = accessPoints(pin, entries)
+  assert.ok(access && access.length === entries.length + 1)
+  assert.ok(entries.every((entry) => entry.length === 3))
+  venuesWithDoors++
+  entryCount += entries.length
+  if (row.length === 6) {
+    const lines = venueOutline({ ...pin, access, outline })
+    assert.ok(lines.length)
+    outlineCount++
+  }
+}
+console.log(
+  data.length,
+  'places,',
+  venuesWithDoors,
+  'with',
+  entryCount,
+  'entrances and',
+  outlineCount,
+  'outlines',
+)
