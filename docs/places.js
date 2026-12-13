@@ -74,3 +74,22 @@ export function fromPack(rows, query) {
   const row = rows.find((r) => r[0].replace(/\s+/g, '') === code)
   return row ? [{ name: row[0] + ', ' + row[1], lat: row[2], lon: row[3] }] : []
 }
+
+// Use the same population ordering and exact coordinates in the builder and browser.
+const coverage = new WeakMap()
+/** Radius in metres where the town-centre file contains every street pin. */
+export function centreRadius(rows, point) {
+  if (!coverage.has(rows)) {
+    const areas = new Map()
+    let rank = 0
+    for (const [, code, lat, lon] of rows) {
+      if (code !== 'GB' && code !== 'IE') continue
+      const radius = rank < 8 ? 2500 : rank < 100 ? 1000 : rank < 700 ? 500 : rank < 2000 ? 240 : 60
+      const key = lat + ',' + lon
+      if (!areas.has(key)) areas.set(key, radius)
+      rank++
+    }
+    coverage.set(rows, areas)
+  }
+  return coverage.get(rows).get(point.lat + ',' + point.lon) ?? 0
+}

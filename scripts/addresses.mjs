@@ -50,6 +50,8 @@ try {
         issues.push(url)
         return r.abort()
       }
+      if (url === site + 'map/landmarks.json.gz') return r.fulfill({ json: [] })
+      if (url === site + 'map/centres.bin.gz') return r.fulfill({ status: 503 })
       if (url === site + 'map/venues.json.gz')
         return r.fulfill({
           json: [

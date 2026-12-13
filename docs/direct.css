@@ -524,3 +524,14 @@
   color: #194d3e;
   font-weight: 680;
 }
+
+.local-results button[data-kind='more'] {
+  color: #194d3e;
+  font-weight: 680;
+}
+.local-results button[data-kind='more']::before {
+  content: '›';
+  float: right;
+  margin-left: 6px;
+  font-size: 1.35rem;
+}

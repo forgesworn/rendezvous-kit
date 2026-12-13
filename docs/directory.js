@@ -9,9 +9,9 @@ export async function openDirectory(buffer, kind = 'venues') {
   const bytes = new Uint8Array(buffer)
   let stream = new Blob([bytes]).stream()
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) stream = stream.pipeThrough(new DecompressionStream('gzip'))
-  if (kind === 'streets' || kind === 'numbers') {
+  if (kind === 'streets' || kind === 'centres' || kind === 'numbers') {
     const find = streetSearch(new Uint8Array(await new Response(stream).arrayBuffer()))
-    return ({ query, number, centre, metres }) => {
+    return ({ query, number, centre, metres, exactOnly }) => {
       const rank = centre
         ? (lat, lon) => {
             const distance = distanceFromCoords(centre.lat, centre.lon, lat, lon)
@@ -19,14 +19,15 @@ export async function openDirectory(buffer, kind = 'venues') {
           }
         : undefined
       const options = { number: kind === 'numbers' ? number : undefined, rank, limit: 24 }
-      const pins = find(query, options)
+      let pins = find(query, options)
       // Preserve the printed name on every result. A nearby alternative
       // spelling can outrank an identically spelt road in a different town.
       const key = streetKey(query)
+      if (kind === 'centres' || exactOnly) pins = pins.filter((p) => streetKey(p.name) === key)
       let other
       if (key.startsWith('st ')) other = 'saint ' + key.slice(3)
       else if (key.startsWith('saint ')) other = 'st ' + key.slice(6)
-      else if (kind === 'streets' && metres && key.startsWith('the ')) other = key.slice(4)
+      else if (kind !== 'numbers' && metres && key.startsWith('the ')) other = key.slice(4)
       if (!other) return pins
       const extra = find(other, options).filter((p) => streetKey(p.name) === other)
       if (!extra.length) return pins

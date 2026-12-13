@@ -2,7 +2,8 @@ import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
 import { prepareDirectory, namedPlaces, streetQuery, streetResults } from './lookup.js'
-import { home, towns, postcode, fromPack } from './places.js'
+import { foldName } from './map/names.js'
+import { home, towns, postcode, fromPack, centreRadius } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
 
@@ -76,13 +77,35 @@ const cities = read('./map/cities.json.gz')
   .then(unpack)
   .catch(() => [])
 const directories = new Map()
+const ready = new Set()
+const smaller = { venues: 'landmarks', streets: 'centres' }
+const files = {
+  venues: 'venues.json.gz',
+  streets: 'streets.bin.gz',
+  landmarks: 'landmarks.json.gz',
+  centres: 'centres.bin.gz',
+}
 /** Fixed public files, independent of the query and viewport. */
 async function searchDirectory(options, kind = 'venues') {
   if (!directories.has(kind)) {
-    const url = kind === 'streets' ? './map/streets.bin.gz' : './map/venues.json.gz'
-    const loading = read(url, {}, kind === 'streets' ? 120000 : 15000)
+    const url = './map/' + files[kind]
+    const loading = read(url, {}, kind === 'streets' ? 120000 : kind === 'venues' ? 90000 : 30000)
       .then((res) => res.arrayBuffer())
       .then((buffer) => prepareDirectory(buffer, kind))
+      .then((find) => {
+        ready.add(kind)
+        // Retire redundant workers once their complete index is available.
+        // An interrupted small lookup will continue with the full one below.
+        const subset = smaller[kind]
+        if (directories.has(subset)) {
+          directories.get(subset).then(
+            (search) => search.close?.(),
+            () => {},
+          )
+          directories.delete(subset)
+        }
+        return find
+      })
       .catch(() => {
         directories.delete(kind)
         throw Error('Could not load the place list. Try again or use a saved map.')
@@ -167,31 +190,9 @@ async function forgetNumbers() {
   await globalThis.caches?.delete(numbersKey)
 }
 
-/** Merge venue and street results without sending text to a geocoder. */
-export async function localMatches(text, near, hasLocality, allowDownload = false) {
-  const rows = await cities
-  const options = streetQuery(rows, text, near)
-  const places = localNames(text, near).catch(() => null)
-  // A partial venue hit should not hide a street in the requested town.
-  // Keep ordinary unfinished queries from starting a cold street download.
-  const sameName = (name, query) => name.localeCompare(query, 'en', { sensitivity: 'base' }) === 0
-  const useStreet =
-    options &&
-    (options.likely ||
-      (!hasLocality &&
-        (options.metres
-          ? !(await places)?.some((venue) => sameName(venue.name, options.query))
-          : directories.has('streets') && !(await places)?.length)))
-  if (!useStreet) {
-    const venues = await places
-    return { items: venues ?? [], unavailable: !venues }
-  }
-  const street = searchDirectory(options, 'streets').catch(() => null)
-  const index = options.number ? await numbers(allowDownload) : null
-  const numbered = index ? streetResults(rows, options, await index(options)) : []
-  const venues = (await places) ?? []
-  const pins = await street
-  const streets = numbered.length ? [] : streetResults(rows, options, pins ?? [])
+const sameName = (name, query) => name.localeCompare(query, 'en', { sensitivity: 'base' }) === 0
+function combine(venues, streets, options, text) {
+  if (!options) return venues
   // A park or landmark can share its full name with a road elsewhere.
   // Keep exact venue hits ahead of unqualified roads and approximate pins.
   const distance = (pin) => distanceFromCoords(options.centre.lat, options.centre.lon, pin.lat, pin.lon)
@@ -202,11 +203,95 @@ export async function localMatches(text, near, hasLocality, allowDownload = fals
     if (!['square', 'pedestrian_area'].includes(venue.venueType)) return false
     return sameName(venue.name, options.query) && (!streets.length || distance(venue) <= distance(streets[0]))
   }
+  return [...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))]
+}
+
+// A smaller file can prove an exact match, never the absence of one. For
+// roads, only consider the radius with complete coverage around a named town.
+async function firstMatches(rows, text, near, options, hasLocality, current) {
+  const venuesReady = ready.has('venues')
+  const streetReady = ready.has('streets')
+  if (venuesReady && (streetReady || !options?.metres)) return []
+  const places = namedPlaces(
+    rows,
+    async (args) => {
+      const hits = await searchDirectory(args, ready.has('venues') ? 'venues' : 'landmarks')
+      const key = foldName(args.query)
+      return hits.filter((p) => foldName(p.name) === key)
+    },
+    text,
+    near,
+  )
+  const radius = options?.metres && centreRadius(rows, options.centre)
+  const roads = async () => {
+    const pins = await searchDirectory(
+      { ...options, metres: radius, exactOnly: true },
+      ready.has('streets') ? 'streets' : 'centres',
+    )
+    return streetResults(rows, options, pins)
+  }
+  if (options?.likely) {
+    if (!radius) return places
+    const [venues, streets] = await Promise.all([places, roads()])
+    if (
+      !streets.length &&
+      !venues.some(
+        (v) =>
+          ['square', 'pedestrian_area'].includes(v.venueType) &&
+          distanceFromCoords(options.centre.lat, options.centre.lon, v.lat, v.lon) <= radius,
+      )
+    )
+      return []
+    return combine(venues, streets, options, text)
+  }
+  const venues = await places
+  if (venues.length || !radius || hasLocality || !current()) return venues
+  return roads()
+}
+
+/** Merge venue and street results without sending text to a geocoder. */
+export async function localMatches(
+  text,
+  near,
+  hasLocality,
+  allowDownload = false,
+  { all = false, current = () => true } = {},
+) {
+  const rows = await cities
+  const options = streetQuery(rows, text, near)
+  const index = options?.number ? await numbers(allowDownload) : null
+  const numbered = index ? streetResults(rows, options, await index(options)) : []
+  const offer = !!options?.number && !index
+  const missing = !!index && !numbered.length
+  if (!current()) return { items: [] }
+  if (!all) {
+    if (offer || numbered.length) return { items: numbered, offer, more: true }
+    const items = await firstMatches(rows, text, near, options, hasLocality, current).catch(() => [])
+    if (items.length) return { items, missing, more: true }
+    // Let a subsequent keystroke cancel a cold full-directory lookup.
+    if ((!ready.has('venues') || (options?.likely && !ready.has('streets'))) && current())
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    if (!current()) return { items: [] }
+  }
+  const places = localNames(text, near).catch(() => null)
+  const useStreet =
+    options &&
+    (options.likely ||
+      (!hasLocality &&
+        (options.metres
+          ? !(await places)?.some((venue) => sameName(venue.name, options.query))
+          : directories.has('streets') && !(await places)?.length)))
+  if (!useStreet || !current()) {
+    const venues = await places
+    return { items: venues ?? [], unavailable: !venues }
+  }
+  const [pins, venues] = await Promise.all([searchDirectory(options, 'streets').catch(() => null), places])
+  const streets = streetResults(rows, options, pins ?? [])
   return {
-    items: [...numbered, ...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))],
-    offer: !!options.number && !index,
-    missing: !!index && !numbered.length,
-    unavailable: !pins && !numbered.length && !venues.length,
+    items: [...numbered, ...combine(venues ?? [], streets, options, text)],
+    offer,
+    missing,
+    unavailable: all ? !pins || !venues : !pins && !numbered.length && !venues?.length,
   }
 }
 export async function localVenues(centre, types, metres, signal) {

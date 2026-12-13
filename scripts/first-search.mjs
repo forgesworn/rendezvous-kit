@@ -1,0 +1,145 @@
+// Validate actual fixed downloads and keyboard behaviour before loading larger files.
+import { strict as assert } from 'node:assert'
+import { once } from 'node:events'
+import { spawn } from 'node:child_process'
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const site = 'http://127.0.0.1:48202/'
+const server = spawn(process.execPath, ['scripts/preview.mjs'], {
+  env: { ...process.env, PREVIEW_PORT: '48202' },
+})
+let browser
+try {
+  await once(server.stdout, 'data')
+  browser = await chromium.launch()
+  for (const width of [1280, 390, 320]) {
+    const page = await browser.newPage({
+      viewport: { width, height: width === 320 ? 640 : 844 },
+      reducedMotion: 'reduce',
+      hasTouch: width < 500,
+    })
+    page.setDefaultTimeout(16000)
+    const traffic = [],
+      errors = []
+    let fail = false
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.route('**/*', (r) => {
+      const request = r.request(),
+        url = request.url()
+      if (url.startsWith('blob:')) return r.continue()
+      if (
+        !url.startsWith(site) ||
+        request.method() !== 'GET' ||
+        url.includes('?') ||
+        /museum|oxford|221b|baker|\/tiles\/|\/postal\/|\/api\//i.test(url)
+      ) {
+        errors.push(url)
+        return r.abort()
+      }
+      const file = url.slice(site.length)
+      if (/(centres|streets|landmarks|venues)\./.test(file) && file.endsWith('.gz')) {
+        traffic.push(file)
+        if (fail && file.includes('streets.bin')) return r.fulfill({ status: 503 })
+      }
+      return r.continue()
+    })
+    await page.goto(site + '#route')
+    const el = (id) => page.locator('#' + id)
+    const from = el('from'),
+      first = page.locator('#from-list button').first()
+    const more = page.locator('#from-list [data-kind=more]')
+    await from.fill('221B Baker Street, London')
+    await first.waitFor()
+    assert.equal(await first.getAttribute('data-kind'), 'lookup')
+    assert.deepEqual(traffic, [], 'A house number request must not wait for a street or venue download')
+    await first.click()
+    await page.locator('#consent [value=no]').click()
+    await more.waitFor()
+    assert.deepEqual(traffic, [])
+    // Replacing a query during a pending download must cancel its expensive follow-up.
+    if (width === 1280) {
+      let release
+      const wait = new Promise((resolve) => {
+        release = resolve
+      })
+      await page.route(
+        '**/landmarks.json.gz',
+        async (r) => {
+          await wait
+          await r.fallback()
+        },
+        { times: 1 },
+      )
+      const started = page.waitForRequest('**/landmarks.json.gz')
+      await from.fill('Unfinished name')
+      await started
+      await from.fill('51.5, -0.13')
+      await first.filter({ hasText: '51.5, -0.13' }).waitFor()
+      release()
+    }
+    if (width === 390) {
+      await from.fill('')
+      await from.pressSequentially('British Museum, London', { delay: 125 })
+    } else await from.fill('British Museum, London')
+    await first.filter({ hasText: 'British Museum' }).waitFor()
+    assert.deepEqual(traffic, ['map/landmarks.json.gz'])
+    await from.press('ArrowDown')
+    await from.press('Enter')
+    assert.equal(await from.inputValue(), 'British Museum')
+    assert.ok(await el('from-access').isVisible())
+    await from.fill('Oxford Street, London')
+    await first.filter({ hasText: 'Oxford Street, London' }).waitFor()
+    assert.equal(await first.getAttribute('data-kind'), 'street')
+    assert.deepEqual(traffic, ['map/landmarks.json.gz', 'map/centres.bin.gz'])
+    await more.waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    if (width === 1280) {
+      fail = true
+      await more.click()
+      await el('solo-status')
+        .filter({ hasText: /unavailable/i })
+        .waitFor()
+      assert.equal(await first.getAttribute('data-kind'), 'street')
+      assert.equal(await from.inputValue(), 'Oxford Street, London')
+      fail = false
+    }
+    if (width === 390) {
+      await from.press('ArrowUp')
+      await from.press('Enter')
+    } else await more.click()
+    await page
+      .locator('#from-list button')
+      .filter({ hasText: /Oxford Street Kitchen/i })
+      .first()
+      .waitFor()
+    assert.equal(await first.getAttribute('data-kind'), 'street')
+    assert.equal(await more.count(), 0)
+    assert.ok(traffic.includes('map/streets.bin.gz') && traffic.includes('map/venues.json.gz'))
+    await from.fill('British Museum, London')
+    await first.filter({ hasText: 'British Museum' }).waitFor()
+    assert.equal(await more.count(), 0)
+    if (width === 320) {
+      await page.reload()
+      traffic.length = 0
+      await from.fill('Portobello Road, London')
+      await first.filter({ hasText: 'Portobello Road' }).waitFor()
+      assert.equal(await more.count(), 0)
+      assert.ok(traffic.includes('map/centres.bin.gz') && traffic.includes('map/streets.bin.gz'))
+    }
+    if (width === 390) {
+      await from.fill('221B Baker Street, London')
+      await more.click()
+      await page
+        .locator('#from-list [data-kind=street]')
+        .filter({ hasText: 'Baker Street' })
+        .first()
+        .waitFor()
+      assert.match(await el('from-list').innerText(), /Street only/)
+    }
+    await page.close()
+    assert.deepEqual(errors, [])
+    console.log(width, 'first results, address prompt, keyboard and complete results passed')
+  }
+} finally {
+  await browser?.close()
+  server.kill()
+}

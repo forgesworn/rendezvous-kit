@@ -53,8 +53,11 @@ node --max-old-space-size=2500 scripts/build-streets.mjs build/streets/sorted.ro
 sha256sum build/streets/*.bin.gz
 cp build/streets/streets.bin.gz docs/map/
 node scripts/build-map.mjs
+node scripts/build-first-search.mjs
 node scripts/offline.mjs
 ~~~
+
+After any change to the cities, venues or streets files, run `node scripts/build-first-search.mjs` before rebuilding the offline manifest. This uses Cargo and the Map Kit Rust reader to stream the road points. The browser and builder share the town radii in `docs/places.js`. The two smaller files contain central street points and landmark names, including other venues with the same folded name. `npm run check:map` rebuilds and compares their decompressed contents.
 
 Road points use the midpoint of a middle segment on each named way with selected highway tags. The builder thins nearby points with the same name to roughly 400 m spacing. House points need both addr:street and a simple addr:housenumber. Ways use a segment midpoint, nodes their actual position. The data excludes units, ranges and interpolation. Treat locality labels as approximate. See the [Map Kit format](../map-kit/README.md#searching-a-street-or-house-number-file) and keep the ODbL notices current.
 

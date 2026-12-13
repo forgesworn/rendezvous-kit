@@ -144,18 +144,27 @@ export function placeField(field, results, status, { select, hint, change, near,
     status.textContent = 'Searching on this device…'
     const places = await localSearch(q)
     if (key !== epoch) return
-    draw(places.map((p) => ({ ...p, locality: true })))
+    const localities = places.map((p) => ({ ...p, locality: true }))
+    draw(localities)
     if (places.length) status.textContent = 'Local matches · Choose a place.'
     const point = near?.()
-    async function show(allowDownload = false) {
+    let revision = 0
+    async function show(allowDownload = false, all = false) {
+      const request = ++revision
+      const current = () => key === epoch && request === revision
       try {
-        const { items, offer, missing, unavailable } = await localMatches(
+        const { items, offer, missing, unavailable, more } = await localMatches(
           q,
           point,
           !!places.length,
           allowDownload,
+          { all, current },
         )
-        if (key !== epoch) return
+        if (!current()) return
+        if (all && unavailable) {
+          status.textContent = 'More results unavailable. Try again or choose an existing match.'
+          return
+        }
         if (offer)
           items.unshift({
             name: 'Check house number',
@@ -175,23 +184,46 @@ export function placeField(field, results, status, { select, hint, change, near,
               await show(true)
             },
           })
-        draw(items, true)
+        if (more) {
+          let loading = false
+          items.push({
+            name: offer ? 'Find street instead' : 'More matches',
+            kind: 'more',
+            hint: 'Search the full lists on this device · up to 15.3 MB',
+            async run() {
+              if (loading || key !== epoch) return
+              loading = true
+              status.textContent = 'Searching the full lists on this device…'
+              try {
+                await show(false, true)
+              } finally {
+                loading = false
+              }
+            },
+          })
+        }
+        if (all) draw([...localities, ...items])
+        else draw(items, true)
         status.textContent = missing
           ? 'No mapped number here. Check the street or use a pin.'
           : unavailable
             ? 'Place list unavailable. Try a town, UK postcode or pin.'
             : offer
-              ? 'Check the number or choose a street pin.'
+              ? 'Check the number or look up the street.'
               : results.children.length
                 ? 'Local matches · Choose a place.'
                 : 'No local match. Try a town, a UK postcode or a map pin.'
       } catch {
-        if (key !== epoch) return
-        if (allowDownload) await show(false)
+        if (!current()) return
+        if (!allowDownload) {
+          status.textContent = 'Place list unavailable. Try a town, UK postcode or pin.'
+          return
+        }
+        await show(false)
         if (key === epoch) status.textContent = 'House numbers unavailable. Try again or use a street pin.'
       }
     }
-    timer = setTimeout(() => show(), 140)
+    timer = setTimeout(() => show(), 80)
   }
   field.onkeydown = (e) => {
     if (e.isComposing) return
