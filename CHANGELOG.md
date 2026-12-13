@@ -1,3 +1,11 @@
+## 1.24.0 (2026-12-13)
+
+### Features
+
+- add local voice guidance and opt-in route recovery
+
+
+
 ## 1.23.1 (2026-12-13)
 
 ### Bug Fixes
