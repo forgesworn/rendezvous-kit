@@ -335,9 +335,11 @@ const direct = directTrips(map, basemap, {
     $('planner-title').textContent = 'Where to?'
     $('map').setAttribute('aria-label', 'Map of your journey')
     document.body.classList.add('direct-view')
+    map.invalidateSize({ pan: false })
   },
   leave() {
     document.body.classList.remove('direct-view')
+    map.invalidateSize({ pan: false })
     toggle('direct', false)
     toggle('show', !custom)
     toggle('custom', custom)

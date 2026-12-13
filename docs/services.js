@@ -93,6 +93,12 @@ export function liveEngine(road, transit, when) {
         }
       return { entries }
     },
+    async computeRoutes(from, to, mode, signal) {
+      // The controlled gateway supports bounded alternatives. Preserve the
+      // existing single-route contract and pacing for a custom service.
+      if (road.href === home + 'api') return valhalla.computeRoutes(from, to, mode, signal)
+      return [await request(signal, () => valhalla.computeRoute(from, to, mode, signal))]
+    },
     async computeRoute(from, to, mode, signal) {
       if (mode !== 'public_transit')
         return request(signal, () => valhalla.computeRoute(from, to, mode, signal))

@@ -92,3 +92,18 @@ for (const [action, body] of [
     assert.deepEqual(request.costing_options, { [costing]: { use_ferry: 0 } })
   }
 }
+
+// A single road request may ask for at most two extra paths. Keep matrix,
+// contour, ordinary directions and recovery requests unchanged.
+assert.equal(routeRequest('route', route).alternates, undefined)
+for (const alternates of [1, 2]) {
+  assert.equal(routeRequest('route', { ...route, alternates }).alternates, alternates)
+  assert.equal(routeRequest('isochrone', { ...iso, alternates }).alternates, undefined)
+  assert.equal(
+    routeRequest('sources_to_targets', { costing, sources: [a], targets: [b], alternates }).alternates,
+    undefined,
+  )
+}
+for (const alternates of [true, '2', -1, 0.5, 3, {}, [1], null])
+  assert.throws(() => routeRequest('route', { ...route, alternates }))
+console.log('Bounded alternatives only for directions passed')

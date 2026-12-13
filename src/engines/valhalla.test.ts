@@ -530,3 +530,78 @@ describe('ValhallaEngine', () => {
     })
   })
 })
+
+describe('ValhallaEngine.computeRoutes', () => {
+  const engine = new ValhallaEngine({ baseUrl: 'http://localhost:8002' })
+  const a = { lat: 0, lon: 0, label: 'private name' }
+  const b = { lat: 0.00001, lon: 0.00001 }
+  const reply = (shape: string, name: string, seconds = 30) => ({
+    trip: {
+      summary: { length: 0.002, time: seconds },
+      legs: [
+        {
+          shape,
+          maneuvers: [
+            { instruction: name, street_names: [name], time: seconds, length: 0.002, begin_shape_index: 0 },
+            { instruction: 'End', time: 0, length: 0, begin_shape_index: 2 },
+          ],
+        },
+      ],
+    },
+  })
+  const first = reply('??S??S', 'North')
+  const other = reply('???SS?', 'East', 45)
+  function respond(body: unknown) {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => body })
+  }
+  it('gets distinct paths and their own instructions in one request, keeping router order', async () => {
+    respond({ ...first, alternates: [other, first, reply('??IISS', 'Ignored')] })
+    const choices = await engine.computeRoutes(a, b, 'cycle')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const [url, request] = mockFetch.mock.calls[0]
+    expect(url).toBe('http://localhost:8002/route')
+    expect(JSON.parse(request.body)).toMatchObject({ costing: 'bicycle', alternates: 2 })
+    expect(request.body).not.toContain('private name')
+    expect(choices.map((r) => r.durationMinutes)).toEqual([0.5, 0.75])
+    expect(choices.map((r) => r.legs?.[0].streetNames?.[0])).toEqual(['North', 'East'])
+    expect(choices[1].geometry.coordinates).toEqual([
+      [0, 0],
+      [0.00001, 0],
+      [0.00001, 0.00001],
+    ])
+  })
+  it('does not opt ordinary route callers into alternatives', async () => {
+    respond({ ...first, alternates: [other] })
+    expect((await engine.computeRoute(a, b, 'walk')).legs?.[0].instruction).toBe('North')
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).not.toHaveProperty('alternates')
+    respond(first)
+    expect(await engine.computeRoutes(a, b, 'drive')).toHaveLength(1)
+  })
+  it('discards malformed alternatives independently and rejects a corrupt primary', async () => {
+    for (const bad of [
+      null,
+      {},
+      reply('??_', 'Truncated'),
+      reply('??', 'Point'),
+      reply('???SS?', 'Invalid', -1),
+      reply('??@', 'Odd'),
+      reply('??~~~~~~~~~?', 'Overflow'),
+    ]) {
+      respond({ ...first, alternates: [bad, other] })
+      expect((await engine.computeRoutes(a, b, 'cycle')).map((r) => r.legs?.[0].instruction)).toEqual([
+        'North',
+        'East',
+      ])
+    }
+    respond(reply('??_', 'Truncated'))
+    await expect(engine.computeRoutes(a, b, 'walk')).rejects.toThrow()
+  })
+  it('honours cancellation before disclosing endpoints', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(engine.computeRoutes(a, b, 'walk', controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+})

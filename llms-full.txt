@@ -492,6 +492,9 @@ Self-hosted [Valhalla](https://github.com/valhalla/valhalla) routing engine. Sup
 class ValhallaEngine implements RoutingEngine {
   readonly name = 'Valhalla'
   constructor(config: { baseUrl: string })
+  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry>
+  /** Preferred path first, then up to two alternatives in the same response. */
+  computeRoutes(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry[]>
 }
 ```
 
