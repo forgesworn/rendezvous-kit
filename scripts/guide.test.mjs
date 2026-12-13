@@ -148,3 +148,19 @@ for (const bad of [
   assert.throws(() => prepareGuide(bad))
 assert.throws(() => at(1, 2, -5))
 console.log('Single-route data, next turns, time, accuracy, off-route and arrival passed')
+
+// A road endpoint outside a museum is not evidence of arrival at the pin.
+const offset = journeyFor(
+  { ...source, destination: { lat: 0.003, lon: 0.002, private: 'hidden' } },
+  'Museum',
+  'walk',
+)
+assert.equal(offset.endGap, 111)
+assert.doesNotMatch(JSON.stringify(offset), /hidden|0\.003/)
+assert.equal(prepareGuide(JSON.parse(JSON.stringify(offset))).endGap, 111)
+assert.equal(
+  journeyFor({ ...source, destination: { lat: 0.00201, lon: 0.002 } }, 'Museum', 'walk').endGap,
+  undefined,
+)
+for (const endGap of [-1, NaN, '200', 501]) assert.throws(() => prepareGuide({ ...saved, endGap }))
+console.log('Unrouted final metres preserved without retaining an extra pin')

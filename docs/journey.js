@@ -4,7 +4,7 @@ import { directionArrow } from './trips.js'
 import { GuidanceCues } from './lib/index.js'
 import { installVoice, spokenTurn } from './voice.js'
 import { recoverySession } from './recovery.js'
-import { prepareGuide } from './guidance.js'
+import { prepareGuide, roadEnd } from './guidance.js'
 import { readJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -229,8 +229,12 @@ export function openJourney(journey, area) {
       until == null ? 'Step ' + (index + 1) : until > 4 ? 'In ' + distance(until) : 'Now'
     $('guide-index').textContent =
       until == null ? 'of ' + steps.length : 'Step ' + (index + 1) + ' of ' + steps.length
-    const text =
-      index === last && until !== null
+    const short = index === last && (original.endGap || guide.endGap)
+    const text = short
+      ? guide === original
+        ? roadEnd(original.endGap)
+        : 'Road route ends near the original stop. Check access to the pin.'
+      : index === last && until !== null
         ? until > 4
           ? 'Arrive at ' + name
           : 'Near the end of the route'
@@ -249,7 +253,9 @@ export function openJourney(journey, area) {
       }
       $('guide-banner').scrollTop = 0
     }
-    spoken = spokenTurn(steps[index].speech || text, until, index === last, next)
+    spoken = short
+      ? spokenTurn(text, until, false)
+      : spokenTurn(steps[index].speech || text, until, index === last, next)
     $('guide-left').textContent = distance(remaining) + ' left'
     $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
     $('guide-progress').value = guide.track.lengthMetres - remaining
@@ -381,10 +387,19 @@ export function openJourney(journey, area) {
       if (update.state === 'uncertain') return lost('Low accuracy. Waiting for a clearer position.')
       const cue = cues.update({ ...update, accuracy }, timestamp)
       if (update.state === 'arrived') {
+        const short = original.endGap || guide.endGap
+        const rerouted = guide !== original
         stop()
         preview(last)
-        status('You have arrived. Location stopped.')
-        voice.say('You have arrived.')
+        if (short) {
+          const note = rerouted ? 'Road route ended. Check access to the destination pin.' : roadEnd(short)
+          $('guide-turn').textContent = spoken = note
+          status('Road route ended. Location stopped.')
+          voice.say(note)
+        } else {
+          status('You have arrived. Location stopped.')
+          voice.say('You have arrived.')
+        }
         return
       }
       if (update.state === 'away') {

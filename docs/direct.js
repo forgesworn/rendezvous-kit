@@ -1,9 +1,9 @@
 import { OfflineEngine } from './lib/index.js'
-import { distanceFromCoords, unwrapLongitude } from './lib/geohash/geodesy.js'
+import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
 import { liveEngine } from './services.js'
-import { journeyFor, prepareGuide } from './guidance.js'
+import { journeyFor, prepareGuide, accessGaps, accessNote } from './guidance.js'
 import { openJourney } from './journey.js'
 import { directionArrow } from './trips.js'
 
@@ -23,7 +23,7 @@ const clock = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
 })
 
-function checkedJourney(route, from, to, mode) {
+function checkedJourney(route, to, mode) {
   if (
     !Number.isFinite(route.distanceKm) ||
     route.distanceKm <= 0 ||
@@ -33,10 +33,7 @@ function checkedJourney(route, from, to, mode) {
     throw Error('Invalid route')
   const journey = journeyFor(route, to.name, mode)
   prepareGuide(journey)
-  const gaps = [
-    distanceFromCoords(from.lat, from.lon, ...journey.path[0]),
-    distanceFromCoords(to.lat, to.lon, ...journey.path.at(-1)),
-  ]
+  const gaps = accessGaps(route)
   if (Math.max(...gaps) > 500) throw Error('Route too far from an endpoint')
   return {
     journey,
@@ -114,7 +111,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     $('leave-time').textContent =
       trip && !trip.ferry && Number.isFinite(date.getTime())
         ? (roads ? 'Leave by ' : 'Approx. departure ') +
-          clock.format(date.getTime() - Math.ceil(trip.durationMinutes) * 60000)
+          clock.format(date.getTime() - Math.ceil(trip.durationMinutes) * 60000) +
+          (trip.gaps?.some(Boolean) ? ' · Allow extra time for access.' : '')
         : ''
   }
   $('solo-time').onchange = arrive
@@ -150,7 +148,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         L.polyline(path, { color: 'white', weight: 10, opacity: 0.95, interactive: false }).addTo(layers)
         for (const i of [0, 1]) {
           const snap = path[i ? path.length - 1 : 0]
-          if (trip.gaps[i] > 15)
+          if (trip.gaps[i])
             L.polyline([points[i], snap], {
               color: colour,
               dashArray: '3 6',
@@ -239,8 +237,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
             ? 'No route for this mode. Choose another or try again.'
             : 'Road route · ' + distance(trip.distanceKm) + ' · No live traffic.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
-    if (trip?.gaps?.some((d) => d > 15))
-      status.textContent += ' Dotted gaps to the road are unrouted. Check access.'
+    if (trip?.gaps?.some(Boolean)) status.textContent += ' ' + accessNote(trip.gaps)
     arrive()
     draw(trip)
     if (refit) fit()
@@ -332,7 +329,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           try {
             const route = await service.computeRoute(from, to, m, signal)
             signal.throwIfAborted()
-            return [m, checkedJourney(route, from, to, m)]
+            return [m, checkedJourney(route, to, m)]
           } catch {
             return null
           }

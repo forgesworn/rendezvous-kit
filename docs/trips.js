@@ -1,3 +1,4 @@
+import { accessGaps, accessNote, roadEnd } from './guidance.js'
 const $ = (id) => document.getElementById(id)
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
 const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' })
@@ -54,6 +55,7 @@ export function departures(points, times, routes, modes, colours, routed) {
       modes[p.mode],
       Number.isFinite(route?.distanceKm) ? distance(route.distanceKm) : '',
       minutes + ' min',
+      route && accessNote(accessGaps(route)),
     ]
       .filter(Boolean)
       .join(' · ')
@@ -92,6 +94,8 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     ' min' +
     (Number.isFinite(route.distanceKm) ? ' · ' + distance(route.distanceKm) : '')
   if (route.legs.some((leg) => leg.ferry)) summary.textContent += ' · Includes a ferry. Check sailings.'
+  const gaps = accessGaps(route)
+  if (gaps.some(Boolean)) summary.textContent += ' · ' + accessNote(gaps)
   fold.append(summary)
   if (path.length > 1) {
     const all = document.createElement('button')
@@ -114,7 +118,10 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     const { beginShapeIndex: a, endShapeIndex: b } = leg
     const shown = Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b >= a && b < path.length
     const instruction = document.createElement(shown ? 'button' : 'span')
-    instruction.textContent = leg.instruction || leg.streetNames?.join(' / ') || 'No instruction available'
+    instruction.textContent =
+      gaps[1] && leg === route.legs.at(-1)
+        ? roadEnd(gaps[1])
+        : leg.instruction || leg.streetNames?.join(' / ') || 'No instruction available'
     if (leg.distanceKm > 0) {
       const length = document.createElement('small')
       length.textContent = distance(leg.distanceKm)

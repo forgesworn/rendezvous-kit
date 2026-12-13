@@ -5,10 +5,36 @@ import { distanceFromCoords, initialBearing } from './lib/geohash/geodesy.js'
 const closeTurnMetres = { walk: 12, cycle: 25, drive: 50 }
 const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 
+/** Metres between requested pins and road endpoints. Ignore small differences
+ * inside the arrival zone. A distance is not evidence of a walkable connection.
+ */
+export function accessGaps(route) {
+  const path = route.geometry?.coordinates ?? []
+  const gap = (point, end) => {
+    if (!point || !end) return 0
+    const metres = distanceFromCoords(point.lat, point.lon, end[1], end[0])
+    return metres > 500 ? Math.ceil(metres) : metres > 15 ? Math.round(metres) : 0
+  }
+  return [gap(route.origin, path[0]), gap(route.destination, path.at(-1))]
+}
+
+/** Display the unrouted portions separately from the timed route. */
+export function accessNote([start, finish]) {
+  const text = [start && start + ' m at start', finish && finish + ' m at finish'].filter(Boolean)
+  return text.length ? 'Unrouted · ' + text.join(' · ') + '. Allow extra time.' : ''
+}
+
+/** The end of a road shape can be some distance from the destination pin. */
+export function roadEnd(metres) {
+  return 'Road route ends here. The pin is about ' + metres + ' metres away in a straight line. Check access.'
+}
+
 /** Keep only one person's path and directions. No group, live fixes or invitation data. */
 export function journeyFor(route, name, mode) {
+  const [, endGap] = accessGaps(route)
   return {
     version: 1,
+    ...(endGap ? { endGap } : {}),
     name,
     mode,
     path: route.geometry.coordinates.map(([lon, lat]) => [lat, lon]),
@@ -27,9 +53,10 @@ export function journeyFor(route, name, mode) {
 }
 
 /** Build a local turn index and consume fixes without retaining a position history. */
-export function prepareGuide({ version, name, mode, path, steps }) {
+export function prepareGuide({ version, name, mode, path, steps, endGap }) {
   if (
     version !== 1 ||
+    (endGap !== undefined && (!Number.isInteger(endGap) || endGap < 15 || endGap > 500)) ||
     typeof name !== 'string' ||
     !name.trim() ||
     name.length > 160 ||
@@ -72,6 +99,7 @@ export function prepareGuide({ version, name, mode, path, steps }) {
     arrival = 0
   return {
     track,
+    endGap,
     starts,
     times,
     nextTurn(index) {

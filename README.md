@@ -336,7 +336,7 @@ Run any example with `npx tsx examples/<name>.ts`.
 
 Open [Directions](https://dl.forgesworn.dev/rendezvous/#route) for one trip. Choose two places by name, UK postcode, coordinates or map pin. Drag either pin or swap the endpoints. To narrow the local search, try `British Museum, London`. The comma limits matches to 25 km around the town. Search text stays on the device. Searching a postcode area or using your own address service requires a separate confirmation.
 
-Compare straight-line estimates immediately. **Compare road routes** asks before sending both coordinates to the selected router in three requests, one per mode. Switch between walking, cycling and driving without another request. **Arrive by** uses your device’s local time. Dotted ends mark unrouted gaps. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
+Compare straight-line estimates immediately. **Compare road routes** asks before sending both coordinates to the selected router in three requests, one per mode. Switch between walking, cycling and driving without another request. **Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. For these journeys guidance stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
 
 ## Plan your own rendezvous
 

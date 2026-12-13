@@ -28,6 +28,21 @@ try {
     })
     await page.addInitScript(() => {
       window.calls = 0
+      window.utterances = []
+      Object.defineProperty(window, 'speechSynthesis', {
+        value: {
+          getVoices: () => [{ lang: 'en-GB', localService: true }],
+          speak: (s) => window.utterances.push(s.text),
+          cancel() {},
+        },
+      })
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+        value: class {
+          constructor(text) {
+            this.text = text
+          }
+        },
+      })
       window.activeWatches = new Set()
       Object.defineProperty(navigator, 'geolocation', {
         configurable: true,
@@ -55,25 +70,29 @@ try {
     }
     await page.goto(base + '#planner')
     await page.locator('#planner:not([inert])').waitFor()
-    await page.evaluate(async () => {
-      const { openJourney } = await import('./journey.js')
-      openJourney({
-        version: 1,
-        mode: 'walk',
-        name: 'Market Square',
-        path: [
-          [51.513, -0.13],
-          [51.513, -0.128],
-          [51.513, -0.126],
-          [51.515, -0.126],
-        ],
-        steps: [
-          { index: 0, street: 'High Street', text: 'Walk east on High Street.', minutes: 4 },
-          { index: 2, street: 'Market Street', text: 'Turn left onto Market Street.', minutes: 3 },
-          { index: 3, text: 'You have arrived.', minutes: 0 },
-        ],
-      })
-    })
+    await page.evaluate(
+      async (gap) => {
+        const { openJourney } = await import('./journey.js')
+        openJourney({
+          version: 1,
+          mode: 'walk',
+          name: 'Market Square',
+          endGap: gap,
+          path: [
+            [51.513, -0.13],
+            [51.513, -0.128],
+            [51.513, -0.126],
+            [51.515, -0.126],
+          ],
+          steps: [
+            { index: 0, street: 'High Street', text: 'Walk east on High Street.', minutes: 4 },
+            { index: 2, street: 'Market Street', text: 'Turn left onto Market Street.', minutes: 3 },
+            { index: 3, text: 'You have arrived.', minutes: 0 },
+          ],
+        })
+      },
+      width === 393 ? 200 : undefined,
+    )
     assert.equal(await watches(), 0)
     await click('guide-next')
     assert.match(await el('guide-turn').innerText(), /Turn left/)
@@ -108,7 +127,7 @@ try {
     await fix(51.516, -0.13)
     assert.match(await el('guide-status').innerText(), /off route/i)
     await fix(51.514, -0.126)
-    assert.match(await el('guide-turn').innerText(), /arriv/i)
+    assert.match(await el('guide-turn').innerText(), width === 393 ? /route ends/i : /arriv/i)
     assert.deepEqual(await page.evaluate(() => window._map.getCenter()), origin)
     assert.equal(contacts.length, initial)
     await click('guide-stop')
@@ -145,6 +164,7 @@ try {
       await click('open-journey')
       await el('guide').waitFor()
       assert.equal(await el('guide-name').innerText(), 'Market Square')
+      await click('guide-voice')
       assert.equal(await watches(), 0)
     }
     await click('guide-start')
@@ -152,7 +172,14 @@ try {
     await page.waitForFunction(() => window.activeWatches.size === 1)
     await fix(51.515, -0.126)
     await fix(51.515, -0.126)
-    assert.match(await el('guide-status').innerText(), /arrived/i)
+    if (width === 393) {
+      assert.match(await el('guide-status').innerText(), /route ended/i)
+      const spoken = await page.evaluate(() => window.utterances.at(-1))
+      assert.match(spoken, /200 metres/)
+      assert.doesNotMatch(spoken, /arrived/i)
+      assert.match(await el('guide-turn').innerText(), /200 metres/)
+      assert.doesNotMatch(await el('guide-turn').innerText(), /arriv/i)
+    } else assert.match(await el('guide-status').innerText(), /arrived/i)
     assert.equal(await watches(), 0)
     await click('guide-close')
     await page.waitForFunction(() => document.querySelector('#guide-map').childElementCount === 0)

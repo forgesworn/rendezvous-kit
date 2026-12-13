@@ -2,29 +2,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-// A route fixture with the exact selected endpoints and one intermediate turn.
-function encodeLine(points) {
-  let lat = 0,
-    lon = 0,
-    line = ''
-  function put(number) {
-    let value = number < 0 ? ~(number << 1) : number << 1
-    while (value >= 32) {
-      line += String.fromCharCode((value & 31) + 95)
-      value >>>= 5
-    }
-    line += String.fromCharCode(value + 63)
-  }
-  for (const point of points) {
-    const x = Math.round(point.lon * 1e6),
-      y = Math.round(point.lat * 1e6)
-    put(y - lat)
-    put(x - lon)
-    lat = y
-    lon = x
-  }
-  return line
-}
+import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const site = process.env.SITE_URL || 'http://127.0.0.1:48185/'
 const server = process.env.SITE_URL
@@ -122,7 +100,11 @@ try {
                 summary: { time: seconds, length: 4.6 },
                 legs: [
                   {
-                    shape: encodeLine([a, { lat: a.lat, lon: b.lon }, b]),
+                    shape: encodeLine([
+                      { ...a, lat: a.lat - 0.0005 },
+                      { lat: a.lat, lon: b.lon },
+                      { ...b, lat: b.lat + 0.001 },
+                    ]),
                     maneuvers: [
                       {
                         instruction: 'Head east.',
@@ -160,17 +142,24 @@ try {
         if (!server) console.log(m, await el('by-' + m).innerText(), await el('solo-status').innerText())
         assert.equal(await page.locator('path.solo-road').count(), 1)
         const status = await el('solo-status').innerText()
+        if (server) assert.match(status, /56 m at start.*111 m at finish/)
         if (server && m === 'drive') assert.match(status, /ferry/i)
         else assert.doesNotMatch(status, /ferry/i)
       }
       await el('solo-time').fill('2034-03-10T00:02')
       await el('solo-time').press('Tab')
       assert.match(await el('leave-time').innerText(), /9 Mar/)
+      if (server) assert.match(await el('leave-time').innerText(), /extra time/)
       await shot('roads')
       await click('start-trip')
       await el('guide').waitFor()
       assert.equal(await el('guide-name').innerText(), 'Tower of London')
       await click('guide-next')
+      if (server) {
+        await click('guide-next')
+        assert.match(await el('guide-turn').innerText(), /111 metres/)
+        assert.doesNotMatch(await el('guide-turn').innerText(), /arriv/i)
+      }
       await click('guide-close')
       await el('guide').waitFor({ state: 'hidden' })
       assert.equal(contacts.length, 3)
