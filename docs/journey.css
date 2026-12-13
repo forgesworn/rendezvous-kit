@@ -335,3 +335,32 @@ body:has(#guide[open]) {
     font-size: 14px;
   }
 }
+#guide #guide-check-walk,
+#guide-legs {
+  width: 100%;
+  background: #e5ede4;
+  color: #174937;
+  border-radius: 14px;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+#guide-legs:not([hidden]) {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+}
+#guide-legs button {
+  flex: 1;
+  padding-inline: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: clamp(12px, 3.6vw, 15px);
+}
+#guide-legs button[aria-pressed='true'] {
+  background: #195640;
+  color: white;
+}
+#guide-legs #guide-remove {
+  flex: 0 0 44px;
+  font-size: 22px;
+}

@@ -761,10 +761,17 @@
         <div id="guide-maptools">
           <button id="guide-centre" hidden>Re-centre</button>
           <button id="guide-fit">Whole route</button>
+          <button id="guide-detail" hidden>Arrival map</button>
         </div>
         <a class="guide-credit" href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
       </div>
       <div class="guide-controls">
+        <button id="guide-check-walk" hidden></button>
+        <div id="guide-legs" role="group" aria-label="Journey stages" hidden>
+          <button id="guide-road"></button>
+          <button id="guide-walk"></button>
+          <button id="guide-remove" aria-label="Remove final walk" title="Remove final walk">×</button>
+        </div>
         <div class="guide-line">
           <div><strong id="guide-left"></strong><span id="guide-time"></span></div>
           <button id="guide-save">Save offline</button>

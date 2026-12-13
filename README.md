@@ -344,7 +344,11 @@ If a venue has mapped entrances, choose a numbered entrance or the original **Pl
 
 Compare straight-line estimates immediately. **Compare road routes** asks before sending both coordinates to the selected router in three requests, one per mode. ForgeSworn can return up to three paths per mode. Other configured routers use one path per mode. Choose a numbered route on the map, tap its line or use the list. Switching routes or modes reuses the replies and remembers your choice for each mode. **Suggested** follows the router’s preference. **Fastest** and **Shortest** compare the displayed times and distances for that mode. Times exclude live traffic. Only the selected route opens for guidance or offline saving.
 
-**Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. For these journeys guidance stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
+**Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. Location tracking stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
+
+**Check final walk** is available in **Open journey** when a drive or cycle stops more than 15 metres short of the destination and the ForgeSworn router is selected. It asks before sending the two planned endpoints to Hetzner for one walking route. The planner checks that both ends match within 15 metres and rejects ferry connections. The walk counts towards the departure time and can be saved with the road route. Comparisons and group rankings still use the original times. Check parking and access. Once stopped, select **Walk** to preview or follow the final directions.
+
+**Arrival map** requests up to nine street tiles around the planned endpoint with separate permission. The default service is on Hetzner. The map stays in memory until you close the journey. Movement and zooming trigger no further downloads. For offline street detail, open a local map archive first.
 
 ## Plan your own rendezvous
 

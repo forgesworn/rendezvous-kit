@@ -8,6 +8,7 @@ import { ValhallaEngine } from '../docs/lib/index.js'
 import { distanceFromCoords } from '../docs/lib/geohash/geodesy.js'
 import { accessPoints, chooseAccess } from '../docs/entrances.js'
 import { journeyChoices } from '../docs/choices.js'
+import { walkingRequest, checkedWalk, prepareWalk } from '../docs/approach.js'
 import { pairs } from '../scripts/landmarks.mjs'
 import { routeRequest } from './limits.mjs'
 
@@ -58,20 +59,68 @@ const engine = new ValhallaEngine({
     return fetch(url, { ...init, body: JSON.stringify(body), redirect: 'error', credentials: 'omit' })
   },
 })
-async function gap(from, to, mode) {
+async function findRoute(from, to, mode) {
   await delay(250)
   try {
     const route = await engine.computeRoute(from, to, mode)
     if (!journeyChoices([route], 'Destination', mode).length) return null
-    const [x, y] = route.geometry.coordinates.at(-1)
-    return distanceFromCoords(to.lat, to.lon, y, x)
+    return route
   } catch (error) {
     if (error.status === 400 || error.status === 422) return null
     throw error
   }
 }
+async function gap(from, to, mode) {
+  const route = await findRoute(from, to, mode)
+  if (!route) return null
+  const [x, y] = route.geometry.coordinates.at(-1)
+  return distanceFromCoords(to.lat, to.lon, y, x)
+}
+
+async function checkWalks(mode) {
+  const row = {
+    mode,
+    attempts: samples.length,
+    failed: 0,
+    short: 0,
+    connected: 0,
+    unresolved: 0,
+    longestWalkMetres: 0,
+  }
+  for (const { start, door } of samples) {
+    const route = await findRoute(start, door, mode)
+    if (!route) {
+      row.failed++
+      continue
+    }
+    const [{ journey }] = journeyChoices([route], 'Destination', mode)
+    const request = walkingRequest(journey, door)
+    if (!request) {
+      assert.equal(journey.endGap, undefined)
+      continue
+    }
+    row.short++
+    const path = await findRoute(request.from, request.to, 'walk')
+    if (!path) continue
+    const [choice] = journeyChoices([path], journey.name, 'walk')
+    if (choice.gaps.some(Boolean) || choice.ferry) continue
+    const walk = checkedWalk(journey, door, path)
+    const restored = prepareWalk(JSON.parse(JSON.stringify({ ...journey, walk })))
+    const finish = walk.path.at(-1)
+    restored.fix(...finish, 5)
+    assert.equal(restored.fix(...finish, 5).state, 'arrived')
+    row.connected++
+    row.longestWalkMetres = Math.max(row.longestWalkMetres, Math.round(walk.distanceKm * 1000))
+  }
+  row.unresolved = row.short - row.connected
+  return row
+}
 const stats = []
 for (const mode of ['walk', 'cycle', 'drive']) {
+  if (process.argv.includes('--walks')) {
+    if (mode !== 'walk') stats.push(await checkWalks(mode))
+    continue
+  }
   const row = {
     mode,
     attempts: samples.length,

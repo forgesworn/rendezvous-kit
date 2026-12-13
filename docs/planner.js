@@ -4,7 +4,8 @@ import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { journeyFor } from './guidance.js'
 import { openJourney, savedJourneys } from './journey.js'
-import { departures, directionArrow, recordMatrix, routeSteps } from './trips.js'
+import { walkTime } from './approach.js'
+import { departureMinutes, departures, directionArrow, drawWalk, recordMatrix, routeSteps } from './trips.js'
 import { mapControls, placeControls, sections } from './controls.js'
 import { prepareRoute } from './map/index.js'
 import { midpointFromCoordsMulti } from './lib/geohash/core.js'
@@ -285,7 +286,11 @@ function fit(reach = false) {
   const locations = [...points.map(approximate), ...ranked.map((r) => r.venue)]
   if (paths.some(Boolean) && reach !== true) {
     const extent = L.latLngBounds(locations.map(ll))
-    for (const path of paths) if (path) for (const point of path) extent.extend(point)
+    for (const parts of paths)
+      if (parts) {
+        for (const point of parts.road) extent.extend(point)
+        for (const point of parts.foot ?? []) extent.extend(point)
+      }
     map.fitBounds(extent, {
       paddingTopLeft: [52, 84],
       paddingBottomRight: [52, 114],
@@ -1301,7 +1306,7 @@ function seek(value) {
   const dated = Number.isFinite(arrival)
   const routes = shapes.get(choice.venue)
   const times = effectiveTimes(choice).map((t, i) =>
-    dated ? Math.ceil(Math.max(t, routes?.[i]?.durationMinutes ?? 0)) : t,
+    dated || routes?.[i]?.walk ? departureMinutes(t, routes?.[i]) : t,
   )
   const longest = Math.max(...times)
   const time = value * longest
@@ -1312,8 +1317,12 @@ function seek(value) {
   for (const [i, p] of points.entries()) {
     const start = ll(approximate(p))
     const moving = dated ? Math.max(0, time - longest + times[i]) : time
-    const fraction = value === 1 ? 1 : Math.min(1, moving / Math.max(0.01, times[i]))
-    const path = paths[i]
+    const walk = walkTime(routes?.[i]?.walk)
+    const road = times[i] - walk
+    const walking = walk > 0 && moving >= road
+    const elapsed = walking ? moving - road : moving
+    const fraction = value === 1 ? 1 : Math.min(1, elapsed / Math.max(0.01, walking ? walk : road))
+    const path = walking ? paths[i]?.foot : paths[i]?.road
     if (path && !samplers.has(path)) samplers.set(path, prepareRoute(path))
     const position = path ? samplers.get(path)(fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
     const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(moving, p.maxTimeMinutes)) / 60
@@ -1764,7 +1773,17 @@ function paintRoutes(routes) {
     const follow = () => {
       resetPlayer()
       try {
-        openJourney(journeyFor(route, ranked[selected].venue.name, p.mode), basemap.area())
+        const venue = ranked[selected].venue
+        openJourney({ ...journeyFor(route, venue.name, p.mode), walk: route.walk }, basemap.area(), {
+          destination: venue,
+          onWalk(walk) {
+            if (ranked[selected]?.venue !== venue || shapes.get(venue) !== routes) return
+            route.walk = walk
+            const open = Array.from(steps.querySelectorAll('details'), (el) => el.open)
+            choose(selected)
+            steps.querySelectorAll('details').forEach((el, index) => (el.open = open[index]))
+          },
+        })
       } catch {
         $('timing-note').textContent = 'No continuous route to follow. Use the directions below.'
       }
@@ -1773,7 +1792,9 @@ function paintRoutes(routes) {
     fold.open = !steps.querySelector('details')
     steps.append(fold)
     if (path.length > 1) {
-      paths[i] = path
+      const foot = route.walk?.path.map(([lat, lon]) => ll({ lat, lon }))
+      paths[i] = { road: path, foot }
+      if (foot) drawWalk(journeys, foot)
       journeys.removeLayer(lines[i])
       L.polyline(path, { color: 'white', opacity: 0.94, weight: 8, interactive: false }).addTo(journeys)
       L.polyline(path, {

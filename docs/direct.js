@@ -3,11 +3,13 @@ import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
 import { liveEngine } from './services.js'
+import { walkNote, walkTime } from './approach.js'
+import { routerAvailable } from './recovery.js'
 import { accessNote } from './guidance.js'
 import { chooseAccess, selectedPoint, venueOutline } from './entrances.js'
 import { journeyChoices } from './choices.js'
 import { openJourney } from './journey.js'
-import { directionArrow } from './trips.js'
+import { directionArrow, drawWalk } from './trips.js'
 
 const $ = (id) => document.getElementById(id)
 const modes = ['walk', 'cycle', 'drive']
@@ -94,14 +96,16 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (viewing !== -1) return finishView()
     choose(i, { name: lat.toFixed(5) + ', ' + lon.toFixed(5), lat, lon })
   }
+  const gaps = (trip) => (trip.journey?.walk ? [trip.gaps[0], 0] : trip.gaps)
+  const total = (trip) => Math.ceil(trip.durationMinutes) + walkTime(trip.journey?.walk)
   function arrive() {
     const trip = trips[mode],
       date = new Date($('solo-time').value)
     $('leave-time').textContent =
       trip && !trip.ferry && Number.isFinite(date.getTime())
         ? (roads ? 'Leave by ' : 'Approx. departure ') +
-          clock.format(date.getTime() - Math.ceil(trip.durationMinutes) * 60000) +
-          (trip.gaps?.some(Boolean) ? ' · Allow extra time for access.' : '')
+          clock.format(date.getTime() - total(trip) * 60000) +
+          (gaps(trip)?.some(Boolean) ? ' · Allow extra time for access.' : '')
         : ''
   }
   $('solo-time').onchange = arrive
@@ -269,9 +273,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       if (trip.journey) {
         compare(trip)
         L.polyline(path, { color: 'white', weight: 10, opacity: 0.95, interactive: false }).addTo(layers)
+        if (trip.journey.walk)
+          drawWalk(
+            layers,
+            trip.journey.walk.path.map(([lat, lon]) => coords(lat, lon)),
+          )
         for (const i of [0, 1]) {
           const snap = path[i ? path.length - 1 : 0]
-          if (trip.gaps[i])
+          if (gaps(trip)[i])
             L.polyline([points[i], snap], {
               color: colour,
               dashArray: '3 6',
@@ -457,12 +466,15 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     const trip = trips[mode]
     const same = ready && !roads && trip.distanceKm < 0.01
     const title = mode[0].toUpperCase() + mode.slice(1)
-    const note = trip ? duration(trip.durationMinutes) + ' · ' + distance(trip.distanceKm) : ''
+    const walk = trip?.journey?.walk
+    const note = trip
+      ? duration(total(trip)) + ' · ' + distance(trip.distanceKm + (walk?.distanceKm ?? 0))
+      : ''
     for (const m of modes) {
       const button = $('by-' + m)
       button.setAttribute('aria-pressed', String(m === mode))
       button.querySelector('strong').textContent = trips[m]
-        ? duration(trips[m].durationMinutes)
+        ? duration(total(trips[m]))
         : roads
           ? 'Unavailable'
           : '—'
@@ -493,7 +505,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         : 'Choose a starting point'
       : !trip
         ? title + ' unavailable'
-        : (roads ? title : 'Direct estimate') + ' · ' + note
+        : (walk ? title + ' + walk' : roads ? title : 'Direct estimate') + ' · ' + note
     status.textContent = !ready
       ? 'Choose two places or tap the map.'
       : same
@@ -506,7 +518,12 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (trip?.warnings?.includes('Toll')) status.textContent += ' Includes a toll.'
     if (trip?.warnings?.includes('Rough surface')) status.textContent += ' Some surfaces may be rough.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
-    if (trip?.gaps?.some(Boolean)) status.textContent += ' ' + accessNote(trip.gaps)
+    if (trip && gaps(trip)?.some(Boolean)) status.textContent += ' ' + accessNote(gaps(trip))
+    if (walk)
+      status.textContent +=
+        ' ' + walkNote(walk) + '.' + (options[mode]?.length > 1 ? ' Route comparisons exclude the walk.' : '')
+    else if (trip?.gaps?.[1] && mode !== 'walk' && routerAvailable())
+      status.textContent += ' Open journey to check the final walk.'
     if (ends.some((p) => p?.entry)) status.textContent += ' Check entrance access and opening times.'
     $('access-done').hidden = viewing === -1
     if (viewing !== -1) {
@@ -656,7 +673,16 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
   }
   $('map-open').onclick = $('start-trip').onclick = () => {
-    if (trips[mode]?.journey) openJourney(trips[mode].journey, basemap.area())
+    const trip = trips[mode]
+    if (trip?.journey)
+      openJourney(trip.journey, basemap.area(), {
+        destination: selectedPoint(ends[1]),
+        onWalk(walk) {
+          if (!active || trips[mode] !== trip) return
+          trip.journey = { ...trip.journey, walk }
+          paint(false)
+        },
+      })
   }
   $('use-place').onclick = () => {
     const point = ends[1]

@@ -141,15 +141,17 @@ const mapper = read('./map/tiles.wasm')
 // Reuse a single bounded neighbourhood for venue searches. No remote fallback
 // for an offline archive. Tiles are decoded in memory and never prefetched.
 export async function nearby(point, types, area, signal) {
+  // Pin the selected source before any asynchronous work.
+  const source = area ? null : endpoint('streets')
+  const owned = source?.href === home + 'map.json'
+  const options = { signal, referrerPolicy: 'no-referrer', cache: 'no-store' }
   const { Pbf, VectorTile } = await vectors()
   let template
-  if (!area) {
-    const source = endpoint('streets')
-    const { tiles } = await (await read(source, { signal })).json()
+  if (source) {
+    const { tiles } = await (await read(source, options)).json()
     template = tiles[0]
     if (new URL(template).origin !== source.origin) throw Error('Use a same-origin tile source.')
   }
-  const owned = !area && endpoint('streets').href === home + 'map.json'
   const z = area ? Math.min(15, area.header.maxZoom) : owned ? 15 : 14,
     n = 2 ** z
   const [cx, cy] = (await mapper).tileAt(point.lat, point.lon, z)
@@ -178,7 +180,8 @@ export async function nearby(point, types, area, signal) {
     else {
       const url = template.replace('{z}', z).replace('{x}', x).replace('{y}', y)
       try {
-        bytes = await (await read(url, { signal })).arrayBuffer()
+        if (new URL(url).origin !== source.origin) throw Error('Tile source changed')
+        bytes = await (await read(url, options)).arrayBuffer()
       } catch {
         signal.throwIfAborted()
         return
