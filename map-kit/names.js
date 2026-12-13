@@ -1,6 +1,7 @@
 // Store a folded key per record and one posting per distinct two-character
 // word prefix. The smallest posting list bounds work on multi-word queries.
-const fold = (text) =>
+/** Fold a place name for case, accents, apostrophes and punctuation. */
+export const foldName = (text) =>
   text
     .toLowerCase()
     .normalize('NFD')
@@ -18,7 +19,7 @@ const fold = (text) =>
 export function createNameIndex(rows, nameOf) {
   const postings = new Map()
   const names = rows.map((row, i) => {
-    const key = fold(nameOf(row))
+    const key = foldName(nameOf(row))
     for (const word of key.split(' ')) {
       if (word.length < 2) continue
       const prefix = word.slice(0, 2)
@@ -31,7 +32,7 @@ export function createNameIndex(rows, nameOf) {
   return function search(text, { limit = 6, rank } = {}) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw RangeError('Expected a limit between 1 and 100')
-    const query = fold(text)
+    const query = foldName(text)
     const words = query.split(' ')
     let pool
     for (const word of words) {

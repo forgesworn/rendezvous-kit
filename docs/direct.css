@@ -231,6 +231,8 @@
   }
 }
 
+.local-results button[data-kind='street']::before,
+.local-results button[data-kind='number']::before,
 .local-results button[data-locality]::before {
   content: 'Locality';
   float: right;
@@ -436,6 +438,7 @@
 #solo #from-list:has(+ .door-choice:not([hidden])) {
   margin-bottom: 0;
 }
+#solo #from-list:not(:empty) ~ #reverse,
 #solo .endpoints:has(#from-list + .door-choice:not([hidden])) #reverse {
   top: 1px;
 }
@@ -503,4 +506,21 @@
   font-weight: 700;
   padding: 6px 8px;
   background: white;
+}
+
+.local-results button[data-kind='street']::before {
+  content: 'Street';
+  background: #e6e8fc;
+  color: #40348d;
+}
+.local-results button[data-kind='number']::before {
+  content: 'Address';
+  background: #dcecdf;
+  color: #1b513c;
+}
+.local-results button[data-kind='lookup'] {
+  background: #e6efe6;
+  border-radius: 10px;
+  color: #194d3e;
+  font-weight: 680;
 }

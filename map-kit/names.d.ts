@@ -10,3 +10,6 @@ export declare function createNameIndex<T>(
   rows: readonly T[],
   nameOf: (row: T) => string,
 ): (query: string, options?: NameSearchOptions<T>) => number[]
+
+/** Fold a place name for case, accents, apostrophes and punctuation. */
+export declare function foldName(text: string): string

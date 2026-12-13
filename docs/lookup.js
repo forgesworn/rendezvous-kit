@@ -2,10 +2,10 @@ import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { towns, postcode } from './places.js'
 
 // Pass the fixed public file into the worker. It never needs to fetch a URL.
-export async function prepareDirectory(buffer) {
+export async function prepareDirectory(buffer, kind = 'venues') {
   if (typeof Worker !== 'function') {
     const { openDirectory } = await import('./directory.js')
-    return openDirectory(buffer)
+    return openDirectory(buffer, kind)
   }
   const worker = new Worker(new URL('./directory-worker.js', import.meta.url), { type: 'module' })
   const jobs = new Map()
@@ -18,18 +18,19 @@ export async function prepareDirectory(buffer) {
     if (failed) job.reject(Error('Search unavailable'))
     else job.resolve(results)
   }
-  worker.onerror = () => {
+  function close() {
     failed = true
     worker.terminate()
     for (const job of jobs.values()) job.reject(Error('Index unavailable'))
     jobs.clear()
   }
+  worker.onerror = close
   const send = (options, buffer) =>
     new Promise((resolve, reject) => {
       if (failed) return reject(Error('Search unavailable'))
       const id = ++serial
       jobs.set(id, { resolve, reject })
-      worker.postMessage({ id, options, buffer }, buffer ? [buffer] : [])
+      worker.postMessage({ id, options, buffer, kind }, buffer ? [buffer] : [])
     })
   try {
     await send(undefined, buffer)
@@ -37,7 +38,9 @@ export async function prepareDirectory(buffer) {
     worker.terminate()
     throw error
   }
-  return (options) => send(options)
+  const find = (options) => send(options)
+  find.close = close
+  return find
 }
 
 const byLatitude = new WeakMap()
@@ -121,4 +124,84 @@ export async function namedPlaces(rows, search, text, near) {
     if (km != null) hint.push(km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(km < 100 ? 1 : 0) + ' km')
     return { ...p, hint: hint.join(' · ') }
   })
+}
+
+const roadWord =
+  /\b(st|str|street|rd|road|avenue|ave|av|place|pl|lane|ln|way|cres|crescent|gdns|gardens|drive|dr|terrace|ter|tce|broadway|parade|square|sq|boulevard|blvd|ct|court|close|cl|quay|row|walk|hill|grove|mews|parkway|esplanade|strand|highway|bridge|green)\.?(?: (?:east|west|north|south|upper|lower))?$/i
+
+/** Parse on the device. An unrecognised explicit town must never widen a search. */
+export function streetQuery(rows, text, near) {
+  if (text.length < 4 || postcode(text)) return null
+  let [query, ...parts] = text
+    .trim()
+    .replace(/,\s*(?:UK|GB|IE|United Kingdom|Ireland)$/i, '')
+    .split(/\s*,\s*/)
+  const match = /^([0-9]{1,6}[a-z]?)\s+(.+)$/i.exec(query)
+  const number = match?.[1].toUpperCase()
+  if (match) query = match[2]
+  let town
+  if (parts.length) {
+    town = exactTown(rows, parts.join(', '))
+    if (!town) return null
+  } else if (!roadWord.test(query)) {
+    const words = query.split(/\s+/)
+    for (let n = Math.min(3, words.length - 1); n > 0; n--) {
+      const name = words.slice(0, -n).join(' ')
+      if (!roadWord.test(name) && !number) continue
+      town = exactTown(rows, words.slice(-n).join(' '))
+      if (town) {
+        query = name
+        break
+      }
+    }
+  }
+  if (query.length < 3 || !/\p{L}/u.test(query)) return null
+  return {
+    query,
+    number,
+    centre: town ?? near,
+    metres: town ? 25000 : undefined,
+    likely: !!number || roadWord.test(query),
+  }
+}
+
+/** Nearby sections of the same street count once. Never give a road point a house label. */
+export function streetResults(rows, options, pins) {
+  const hits = []
+  for (const pin of pins) {
+    if (
+      hits.some(
+        (other) =>
+          other.street === pin.name &&
+          distanceFromCoords(pin.lat, pin.lon, other.lat, other.lon) < (pin.number ? 20 : 2400),
+      )
+    )
+      continue
+    const near = nearbyTown(rows, pin)
+    const town = options.metres ? options.centre.name.slice(0, -4) : null
+    const km = options.centre
+      ? distanceFromCoords(options.centre.lat, options.centre.lon, pin.lat, pin.lon) / 1000
+      : null
+    const locality =
+      town && km <= 5 && !hits.some((other) => other.street === pin.name) ? town : near.replace(/^near /, '')
+    const name = (pin.number ? pin.number + ' ' : '') + pin.name + ', ' + locality
+    const kind = pin.number ? 'number' : 'street'
+    const desc = pin.number ? 'Mapped number' : options.number ? 'Street only' : 'Street pin'
+    const details = [desc]
+    if (locality === town) details.push(near)
+    if (km !== null)
+      details.push(
+        (km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1) + ' km') + (town ? ' from ' + town : ' away'),
+      )
+    hits.push({
+      lat: pin.lat,
+      lon: pin.lon,
+      kind,
+      street: pin.name,
+      name: name.slice(0, 100),
+      hint: details.join(' · '),
+    })
+    if (hits.length === 4) break
+  }
+  return hits
 }
