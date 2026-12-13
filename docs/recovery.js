@@ -4,7 +4,11 @@ import { home } from './places.js'
 import { permission } from './maps.js'
 import { journeyFor, prepareGuide } from './guidance.js'
 
-const router = new ValhallaEngine({
+/** Only offer supplementary routing with the planner's own service selected. */
+export const routerAvailable = () => document.getElementById('valhalla').value.trim() === home + 'api'
+
+/** A single fixed route endpoint for consented requests from the journey view. */
+export const router = new ValhallaEngine({
   baseUrl: home + 'api',
   timeoutMs: 12000,
   fetch(url, options) {
@@ -33,6 +37,8 @@ async function newRoad(journey, sample, signal) {
   const next = journeyFor(route, journey.name, journey.mode)
   const guide = prepareGuide(next)
   if (
+    // A detour must still join the confirmed walking stage.
+    (journey.walk && distanceFromCoords(...next.path.at(-1), ...journey.walk.path[0]) > 15) ||
     distanceFromCoords(...next.path.at(-1), lat, lon) > 50 ||
     distanceFromCoords(...next.path[0], sample.lat, sample.lon) > 35
   )
@@ -47,18 +53,17 @@ export function recoverySession(journey, { auto, once, current, report, serviceL
     pending,
     failed = false,
     lastRequest = -Infinity
-  const available = () => document.getElementById('valhalla').value.trim() === home + 'api'
   const usable = () =>
     current() &&
     !document.hidden &&
-    available() &&
+    routerAvailable() &&
     latest &&
     latest.accuracy <= 30 &&
     Math.abs(Date.now() - latest.timestamp) <= 12000 &&
     navigator.onLine !== false
   function update() {
     serviceLabel(automatic || Number.isFinite(lastRequest))
-    auto.hidden = !available()
+    auto.hidden = !routerAvailable()
     auto.setAttribute('aria-pressed', String(automatic))
     auto.textContent = automatic ? 'Auto reroute on' : 'Auto reroute'
     once.hidden = !usable() || !!pending
@@ -128,7 +133,7 @@ export function recoverySession(journey, { auto, once, current, report, serviceL
       ))
     )
       return
-    if (!current() || document.hidden || !available()) return
+    if (!current() || document.hidden || !routerAvailable()) return
     automatic = true
     resetCues()
     update()

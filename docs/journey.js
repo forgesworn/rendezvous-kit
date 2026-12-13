@@ -1,9 +1,11 @@
 import { permission, nearby, region } from './maps.js'
+import { home } from './places.js'
 import { overview } from './overview.js'
 import { directionArrow } from './trips.js'
 import { GuidanceCues } from './lib/index.js'
 import { installVoice, spokenTurn } from './voice.js'
-import { recoverySession } from './recovery.js'
+import { checkedWalk, prepareWalk, walkingRequest, walkNote, walkTime } from './approach.js'
+import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd } from './guidance.js'
 import { readJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
@@ -19,8 +21,13 @@ const buttonIds = [
   'guide-next',
   'guide-centre',
   'guide-fit',
+  'guide-detail',
   'guide-save',
   'guide-close',
+  'guide-check-walk',
+  'guide-road',
+  'guide-walk',
+  'guide-remove',
 ]
 /** Open or discard a previously saved journey. Never start tracking on restore. */
 export function savedJourneys(basemap) {
@@ -46,11 +53,11 @@ export function savedJourneys(basemap) {
   }
 }
 
-// Only a loaded FileSource can supply street detail here. Never pan the group
-// map or any networked tile source to the position reported by the device.
+// Only a local archive can follow the viewport. A requested arrival map
+// is a fixed neighbourhood independent of panning, rerouting and GPS.
 function localMap(map, area, signal) {
   const layer = overview(map, region, () => $('desk').classList.contains('night'), 'guide-overview')
-  if (!area?.archive || area.header.maxZoom < 15) return
+  if (!area?.archive || area.header.maxZoom < 15) return layer
   let key, active
   const paint = async () => {
     if (signal.aborted || map.getZoom() < 14) return
@@ -128,11 +135,16 @@ function streetLabels(map, shape, steps, arrows) {
 }
 
 /** Preview one journey on a dedicated local map. Position updates are opt-in. */
-export function openJourney(journey, area) {
-  const original = prepareGuide(journey)
-  let guide = original
-  const { name, mode } = journey
-  const cues = new GuidanceCues(mode)
+export function openJourney(plan, area, { destination, onWalk } = {}) {
+  const primary = prepareGuide(plan)
+  const { name } = plan
+  let foot = prepareWalk(plan),
+    pending
+  let journey = plan,
+    original = primary,
+    guide = original,
+    mode = plan.mode
+  let cues = new GuidanceCues(mode)
   let recovery, spoken, path, steps, last, shape, labels
   const dialog = $('guide')
   if (dialog.open) return
@@ -150,7 +162,6 @@ export function openJourney(journey, area) {
   }
   serviceLabel(false)
   $('guide-name').textContent = name
-  $('guide-save').disabled = $('guide-start').disabled = false
   const voice = installVoice($('guide-voice'), $('guide-audio'), () => spoken, signal)
   $('guide-reroute').hidden = $('guide-auto').hidden = true
   $('guide-centre').hidden = true
@@ -164,7 +175,9 @@ export function openJourney(journey, area) {
     attributionControl: false,
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
-  localMap(map, area, signal)
+  const backdrop = localMap(map, area, signal)
+  const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
+  let detailed = false
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
   const casing = line([], '#fff', 10)
   const routeLine = line([], '#257965', 6)
@@ -214,6 +227,17 @@ export function openJourney(journey, area) {
     $('guide-progress').max = guide.track.lengthMetres
   }
   draw(journey, original)
+  function endNote(rerouted) {
+    if (journey.walk)
+      return (
+        'Road route ends here. Once stopped, select Walk for the final ' +
+        walkTime(journey.walk) +
+        ' min. Check access.'
+      )
+    return rerouted
+      ? 'Road route ends near the original stop. Check access to the pin.'
+      : roadEnd(original.endGap)
+  }
   function showTurn(index, until, remaining, minutes) {
     const end = steps[index + 1]?.index ?? path.length - 1
     if (index !== step || focus.isEmpty()) {
@@ -231,9 +255,7 @@ export function openJourney(journey, area) {
       until == null ? 'of ' + steps.length : 'Step ' + (index + 1) + ' of ' + steps.length
     const short = index === last && (original.endGap || guide.endGap)
     const text = short
-      ? guide === original
-        ? roadEnd(original.endGap)
-        : 'Road route ends near the original stop. Check access to the pin.'
+      ? endNote(guide !== original)
       : index === last && until !== null
         ? until > 4
           ? 'Arrive at ' + name
@@ -268,20 +290,153 @@ export function openJourney(journey, area) {
       animate: false,
       maxZoom: 18,
       paddingTopLeft: [40, Math.min(height * 0.4, $('guide-banner').offsetHeight + 28)],
-      paddingBottomRight: [48, Math.min(78, height * 0.3)],
+      paddingBottomRight: [58, Math.min(94, height * 0.34)],
     })
   }
   function preview(index, whole = false) {
     showTurn(index, null, guide.track.lengthMetres - guide.starts[index], guide.times[index])
+    status(
+      plan.walk
+        ? walkNote(plan.walk) +
+            ' · ' +
+            (Math.ceil(primary.times[0]) + walkTime(plan.walk)) +
+            ' min total. Check ' +
+            (plan.mode === 'drive' ? 'parking' : 'cycle parking') +
+            ' and access.'
+        : 'Preview · Use the arrows to check each step.',
+    )
+    map.invalidateSize({ pan: false })
     frame(whole ? shape : shape.slice(steps[index].index, (steps[index + 1]?.index ?? path.length - 1) + 1))
-    status('Preview · Use the arrows to check each step.')
   }
   function controls(live) {
+    $('guide-detail').hidden = live || detailed || !canLoadDetail()
+    $('guide-start').textContent = plan.walk
+      ? 'Follow ' + (journey === plan ? 'road route' : 'walk')
+      : 'Follow my location'
     $('guide-start').hidden = live
     $('guide-stop').hidden = !live
     $('guide-prev').hidden = $('guide-next').hidden = live
     $('guide-save').hidden = live
     $('guide-centre').hidden = true
+    const check = $('guide-check-walk')
+    check.hidden = live || !onWalk || !walkingRequest(plan, destination) || !routerAvailable()
+    if (!check.hidden) check.textContent = 'Check final walk · ' + plan.endGap + ' m gap'
+    $('guide-legs').hidden = live || !plan.walk
+    if (plan.walk) {
+      $('guide-road').textContent = modes[plan.mode] + ' · ' + Math.ceil(primary.times[0]) + ' min'
+      $('guide-walk').textContent = 'Walk · ' + walkTime(plan.walk) + ' min'
+      $('guide-road').setAttribute('aria-pressed', String(journey === plan))
+      $('guide-walk').setAttribute('aria-pressed', String(journey === plan.walk))
+      $('guide-remove').hidden = !onWalk
+    }
+    if (live) map.invalidateSize({ pan: false })
+  }
+  // Each leg owns its own track, prompts and permission to follow location.
+  function stage(walking) {
+    voice.cancel()
+    journey = walking ? plan.walk : plan
+    original = walking ? foot : primary
+    mode = journey.mode
+    cues = new GuidanceCues(mode)
+    draw(journey, original)
+    controls(false)
+    preview(0, true)
+  }
+  function changeWalk(walk) {
+    const next = { ...plan, walk }
+    foot = prepareWalk(next)
+    plan = next
+    onWalk(walk)
+    stage(!!walk)
+  }
+  function busy(value) {
+    for (const id of [
+      'guide-start',
+      'guide-save',
+      'guide-check-walk',
+      'guide-remove',
+      'guide-detail',
+      'guide-road',
+      'guide-walk',
+    ])
+      $(id).disabled = value
+  }
+  busy(false)
+  $('guide-road').onclick = () => stage(false)
+  $('guide-walk').onclick = () => stage(true)
+  $('guide-remove').onclick = () => changeWalk(undefined)
+  $('guide-check-walk').onclick = async () => {
+    const request = walkingRequest(plan, destination)
+    if (!request || pending || !onWalk || !routerAvailable()) return
+    if (
+      !(await permission(
+        'Check a final walk?',
+        'dl.forgesworn.dev on Hetzner will receive the planned road endpoint, destination pin, walking mode and IP for one request. No live location or group details. A matching walk will be added to this journey. Check access and parking.',
+      ))
+    )
+      return
+    if (signal.aborted || !dialog.open || document.hidden || !routerAvailable()) return
+    await requestExtra(
+      'Checking the path to your destination…',
+      'Could not confirm a walking connection. Check access across the ' + plan.endGap + ' m gap.',
+      async (signal) => {
+        const route = await router.computeRoute(request.from, request.to, 'walk', signal)
+        const walk = checkedWalk(plan, destination, route)
+        return () => changeWalk(walk)
+      },
+    )
+  }
+  $('guide-detail').onclick = async () => {
+    if (!canLoadDetail() || pending || detailed) return
+    if (
+      !(await permission(
+        'Load an arrival map?',
+        'dl.forgesworn.dev on Hetzner will receive your IP and a fixed area around the planned end of this journey. Up to nine street tiles. No live position or map movements. This detail lasts until you close the journey.',
+      ))
+    )
+      return
+    if (!canLoadDetail()) return
+    const [lat, lon] = (plan.walk ?? plan).path.at(-1)
+    await requestExtra(
+      'Loading the arrival area…',
+      'Arrival map unavailable. You can still use the overview.',
+      async (signal) => {
+        const { detail } = await nearby({ lat, lon }, [], null, signal)
+        if (!detail[[15, ...tileAt(lat, lon, 15)].join('/')]) throw Error('Missing centre tile')
+        return () => {
+          detailed = true
+          $('guide-detail').hidden = true
+          backdrop.replace(detail)
+          if (plan.walk) stage(true)
+          else preview(last)
+          status('Arrival map loaded. Street detail stays in this view until you close the journey.')
+        }
+      },
+    )
+  }
+  async function requestExtra(message, failure, load) {
+    if (pending || signal.aborted || !dialog.open || document.hidden || watch !== undefined) return
+    const job = (pending = new AbortController())
+    busy(true)
+    status(message)
+    try {
+      const apply = await load(job.signal)
+      if (!job.signal.aborted && dialog.open && !document.hidden) apply()
+    } catch {
+      if (!job.signal.aborted && dialog.open) status(failure)
+    } finally {
+      if (job === pending && !signal.aborted) {
+        pending = undefined
+        busy(false)
+      }
+    }
+  }
+  function cancelRequest() {
+    if (!pending) return
+    pending.abort()
+    pending = undefined
+    busy(false)
+    status('Request cancelled. Your route is unchanged.')
   }
   function stop() {
     voice.cancel()
@@ -392,7 +547,7 @@ export function openJourney(journey, area) {
         stop()
         preview(last)
         if (short) {
-          const note = rerouted ? 'Road route ended. Check access to the destination pin.' : roadEnd(short)
+          const note = endNote(rerouted)
           $('guide-turn').textContent = spoken = note
           status('Road route ended. Location stopped.')
           voice.say(note)
@@ -485,20 +640,22 @@ export function openJourney(journey, area) {
     if (
       !(await permission(
         'Save this journey offline?',
-        'This browser will keep the planner and one route, including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
+        'This browser will keep the planner and ' +
+          (plan.walk ? 'both stages of this journey' : 'one route') +
+          ', including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
       ))
     )
       return
     if (signal.aborted) return
-    $('guide-save').disabled = $('guide-start').disabled = true
+    busy(true)
     status('Saving the planner and this journey…')
     try {
-      await saveJourney(journey)
+      await saveJourney(plan)
       if (!signal.aborted) status('Saved. Open it from Maps & offline, even without a connection.')
     } catch {
       if (!signal.aborted) status('Could not save. Check available browser storage.')
     } finally {
-      if (!signal.aborted) $('guide-save').disabled = $('guide-start').disabled = false
+      if (!signal.aborted) busy(false)
     }
   }
   $('guide-close').onclick = () => dialog.close()
@@ -506,6 +663,7 @@ export function openJourney(journey, area) {
     'visibilitychange',
     () => {
       if (!document.hidden) return
+      cancelRequest()
       voice.mute()
       if (watch !== undefined) pause()
     },
@@ -514,6 +672,7 @@ export function openJourney(journey, area) {
   window.addEventListener(
     'pagehide',
     () => {
+      cancelRequest()
       stop()
       dialog.close()
     },
@@ -522,12 +681,25 @@ export function openJourney(journey, area) {
   dialog.addEventListener(
     'close',
     () => {
+      cancelRequest()
       session.abort()
       stop()
       map.remove()
       $('guide-map').replaceChildren()
       for (const id of buttonIds) $(id).onclick = null
-      for (const id of ['name', 'turn', 'status', 'label', 'distance', 'index', 'left', 'time'])
+      for (const id of [
+        'name',
+        'turn',
+        'status',
+        'label',
+        'distance',
+        'index',
+        'left',
+        'time',
+        'road',
+        'walk',
+        'check-walk',
+      ])
         $('guide-' + id).textContent = ''
     },
     { once: true },

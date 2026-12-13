@@ -48,4 +48,6 @@ Run `node scripts/check-entrances.mjs` in a separate minute. It uses up to 54 ro
 
 On the routing host, `node server/check-arrivals.mjs` checks more destinations using the loopback graph only. It selects the nearest 20 public and cultural venues with distinct single main entrances between 250 m and 25 km from each fixed origin, or all matches if fewer. Each comparison keeps the starting point fixed. The destination changes from the place pin to the entrance. The comparison counts only pairs with two usable routes and reports failures separately. Improved and worse count crossings of the 15 m threshold. Results describe places with a mapped main entrance. The test runs one request at a time with a 250 ms pause.
 
+Run `node server/check-arrivals.mjs docs/map/venues.json.gz --walks` on the same host to check final walks for cycling and driving. For each route that stops over 15 m short, the script requests one walking route, verifies a match within 15 m at both ends, excludes ferries and checks arrival after serialising and restoring the journey. Counts describe the local graph and this sample only. Parking and physical access need separate checks.
+
 When updating the map or graph, retain the previous verified copy until the browser check passes. Keep the existing local-only planner usable during maintenance.
