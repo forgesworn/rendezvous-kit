@@ -1,3 +1,11 @@
+## 1.22.0 (2026-12-13)
+
+### Features
+
+- plan mixed journeys with local or live routing and interactive showcases
+
+
+
 ## [1.21.6](https://github.com/forgesworn/rendezvous-kit/compare/v1.21.5...v1.21.6) (2026-04-12)
 
 
