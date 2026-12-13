@@ -11,6 +11,3 @@ permissions:
 jobs:
   auto-release:
     uses: forgesworn/anvil/.github/workflows/auto-release.yml@v0
-    with:
-      # Keep npm's publishing entry point in the original package workflow.
-      release-workflow: ci.yml
