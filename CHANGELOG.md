@@ -1,3 +1,11 @@
+## 1.23.0 (2026-12-13)
+
+### Features
+
+- explain fair meeting options and share local group plans
+
+
+
 ## 1.22.0 (2026-12-13)
 
 ### Features

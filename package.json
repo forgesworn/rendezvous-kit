@@ -1,6 +1,6 @@
 {
   "name": "rendezvous-kit",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "type": "module",
   "description": "Find fair meeting points for N people — isochrone intersection, venue search, and fairness scoring.",
   "main": "./dist/index.js",
