@@ -196,7 +196,15 @@
               <span id="provider-credit" hidden><a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
               ><a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
-            <div class="key">
+            <div class="key" id="turn-card" hidden>
+              <button id="previous-turn" aria-label="Previous direction">‹</button>
+              <div aria-live="polite" aria-atomic="true">
+                <small id="turn-index"></small><strong id="turn-text"></strong>
+              </div>
+              <button id="next-turn" aria-label="Next direction">›</button>
+              <button id="close-turn" aria-label="Return to all journeys">×</button>
+            </div>
+            <div class="key" id="place-card">
               <button id="previous-place" aria-label="Previous meeting place" hidden>‹</button>
               <div aria-live="polite">
                 <div class="map-label"><span id="map-rank">◆</span> <span id="map-title"></span></div>

@@ -122,11 +122,86 @@ const journeys = L.layerGroup().addTo(map)
 const highlight = L.layerGroup().addTo(map)
 function clearHighlight() {
   highlight.clearLayers()
+  $('map').classList.remove('preview-route')
+  $('turn-card').hidden = true
+  $('turn-text').textContent = $('turn-index').textContent = ''
+  $('place-card').hidden = false
   $('steps').querySelector('[aria-current]')?.removeAttribute('aria-current')
+}
+// Use the longest segment to keep the arrow legible through short changes of bearing.
+function directionArrow(path, colour) {
+  let start,
+    end,
+    length = 0
+  for (let i = 1; i < path.length; i++) {
+    const a = map.project(path[i - 1], 18),
+      b = map.project(path[i], 18)
+    const distance = a.distanceTo(b)
+    if (distance > length) {
+      length = distance
+      start = a
+      end = b
+    }
+  }
+  if (!length) return
+  const angle = Math.atan2(end.y - start.y, end.x - start.x)
+  const centre = map.unproject(start.add(end).divideBy(2), 18)
+  const icon = L.divIcon({
+    className: 'turn-arrow',
+    iconSize: [26, 26],
+    html:
+      '<svg viewBox="0 0 26 26" aria-hidden="true" style="transform:rotate(' +
+      angle +
+      'rad)"><path d="M3 2L24 13L3 24L8 13Z" stroke="white" stroke-width="3" stroke-linejoin="round" fill="' +
+      colour +
+      '"/></svg>',
+  })
+  L.marker(centre, { icon, interactive: false, keyboard: false }).addTo(highlight)
+}
+function moveTurn(delta) {
+  const active = $('steps').querySelector('button[aria-current]')
+  if (!active) return
+  const fold = active.closest('details')
+  const choices = [...fold.querySelectorAll('li button')]
+  const next = choices[choices.indexOf(active) + delta]
+  if (!next) return
+  fold.open = true
+  next.click()
+}
+$('previous-turn').onclick = () => moveTurn(-1)
+$('next-turn').onclick = () => moveTurn(1)
+$('close-turn').onclick = () => {
+  const active = $('steps').querySelector('button[aria-current]')
+  fit()
+  active?.focus({ preventScroll: true })
 }
 function focusRoute(path, colour, button) {
   clearHighlight()
   button.setAttribute('aria-current', 'step')
+  $('map').classList.add('preview-route')
+  if (pinned) setPin(false)
+  $('search-view').hidden = true
+  if (button.closest('li')) {
+    const fold = button.closest('details')
+    const choices = [...fold.querySelectorAll('li button')]
+    const index = choices.indexOf(button)
+    $('turn-card').hidden = false
+    $('place-card').hidden = true
+    $('previous-turn').disabled = !index
+    $('next-turn').disabled = index === choices.length - 1
+    const person = fold.querySelector('summary').textContent.split(' · ')[0]
+    const length = button.querySelector('small')?.textContent
+    $('turn-index').style.color = colour
+    $('turn-index').textContent = [person, index + 1 + ' of ' + choices.length, length]
+      .filter(Boolean)
+      .join(' · ')
+    $('turn-text').textContent = button.firstChild.textContent
+    directionArrow(path, colour)
+    const rect = button.getBoundingClientRect()
+    const top = $('jump').getBoundingClientRect().bottom
+    const bottom = $('sheet').getBoundingClientRect().bottom
+    if (rect.top < top || rect.bottom > bottom) $('sheet').scrollTop += rect.top - top - 12
+  }
   L.polyline(path, { color: 'white', weight: 11, interactive: false }).addTo(highlight)
   L.polyline(path, { color: colour, weight: 7, className: 'turn-highlight', interactive: false }).addTo(
     highlight,
@@ -139,8 +214,14 @@ function focusRoute(path, colour, button) {
     interactive: false,
   }).addTo(highlight)
   map.fitBounds(path, {
-    paddingTopLeft: [40, 85],
-    paddingBottomRight: [40, 100],
+    paddingTopLeft: [40, Math.min(85, map.getSize().y * 0.3)],
+    paddingBottomRight: [
+      40,
+      Math.min(
+        map.getSize().y * 0.45,
+        44 + ($('turn-card').hidden ? $('place-card') : $('turn-card')).offsetHeight,
+      ),
+    ],
     maxZoom: 18,
     animate: false,
   })
@@ -354,6 +435,10 @@ function add(lat, lon, geohash, origin) {
   update(true)
 }
 map.on('click', (e) => {
+  if ($('map').classList.contains('preview-route')) {
+    fit()
+    return
+  }
   if (custom) {
     const { lat, lng } = e.latlng.wrap()
     if (pinned) {
@@ -542,6 +627,22 @@ function cyclePlace(step) {
   fit()
   if (custom) jumpTo('trips')
 }
+// Keep the selected place visible. Other ranks remain available in the list and with the arrows.
+const venuePins = []
+function spacePins() {
+  if (!venuePins.length) return
+  const seen = [venuePins[selected], ...markers.getLayers()].map((marker) =>
+    map.latLngToLayerPoint(marker.getLatLng()),
+  )
+  for (const [i, marker] of venuePins.entries()) {
+    if (i === selected) continue
+    const point = map.latLngToLayerPoint(marker.getLatLng())
+    const overlaps = seen.some((other) => other.distanceTo(point) < 39)
+    marker.getElement().hidden = overlaps
+    if (!overlaps) seen.push(point)
+  }
+}
+map.on('zoomend', spacePins)
 function choose(i) {
   clearHighlight()
   routesRequest?.abort()
@@ -551,6 +652,7 @@ function choose(i) {
   $('personal-result').textContent = ''
   resetPlayer()
   explain()
+  venuePins.length = 0
   journeys.clearLayers()
   const best = ranked[i]
   $('destination').hidden = !best || !custom
@@ -589,7 +691,15 @@ function choose(i) {
     .querySelectorAll('.result')
     .forEach((button, j) => button.setAttribute('aria-pressed', String(i === j)))
   $('map-title').textContent =
-    best.venue.name + ' · ' + (routed ? 'Live times' : custom ? 'Local estimate' : 'Sample times')
+    best.venue.name +
+    ' · ' +
+    (routed
+      ? points.some((p) => p.mode === 'public_transit')
+        ? 'Travel times'
+        : 'Road times'
+      : custom
+        ? 'Local estimate'
+        : 'Sample times')
   for (const [j, p] of points.entries()) {
     const hash = participant(p).geohash
     const from = hash ? decode(hash) : p
@@ -614,6 +724,7 @@ function choose(i) {
       draggable: custom && !meeting,
       zIndexOffset: j === selected ? 500 : 0,
     }).addTo(journeys)
+    venuePins.push(marker)
     const tooltip = document.createElement('span')
     tooltip.textContent = v.name
     marker.bindTooltip(tooltip)
@@ -627,6 +738,7 @@ function choose(i) {
       if (custom) jumpTo('trips')
     })
   }
+  spacePins()
   if (custom && shapes.has(best.venue)) paintRoutes(shapes.get(best.venue))
 }
 function renderResults() {
@@ -717,6 +829,7 @@ async function update(refit = false, live = null, reuse = false) {
   $('results').replaceChildren()
   $('map-title').textContent = custom ? 'Local estimates' : 'Sample journey'
   zones.clearLayers()
+  venuePins.length = 0
   journeys.clearLayers()
   ranked = []
   resetPlayer()
@@ -1348,6 +1461,7 @@ function pinPlace(lat, lon) {
   })
 }
 $('pin').onclick = () => {
+  if ($('map').classList.contains('preview-route')) fit()
   setPin(!pinned)
   if (pinned && !$('desk').classList.contains('expanded')) $('map').scrollIntoView({ block: 'center' })
 }

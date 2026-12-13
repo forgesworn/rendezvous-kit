@@ -913,3 +913,51 @@ body:has(.expanded) {
 .recipient #planner .section-head {
   display: none;
 }
+
+#turn-card {
+  width: min(430px, calc(100% - 28px));
+  gap: 5px;
+  padding-block: 7px;
+}
+#turn-card > div {
+  flex: 1;
+  padding-inline: 3px;
+}
+#turn-card small,
+#turn-card strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+#turn-card small {
+  font-size: 11px;
+  font-weight: 700;
+}
+#turn-card strong {
+  font-weight: 650;
+  font-size: 13px;
+  line-height: 1.35;
+  max-height: 4.05em;
+  overflow: auto;
+}
+#turn-card button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+#close-turn {
+  background: transparent;
+  width: 30px;
+}
+#map.preview-route :is(.road-route, .journey, .road-reach, .estimate-reach) {
+  opacity: 0.25;
+}
+#map.preview-route .leaflet-marker-icon:not(.turn-arrow, .town),
+#map.preview-route ~ #search-view {
+  display: none;
+}
+.turn-arrow svg {
+  display: block;
+  filter: drop-shadow(0 1px 2px #152f2580);
+}
+#steps button[aria-current] {
+  box-shadow: inset 3px 0 var(--red);
+}

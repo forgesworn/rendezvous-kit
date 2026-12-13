@@ -225,6 +225,13 @@ try {
                       begin_shape_index: 0,
                       end_shape_index: 1,
                     },
+                    {
+                      instruction: 'You have arrived',
+                      time: 0,
+                      length: 0,
+                      begin_shape_index: 1,
+                      end_shape_index: 1,
+                    },
                   ],
                 },
               ],
@@ -273,8 +280,28 @@ try {
     assert.equal(routeCalls, 2)
     await page.locator('#steps li button').first().click()
     assert.equal(await page.locator('path.turn-highlight').count(), 1)
+    assert.ok(await el('turn-card').isVisible(), 'The active turn needs to stay on the map')
+    assert.match(await el('turn-card').textContent(), /1 of 2.*Turn left/)
+    assert.equal(await el('previous-turn').isDisabled(), true)
+    await el('next-turn').click()
+    assert.match(await el('turn-card').textContent(), /2 of 2.*You have arrived/)
+    assert.equal(await el('next-turn').isDisabled(), true)
+    assert.equal(await page.locator('#steps li button[aria-current]').textContent(), 'You have arrived')
+    assert.equal(await page.locator('path.turn-highlight').count(), 1)
+    await el('previous-turn').click()
+    assert.equal(await page.locator('.turn-arrow').count(), 1)
+    await el('close-turn').click()
+    assert.ok(await el('turn-card').isHidden())
+    assert.equal(await page.locator('#steps li button[aria-current]').count(), 0)
+    assert.equal(routeCalls, 2)
+    await page.evaluate(() => window._map.setZoom(10, { animate: false }))
+    assert.equal(await page.locator('#map .spot:visible').count(), 1, 'Hide crowded alternatives')
+    await page.evaluate(() => window._map.setZoom(18, { animate: false }))
+    assert.equal(await page.locator('#map .spot:visible').count(), 2)
+    await page.locator('#steps li button').first().click()
     await el('extent').click()
     assert.equal(await page.locator('path.turn-highlight').count(), 0)
+    assert.ok(await el('turn-card').isHidden())
     await el('jump-places').click()
     await el('filter').fill('other')
     await page.waitForFunction(() => document.querySelectorAll('.result').length === 1)
