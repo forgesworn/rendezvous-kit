@@ -2,7 +2,7 @@ import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
   TransportMode, LatLon, GeoJSONPolygon,
 } from '../types.js'
-import { validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
+import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
 
 const PROFILE: Record<TransportMode, string> = {
   drive: 'car',
@@ -47,7 +47,8 @@ export class GraphHopperEngine implements RoutingEngine {
   async computeIsochrone(
     origin: LatLon,
     mode: TransportMode,
-    timeMinutes: number
+    timeMinutes: number,
+    signal?: AbortSignal,
   ): Promise<Isochrone> {
     const qs = this.params({
       point: `${origin.lat},${origin.lon}`,
@@ -56,7 +57,7 @@ export class GraphHopperEngine implements RoutingEngine {
     })
 
     const res = await fetch(`${this.baseUrl}/isochrone?${qs}`, {
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
@@ -72,7 +73,8 @@ export class GraphHopperEngine implements RoutingEngine {
   async computeRouteMatrix(
     origins: LatLon[],
     destinations: LatLon[],
-    mode: TransportMode
+    mode: TransportMode,
+    signal?: AbortSignal,
   ): Promise<RouteMatrix> {
     const body = {
       from_points: origins.map((c) => [c.lon, c.lat]),
@@ -88,7 +90,7 @@ export class GraphHopperEngine implements RoutingEngine {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
@@ -104,9 +106,9 @@ export class GraphHopperEngine implements RoutingEngine {
         entries.push({
           originIndex: oi,
           destinationIndex: di,
-          durationMinutes: data.times[oi][di] < 0 ? -1 : data.times[oi][di] / 60,
+          durationMinutes: normaliseMetric(data.times?.[oi]?.[di], 60),
           // GraphHopper returns distances in metres
-          distanceKm: data.distances[oi][di] < 0 ? -1 : data.distances[oi][di] / 1000,
+          distanceKm: normaliseMetric(data.distances?.[oi]?.[di], 1000),
         })
       }
     }
@@ -114,7 +116,7 @@ export class GraphHopperEngine implements RoutingEngine {
     return { origins, destinations, entries }
   }
 
-  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode): Promise<RouteGeometry> {
+  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode, _signal?: AbortSignal): Promise<RouteGeometry> {
     throw new Error('computeRoute is not yet implemented for GraphHopper')
   }
 }

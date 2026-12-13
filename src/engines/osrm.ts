@@ -2,7 +2,7 @@ import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
   TransportMode, LatLon,
 } from '../types.js'
-import { validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
+import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
 
 const PROFILE: Record<TransportMode, string> = {
   drive: 'car',
@@ -35,7 +35,7 @@ export class OsrmEngine implements RoutingEngine {
     this.timeoutMs = validateTimeout(config.timeoutMs, 'OsrmEngine')
   }
 
-  computeIsochrone(_origin: LatLon, _mode: TransportMode, _timeMinutes: number): Promise<Isochrone> {
+  computeIsochrone(_origin: LatLon, _mode: TransportMode, _timeMinutes: number, _signal?: AbortSignal): Promise<Isochrone> {
     throw new Error(
       'OSRM does not support isochrone computation. Use Valhalla, ORS, or GraphHopper instead.'
     )
@@ -44,7 +44,8 @@ export class OsrmEngine implements RoutingEngine {
   async computeRouteMatrix(
     origins: LatLon[],
     destinations: LatLon[],
-    mode: TransportMode
+    mode: TransportMode,
+    signal?: AbortSignal,
   ): Promise<RouteMatrix> {
     const profile = PROFILE[mode]
     const allCoords = [...origins, ...destinations]
@@ -55,7 +56,7 @@ export class OsrmEngine implements RoutingEngine {
 
     const res = await fetch(
       `${this.baseUrl}/table/v1/${profile}/${allCoords}?sources=${sources}&destinations=${dests}&annotations=duration,distance`,
-      { signal: AbortSignal.timeout(this.timeoutMs) },
+      { signal: requestSignal(this.timeoutMs, signal) },
     )
 
     if (!res.ok) {
@@ -72,15 +73,15 @@ export class OsrmEngine implements RoutingEngine {
     const entries: MatrixEntry[] = []
     for (let oi = 0; oi < origins.length; oi++) {
       for (let di = 0; di < destinations.length; di++) {
-        const dur = data.durations[oi][di]
-        const dist = data.distances[oi][di]
+        const dur = data.durations?.[oi]?.[di]
+        const dist = data.distances?.[oi]?.[di]
         entries.push({
           originIndex: oi,
           destinationIndex: di,
           // OSRM returns seconds; convert to minutes
-          durationMinutes: dur == null || dur < 0 ? -1 : dur / 60,
+          durationMinutes: normaliseMetric(dur, 60),
           // OSRM returns metres; convert to km
-          distanceKm: dist == null || dist < 0 ? -1 : dist / 1000,
+          distanceKm: normaliseMetric(dist, 1000),
         })
       }
     }
@@ -88,7 +89,7 @@ export class OsrmEngine implements RoutingEngine {
     return { origins, destinations, entries }
   }
 
-  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode): Promise<RouteGeometry> {
+  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode, _signal?: AbortSignal): Promise<RouteGeometry> {
     throw new Error('computeRoute is not yet implemented for OSRM')
   }
 }

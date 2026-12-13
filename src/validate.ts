@@ -34,3 +34,25 @@ export async function safeJson<T>(res: Response, context: string): Promise<T> {
     throw new Error(`${context}: response body is not valid JSON`)
   }
 }
+
+/** Normalise unrouteable, missing or malformed measures without treating a real zero as absent. */
+export function normaliseMetric(value: unknown, divisor: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value / divisor : -1
+}
+
+/** Combine caller cancellation and request timeout, including runtimes without AbortSignal.any. */
+export function requestSignal(timeoutMs: number, caller?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  if (!caller) return timeout
+  caller.throwIfAborted()
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, caller])
+  const controller = new AbortController()
+  const stop = (e: Event) => {
+    timeout.removeEventListener('abort', stop)
+    caller.removeEventListener('abort', stop)
+    controller.abort((e.target as AbortSignal).reason)
+  }
+  timeout.addEventListener('abort', stop)
+  caller.addEventListener('abort', stop)
+  return controller.signal
+}

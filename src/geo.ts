@@ -1,3 +1,4 @@
+import { pointInPolygon } from 'geohash-kit/coverage'
 import type { GeoJSONPolygon } from './types.js'
 
 /** Axis-aligned bounding box in geographic coordinates. */
@@ -69,6 +70,9 @@ export function polygonArea(polygon: GeoJSONPolygon): number {
     area += xi * yj - xj * yi
   }
 
+  for (const hole of polygon.coordinates.slice(1)) {
+    area = Math.abs(area) - Math.abs(signedArea2(hole as Point[])) * mPerDegLat * mPerDegLon
+  }
   return Math.abs(area) / 2
 }
 
@@ -101,6 +105,17 @@ export function intersectPolygonsAll(
     components = newComponents
   }
 
+  // Subtract holes after clipping the outside rings. Return disjoint pieces so a
+  // hole intersecting an edge cannot become a spurious filled island.
+  for (const polygon of polygons) {
+    for (const hole of polygon.coordinates.slice(1)) {
+      const ring = ensureCCW(deduplicateConsecutive(hole as Point[]))
+      if (ring.length < 3) continue
+      for (const cut of isConvex(ring) ? [ring] : earClipTriangulate(ring)) {
+        components = components.flatMap(piece => subtractConvex(piece, cut))
+      }
+    }
+  }
   return components.filter(ring => ring.length >= 3).map(ringToPolygon)
 }
 
@@ -154,10 +169,63 @@ function bboxOverlap(a: BBox, b: BBox): boolean {
          a.minLat <= b.maxLat && a.maxLat >= b.minLat
 }
 
-function sutherlandHodgman(subject: Point[], clip: Point[]): Point[] {
+function subtractConvex(subject: Point[], cut: Point[]): Point[][] {
+  if (!bboxOverlap(ringBBox(subject), ringBBox(cut))) return [subject]
+  if (!isConvex(subject)) return earClipTriangulate(subject).flatMap(p => subtractConvex(p, cut))
+  const pieces: Point[][] = []
+  let remaining = subject
+  for (let i = 0; i < cut.length && remaining.length >= 3; i++) {
+    const a = cut[i], b = cut[(i + 1) % cut.length]
+    const outside = sutherlandHodgman(remaining, [b,a], 1)
+    if (outside.length >= 3) pieces.push(outside)
+    remaining = sutherlandHodgman(remaining, [a,b], 1)
+  }
+  return pieces
+}
+
+/** Include exterior edges and exclude holes (including their edges). */
+export function containsPoint(polygon: GeoJSONPolygon, point: Coordinate): boolean {
+  const p: Point = [point.lon,point.lat]
+  function within(coords: number[][]): boolean {
+    const ring = coords as Point[]
+    if (pointInPolygon(p, ring)) return true
+    return ring.some((a,i) => {
+      const b = ring[(i + 1) % ring.length]
+      return Math.abs(triCross(a,b,p)) <= 1e-12 &&
+        p[0] >= Math.min(a[0],b[0]) && p[0] <= Math.max(a[0],b[0]) &&
+        p[1] >= Math.min(a[1],b[1]) && p[1] <= Math.max(a[1],b[1])
+    })
+  }
+  return within(polygon.coordinates[0] ?? []) && !polygon.coordinates.slice(1).some(within)
+}
+
+/** Prefer the centre, falling back to the midpoint of an interior scanline span. */
+export function interiorPoint(polygon: GeoJSONPolygon): Coordinate {
+  const centre = centroid(polygon)
+  if (containsPoint(polygon, centre)) return centre
+  const ys = [...new Set(polygon.coordinates.flat().map(p => p[1]))].sort((a,b) => a-b)
+  for (let i = 1; i < ys.length; i++) {
+    const lat = (ys[i-1] + ys[i]) / 2
+    const xs: number[] = []
+    for (const ring of polygon.coordinates) {
+      for (let j = 0; j < ring.length; j++) {
+        const [x,y] = ring[j], [x2,y2] = ring[(j+1)%ring.length]
+        if ((y > lat) !== (y2 > lat)) xs.push(x + (lat-y)*(x2-x)/(y2-y))
+      }
+    }
+    xs.sort((a,b) => a-b)
+    for (let j = 1; j < xs.length; j += 2) {
+      const point = { lat, lon:(xs[j-1]+xs[j])/2 }
+      if (containsPoint(polygon, point)) return point
+    }
+  }
+  throw new RangeError('Polygon has no interior')
+}
+
+function sutherlandHodgman(subject: Point[], clip: Point[], edges = clip.length): Point[] {
   let output = subject
 
-  for (let i = 0; i < clip.length; i++) {
+  for (let i = 0; i < edges; i++) {
     if (output.length === 0) return []
 
     const input = output

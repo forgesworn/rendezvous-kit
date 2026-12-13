@@ -1,5 +1,5 @@
 import type { RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, LatLon, TransportMode } from '../types.js'
-import { validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
+import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
 
 const ORS_BASE = 'https://api.openrouteservice.org'
 
@@ -46,7 +46,7 @@ export class OpenRouteServiceEngine implements RoutingEngine {
     this.timeoutMs = validateTimeout(options.timeoutMs, 'OpenRouteServiceEngine')
   }
 
-  async computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number): Promise<Isochrone> {
+  async computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number, signal?: AbortSignal): Promise<Isochrone> {
     const profile = MODE_MAP[mode]
     const body = {
       locations: [[origin.lon, origin.lat]],
@@ -61,7 +61,7 @@ export class OpenRouteServiceEngine implements RoutingEngine {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
 
     if (!response.ok) {
@@ -85,7 +85,7 @@ export class OpenRouteServiceEngine implements RoutingEngine {
     }
   }
 
-  async computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode): Promise<RouteMatrix> {
+  async computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode, signal?: AbortSignal): Promise<RouteMatrix> {
     const profile = MODE_MAP[mode]
     const allLocations = [...origins, ...destinations]
     const body = {
@@ -102,7 +102,7 @@ export class OpenRouteServiceEngine implements RoutingEngine {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
 
     if (!response.ok) {
@@ -118,13 +118,13 @@ export class OpenRouteServiceEngine implements RoutingEngine {
     const entries = []
     for (let oi = 0; oi < origins.length; oi++) {
       for (let di = 0; di < destinations.length; di++) {
-        const dur = data.durations[oi][di]
-        const dist = data.distances[oi][di]
+        const dur = data.durations?.[oi]?.[di]
+        const dist = data.distances?.[oi]?.[di]
         entries.push({
           originIndex: oi,
           destinationIndex: di,
-          durationMinutes: dur == null || dur < 0 ? -1 : dur / 60,
-          distanceKm: dist == null || dist < 0 ? -1 : dist / 1000,
+          durationMinutes: normaliseMetric(dur, 60),
+          distanceKm: normaliseMetric(dist, 1000),
         })
       }
     }
@@ -132,7 +132,7 @@ export class OpenRouteServiceEngine implements RoutingEngine {
     return { origins, destinations, entries }
   }
 
-  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode): Promise<RouteGeometry> {
+  async computeRoute(_origin: LatLon, _destination: LatLon, _mode: TransportMode, _signal?: AbortSignal): Promise<RouteGeometry> {
     throw new Error('computeRoute is not yet implemented for OpenRouteService')
   }
 }

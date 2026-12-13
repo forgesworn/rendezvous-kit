@@ -32,7 +32,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "bench": "vitest bench"
+    "bench": "vitest bench",
+    "demo": "node scripts/preview.mjs",
+    "build:demo": "npm run build && node scripts/build-demo.mjs"
   },
   "dependencies": {
     "geohash-kit": "^1.5.1"
