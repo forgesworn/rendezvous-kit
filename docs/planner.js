@@ -1306,7 +1306,7 @@ function seek(value) {
   const dated = Number.isFinite(arrival)
   const routes = shapes.get(choice.venue)
   const times = effectiveTimes(choice).map((t, i) =>
-    dated || routes?.[i]?.walk ? departureMinutes(t, routes?.[i]) : t,
+    dated || routes?.[i]?.firstWalk || routes?.[i]?.walk ? departureMinutes(t, routes?.[i]) : t,
   )
   const longest = Math.max(...times)
   const time = value * longest
@@ -1317,12 +1317,15 @@ function seek(value) {
   for (const [i, p] of points.entries()) {
     const start = ll(approximate(p))
     const moving = dated ? Math.max(0, time - longest + times[i]) : time
-    const walk = walkTime(routes?.[i]?.walk)
-    const road = times[i] - walk
-    const walking = walk > 0 && moving >= road
-    const elapsed = walking ? moving - road : moving
-    const fraction = value === 1 ? 1 : Math.min(1, elapsed / Math.max(0.01, walking ? walk : road))
-    const path = walking ? paths[i]?.foot : paths[i]?.road
+    const first = walkTime(routes?.[i]?.firstWalk)
+    const last = walkTime(routes?.[i]?.walk)
+    const roadEnd = times[i] - last
+    const leaving = moving < first
+    const arriving = last > 0 && moving >= roadEnd
+    const elapsed = moving - (leaving ? 0 : arriving ? roadEnd : first)
+    const duration = leaving ? first : arriving ? last : roadEnd - first
+    const fraction = value === 1 ? 1 : Math.min(1, elapsed / Math.max(0.01, duration))
+    const path = leaving ? paths[i]?.first : arriving ? paths[i]?.foot : paths[i]?.road
     if (path && !samplers.has(path)) samplers.set(path, prepareRoute(path))
     const position = path ? samplers.get(path)(fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
     const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(moving, p.maxTimeMinutes)) / 60
@@ -1774,16 +1777,21 @@ function paintRoutes(routes) {
       resetPlayer()
       try {
         const venue = ranked[selected].venue
-        openJourney({ ...journeyFor(route, venue.name, p.mode), walk: route.walk }, basemap.area(), {
-          destination: venue,
-          onWalk(walk) {
-            if (ranked[selected]?.venue !== venue || shapes.get(venue) !== routes) return
-            route.walk = walk
-            const open = Array.from(steps.querySelectorAll('details'), (el) => el.open)
-            choose(selected)
-            steps.querySelectorAll('details').forEach((el, index) => (el.open = open[index]))
+        openJourney(
+          { ...journeyFor(route, venue.name, p.mode), firstWalk: route.firstWalk, walk: route.walk },
+          basemap.area(),
+          {
+            origin: route.origin,
+            destination: venue,
+            onWalk(key, walk) {
+              if (ranked[selected]?.venue !== venue || shapes.get(venue) !== routes) return
+              route[key] = walk
+              const open = Array.from(steps.querySelectorAll('details'), (el) => el.open)
+              choose(selected)
+              steps.querySelectorAll('details').forEach((el, index) => (el.open = open[index]))
+            },
           },
-        })
+        )
       } catch {
         $('timing-note').textContent = 'No continuous route to follow. Use the directions below.'
       }
@@ -1792,8 +1800,10 @@ function paintRoutes(routes) {
     fold.open = !steps.querySelector('details')
     steps.append(fold)
     if (path.length > 1) {
+      const first = route.firstWalk?.path.map(([lat, lon]) => ll({ lat, lon }))
       const foot = route.walk?.path.map(([lat, lon]) => ll({ lat, lon }))
-      paths[i] = { road: path, foot }
+      paths[i] = { first, road: path, foot }
+      if (first) drawWalk(journeys, first, true)
       if (foot) drawWalk(journeys, foot)
       journeys.removeLayer(lines[i])
       L.polyline(path, { color: 'white', opacity: 0.94, weight: 8, interactive: false }).addTo(journeys)

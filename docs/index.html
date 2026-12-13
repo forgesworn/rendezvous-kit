@@ -779,8 +779,13 @@
         <a class="guide-credit" href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
       </div>
       <div class="guide-controls">
-        <button id="guide-check-walk" hidden></button>
+        <div id="guide-checks">
+          <button id="guide-check-first" hidden></button>
+          <button id="guide-check-walk" hidden></button>
+        </div>
         <div id="guide-legs" role="group" aria-label="Journey stages" hidden>
+          <button id="guide-remove-first" aria-label="Remove first walk" title="Remove first walk">×</button>
+          <button id="guide-first"></button>
           <button id="guide-road"></button>
           <button id="guide-walk"></button>
           <button id="guide-remove" aria-label="Remove final walk" title="Remove final walk">×</button>

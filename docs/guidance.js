@@ -31,9 +31,10 @@ export function roadEnd(metres) {
 
 /** Keep only one person's path and directions. No group, live fixes or invitation data. */
 export function journeyFor(route, name, mode) {
-  const [, endGap] = accessGaps(route)
+  const [startGap, endGap] = accessGaps(route)
   return {
     version: 1,
+    ...(startGap ? { startGap } : {}),
     ...(endGap ? { endGap } : {}),
     name,
     mode,
@@ -53,10 +54,12 @@ export function journeyFor(route, name, mode) {
 }
 
 /** Build a local turn index and consume fixes without retaining a position history. */
-export function prepareGuide({ version, name, mode, path, steps, endGap }) {
+export function prepareGuide({ version, name, mode, path, steps, startGap, endGap }) {
   if (
     version !== 1 ||
-    (endGap !== undefined && (!Number.isInteger(endGap) || endGap < 15 || endGap > 500)) ||
+    [startGap, endGap].some(
+      (gap) => gap !== undefined && (!Number.isInteger(gap) || gap < 15 || gap > 500),
+    ) ||
     typeof name !== 'string' ||
     !name.trim() ||
     name.length > 160 ||
@@ -100,6 +103,7 @@ export function prepareGuide({ version, name, mode, path, steps, endGap }) {
     arrival = 0
   return {
     track,
+    startGap,
     endGap,
     starts,
     times,

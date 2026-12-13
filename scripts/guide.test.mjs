@@ -3,7 +3,7 @@ import { spokenTurn } from '../docs/voice.js'
 import { journeyFor, prepareGuide } from '../docs/guidance.js'
 
 const source = {
-  origin: { name: 'private name', lat: 23, lon: 23 },
+  origin: { name: 'private name', lat: 0.00001, lon: 0.00001 },
   geometry: {
     coordinates: [
       [0, 0],

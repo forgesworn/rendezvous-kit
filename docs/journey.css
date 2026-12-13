@@ -335,7 +335,15 @@ body:has(#guide[open]) {
     font-size: 14px;
   }
 }
-#guide #guide-check-walk,
+#guide-checks {
+  display: flex;
+  gap: 4px;
+}
+#guide #guide-checks button {
+  flex: 1;
+  padding: 4px;
+}
+#guide #guide-checks button,
 #guide-legs {
   width: 100%;
   background: #e5ede4;
@@ -349,18 +357,32 @@ body:has(#guide[open]) {
   gap: 3px;
   padding: 3px;
 }
-#guide-legs button {
+#guide #guide-legs button {
   flex: 1;
+  min-width: 0;
+  white-space: pre-line;
+  line-height: 1.18;
   padding-inline: 4px;
   background: transparent;
   color: inherit;
   font-size: clamp(12px, 3.6vw, 15px);
 }
-#guide-legs button[aria-pressed='true'] {
+#guide #guide-legs #guide-road {
+  flex: 0.75;
+}
+#guide #guide-legs button[aria-pressed='true'] {
   background: #195640;
   color: white;
 }
-#guide-legs #guide-remove {
+#guide #guide-legs #guide-remove-first,
+#guide #guide-legs #guide-remove {
   flex: 0 0 44px;
   font-size: 22px;
+}
+
+@media (max-width: 360px), (max-height: 500px) and (orientation: landscape) {
+  #guide #guide-legs button {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
 }

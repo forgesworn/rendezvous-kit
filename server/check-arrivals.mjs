@@ -77,7 +77,8 @@ async function gap(from, to, mode) {
   return distanceFromCoords(to.lat, to.lon, y, x)
 }
 
-async function checkWalks(mode) {
+async function checkWalks(mode, first) {
+  const key = first ? 'firstWalk' : 'walk'
   const row = {
     mode,
     attempts: samples.length,
@@ -88,15 +89,15 @@ async function checkWalks(mode) {
     longestWalkMetres: 0,
   }
   for (const { start, door } of samples) {
-    const route = await findRoute(start, door, mode)
+    const route = first ? await findRoute(door, start, mode) : await findRoute(start, door, mode)
     if (!route) {
       row.failed++
       continue
     }
     const [{ journey }] = journeyChoices([route], 'Destination', mode)
-    const request = walkingRequest(journey, door)
+    const request = walkingRequest(journey, door, key)
     if (!request) {
-      assert.equal(journey.endGap, undefined)
+      assert.equal(first ? journey.startGap : journey.endGap, undefined)
       continue
     }
     row.short++
@@ -104,8 +105,8 @@ async function checkWalks(mode) {
     if (!path) continue
     const [choice] = journeyChoices([path], journey.name, 'walk')
     if (choice.gaps.some(Boolean) || choice.ferry) continue
-    const walk = checkedWalk(journey, door, path)
-    const restored = prepareWalk(JSON.parse(JSON.stringify({ ...journey, walk })))
+    const walk = checkedWalk(journey, door, path, key)
+    const restored = prepareWalk(JSON.parse(JSON.stringify({ ...journey, [key]: walk })), key)
     const finish = walk.path.at(-1)
     restored.fix(...finish, 5)
     assert.equal(restored.fix(...finish, 5).state, 'arrived')
@@ -117,8 +118,9 @@ async function checkWalks(mode) {
 }
 const stats = []
 for (const mode of ['walk', 'cycle', 'drive']) {
-  if (process.argv.includes('--walks')) {
-    if (mode !== 'walk') stats.push(await checkWalks(mode))
+  const first = process.argv.includes('--first-walks')
+  if (first || process.argv.includes('--walks')) {
+    if (mode !== 'walk') stats.push(await checkWalks(mode, first))
     continue
   }
   const row = {

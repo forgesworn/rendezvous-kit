@@ -9,7 +9,8 @@ const server = await startPreview()
 const site = server.site
 const home = 'https://dl.forgesworn.dev/rendezvous/'
 const endpoint = home + 'api/route'
-const stop = { lat: 51.501, lon: -0.12 },
+const join = { lat: 51.5, lon: -0.12 },
+  stop = { lat: 51.501, lon: -0.12 },
   target = { lat: 51.50203, lon: -0.12 }
 // A vector tile with one line in the roads layer.
 const tile = new Pbf()
@@ -85,20 +86,26 @@ try {
       contacts.push(request)
       const [a, b] = request.locations
       const final = a.lat === stop.lat && a.lon === stop.lon
-      const path = final
-        ? [
-            broken ? { ...a, lat: a.lat - 0.0002 } : a,
-            { lat: 51.5017, lon: -0.12067 },
-            { lat: 51.502, lon: -0.12 },
-          ]
-        : [a, request.costing === 'pedestrian' ? b : stop]
+      const first =
+        request.costing === 'pedestrian' && a.lat !== 51.48 && b.lat === join.lat && b.lon === join.lon
+      const path = first
+        ? [a, { lat: 51.50003, lon: -0.121 }, join]
+        : final
+          ? [
+              broken ? { ...a, lat: a.lat - 0.0002 } : a,
+              { lat: 51.5017, lon: -0.12067 },
+              { lat: 51.502, lon: -0.12 },
+            ]
+          : request.costing === 'pedestrian'
+            ? [a, b]
+            : [a.lon === -0.122 ? join : { ...a, lat: a.lat + 0.001 }, stop]
       // A proposed detour ends 28 metres away from the confirmed start of the walk.
-      if (a.lat === 51.48) path[1] = { ...stop, lat: 51.50075 }
+      if (a.lat === 51.48) path[1] = { ...b, lat: b.lat - 0.00025 }
       if (final && hold) await hold
       return r.fulfill({
         json: {
           trip: {
-            summary: { time: final ? 135 : 480, length: final ? 0.148 : 0.3 },
+            summary: { time: first ? 99 : final ? 135 : 480, length: first ? 0.14 : final ? 0.148 : 0.3 },
             legs: [
               {
                 shape: encodeLine(path),
@@ -110,8 +117,10 @@ try {
                         ? 'Turn right.'
                         : final
                           ? 'Follow the lane.'
-                          : 'Head east.',
-                  time: i === path.length - 1 ? 0 : final ? (i ? 45 : 90) : 480,
+                          : first
+                            ? 'Walk to the road.'
+                            : 'Head east.',
+                  time: i === path.length - 1 ? 0 : first ? (i ? 49 : 50) : final ? (i ? 45 : 90) : 480,
                   begin_shape_index: i,
                 })),
               },
@@ -154,6 +163,11 @@ try {
     await el('solo-time').press('Tab')
     assert.match(await el('leave-time').innerText(), /14:52.*extra time/)
     await click('start-trip')
+    assert.ok(await el('guide-check-first').isVisible(), 'Driving gap should offer a first walk')
+    assert.match(await el('guide-check-first').innerText(), /138 m/)
+    await click('guide-check-first')
+    assert.match(await el('disclosure').innerText(), /Hetzner.*start.*IP/)
+    await consent(false)
     assert.ok(await el('guide-check-walk').isVisible(), 'Driving gap should offer a final walk')
     assert.match(await el('guide-check-walk').innerText(), /115 m/)
     await click('guide-check-walk')
@@ -176,6 +190,7 @@ try {
     assert.doesNotMatch(JSON.stringify(contacts.at(-1)), /Gallery|51\.5,|0\.122/)
     assert.equal(await el('guide-walk').getAttribute('aria-pressed'), 'true')
     assert.match(await el('guide-turn').innerText(), /Follow the lane/)
+    assert.match(await el('guide-status').innerText(), /138 m at start/)
     assert.ok(await el('guide').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     assert.ok(await el('guide-map').evaluate((e) => e.offsetHeight >= 230))
     const clear = await page.evaluate(() => {
@@ -211,13 +226,74 @@ try {
     assert.equal(tiles.length, 10)
     await close()
     assert.match(await el('leave-time').innerText(), /14:49/)
+    assert.match(await el('leave-time').innerText(), /extra time/)
+    assert.match(await el('solo-status').innerText(), /138 m at start/)
+    await click('start-trip')
+    await click('guide-check-first')
+    await consent()
+    await status(/First walk.*140 m.*2 min/)
+    assert.deepEqual(contacts.at(-1).locations, [{ lat: 51.5, lon: -0.122 }, join])
+    assert.equal(contacts.at(-1).costing, 'pedestrian')
+    assert.doesNotMatch(JSON.stringify(contacts.at(-1)), /Gallery|51\.502/)
+    assert.match(await el('guide-status').innerText(), /13 min total/)
+    assert.ok(await el('guide').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    assert.ok(await el('guide-map').evaluate((e) => e.offsetHeight >= 230))
+    assert.equal(await el('guide-detail').innerText(), 'Start map')
+    await click('guide-detail')
+    assert.match(await el('disclosure').innerText(), /Hetzner.*planned start/)
+    await consent(false)
+    assert.equal(tiles.length, 10)
+    await click('guide-detail')
+    await consent()
+    await status(/Start map loaded/)
+    assert.equal(tiles.length, 20)
+    assert.ok(await el('guide-detail').isHidden())
+    assert.equal(await el('guide-first').getAttribute('aria-pressed'), 'true')
+    await click('guide-road')
+    assert.equal(await el('guide-detail').innerText(), 'Arrival map')
+    if (width === 1280) {
+      await click('guide-detail')
+      await consent()
+      await status(/Arrival map loaded/)
+      assert.equal(await el('guide-walk').getAttribute('aria-pressed'), 'true')
+      assert.ok(await el('guide-detail').isHidden())
+    }
+    await click('guide-first')
+    assert.ok(await el('guide-detail').isHidden())
+    assert.equal(tiles.length, width === 1280 ? 30 : 20)
+    if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + '/first' + width + '.png' })
+    await close()
+    assert.match(await el('leave-time').innerText(), /14:47/)
     assert.doesNotMatch(await el('leave-time').innerText(), /extra time/)
+    assert.match(await el('solo-summary').innerText(), /13 min.*588 m/)
+    assert.equal(await page.locator('path.first-walk').count(), 1)
     assert.match(await el('solo-status').innerText(), /148 m.*3 min/)
     assert.equal(await page.locator('path.final-walk').count(), 1)
     await click('by-cycle')
     assert.equal(await page.locator('path.final-walk').count(), 0)
     await click('by-drive')
     await click('start-trip')
+    assert.equal(await el('guide-first').getAttribute('aria-pressed'), 'true')
+    await click('guide-next')
+    await click('guide-next')
+    assert.match(await el('guide-turn').innerText(), /select Drive/i)
+    if (width === 1280) {
+      await click('guide-start')
+      await consent()
+      await page.waitForFunction(() => window.watches === 1)
+      await page.evaluate(() => window.finish(51.48))
+      await click('guide-reroute')
+      await consent()
+      await status(/Could not find a new route|New route/)
+      assert.match(await el('guide-status').innerText(), /Could not find a new route/)
+      assert.equal(contacts.at(-1).costing, 'pedestrian')
+      assert.deepEqual(contacts.at(-1).locations[1], join)
+      await click('guide-stop')
+    }
+    await arrive(join.lat)
+    assert.match(await el('guide-status').innerText(), /Location stopped/)
+    assert.doesNotMatch(await el('guide-turn').innerText(), /arriv/i)
+    await click('guide-road')
     assert.equal(await el('guide-road').getAttribute('aria-pressed'), 'true')
     await arrive(stop.lat)
     assert.match(await el('guide-status').innerText(), /Location stopped/)
@@ -235,6 +311,7 @@ try {
         .waitFor({ timeout: 65000 })
       const saved = await page.evaluate(async () => (await import('./saved.js')).readJourney())
       assert.equal(saved.mode, 'drive')
+      assert.equal(saved.firstWalk.mode, 'walk')
       assert.equal(saved.walk.mode, 'walk')
       assert.doesNotMatch(JSON.stringify(saved), /51\.50203|destination|origin|participants/)
       await close()
@@ -246,6 +323,10 @@ try {
       await page.reload()
       await click('settings')
       await click('open-journey')
+      await el('guide').waitFor()
+      assert.match(await el('guide-turn').innerText(), /Walk to the road/)
+      assert.ok(await el('guide-remove-first').isHidden())
+      assert.ok(await el('guide-check-first').isHidden())
       await click('guide-walk')
       assert.match(await el('guide-turn').innerText(), /Follow the lane/)
       assert.ok(await el('guide-remove').isHidden())
@@ -254,9 +335,14 @@ try {
     } else {
       await click('guide-remove')
       await close()
+      assert.match(await el('leave-time').innerText(), /14:50.*extra time/)
+      assert.equal(await page.locator('path.first-walk').count(), 1)
+      await click('start-trip')
+      await click('guide-remove-first')
+      await close()
       assert.match(await el('leave-time').innerText(), /14:52.*extra time/)
     }
-    assert.equal(contacts.length, 5)
+    assert.equal(contacts.length, width === 1280 ? 7 : 6)
     if (width === 1280) {
       await click('by-cycle')
       await click('start-trip')
@@ -275,6 +361,7 @@ try {
       await el('valhalla').evaluate((e) => (e.value = 'https://example.invalid'))
       await click('start-trip')
       assert.ok(await el('guide-check-walk').isHidden())
+      assert.ok(await el('guide-check-first').isHidden())
       await close()
       await el('valhalla').evaluate((e) => (e.value = e.defaultValue))
       await click('custom')
@@ -307,9 +394,20 @@ try {
       assert.deepEqual(await board(), [before[0] - 180000, before[1]])
       assert.match(await page.locator('#steps summary').first().innerText(), /Final walk/)
       assert.equal(await page.locator('path.final-walk').count(), 1)
-      assert.equal(contacts.length, 9)
+      assert.equal(contacts.length, 11)
       assert.deepEqual(contacts.at(-1).locations, [stop, target])
       await follow.click()
+      await click('guide-check-first')
+      await consent()
+      await status(/First walk/)
+      const cyclist = contacts.findLast((request) => request.costing === 'bicycle')
+      assert.deepEqual(contacts.at(-1).locations[0], cyclist.locations[0])
+      await close()
+      assert.deepEqual(await board(), [before[0] - 660000, before[1]])
+      assert.equal(await page.locator('path.first-walk').count(), 1)
+      await follow.click()
+      await click('guide-remove-first')
+      await click('guide-road')
       await click('guide-start')
       await consent()
       await page.waitForFunction(() => window.watches === 1)
@@ -324,10 +422,10 @@ try {
       assert.deepEqual(await board(), before)
       assert.equal(await page.locator('path.final-walk').count(), 0)
     }
-    assert.equal(tiles.length, 10)
+    assert.equal(tiles.length, width === 1280 ? 30 : 20)
     assert.deepEqual(errors, [])
     await context.close()
-    console.log(width, 'final walk preview, consent, departure and handover passed')
+    console.log(width, 'first and final walks, consent, departure and handovers passed')
   }
 } finally {
   await browser?.close()
