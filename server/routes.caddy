@@ -44,6 +44,10 @@ handle_path /rendezvous/* {
 			root * /opt/bulk/rendezvous
 			file_server
 		}
+		handle /timetable/greater-manchester-v1.json.gz {
+			root * /opt/bulk/rendezvous
+			file_server
+		}
 		handle /map.json {
 			root * /opt/bulk/rendezvous
 			file_server

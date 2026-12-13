@@ -1,3 +1,4 @@
+import { planTransit } from './metro.js'
 import { home } from './places.js'
 import { ValhallaEngine, timetableQuery } from './lib/index.js'
 import { areaBounds, clipBox } from './map/index.js'
@@ -19,6 +20,10 @@ function paced(signal, fn) {
   return pending
 }
 async function timetable(url, origin, destination, when, signal, geometry) {
+  if (url?.regional) {
+    const options = when ? { arriveBy: Date.parse(when) } : { leaveAt: url.leaveAt }
+    return (await planTransit(origin, destination, { ...options, geometry }, signal))[0] ?? null
+  }
   const request = timetableQuery(origin, destination, {
     latestArrival: when ? Date.parse(when) : undefined,
     geometry,
@@ -33,10 +38,17 @@ async function timetable(url, origin, destination, when, signal, geometry) {
   })
   return request.read(await res.json())
 }
-function connection(plan) {
+/** Assemble the timed steps shared by group and personal directions. */
+export function connection(plan) {
   const legs = plan.legs.map((leg) => {
     const mode = leg.mode[0] + leg.mode.slice(1).toLowerCase().replaceAll('_', ' ')
-    const title = [mode, leg.service, leg.headsign && 'towards ' + leg.headsign].filter(Boolean).join(' ')
+    const title = [
+      plan.regional && mode === 'Walk' ? 'Estimated walk' : mode,
+      leg.service,
+      leg.headsign && 'towards ' + leg.headsign,
+    ]
+      .filter(Boolean)
+      .join(' ')
     return { instruction: title + ' · ' + leg.from + ' → ' + leg.to }
   })
   return { timetable: plan, durationMinutes: plan.durationMinutes, legs, geometry: { coordinates: [] } }

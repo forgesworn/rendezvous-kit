@@ -181,13 +181,34 @@
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.
         Choose Maps &amp; offline, then Delete journey to remove it. Delete saved also removes the local map and offline app.
       </p>
+      <h2 id="timetable">Greater Manchester buses and trams</h2>
+      <p>
+        Choose Transit in Directions or compare journeys with a group. After you agree, this tab downloads
+        one Greater Manchester timetable from dl.forgesworn.dev on Hetzner, about 4 MB. The host sees your IP
+        and the region. Your browser calculates the journeys. The download sends no stops, coordinates or
+        travel time. The timetable stays in memory for up to 15 minutes after the last lookup. It is excluded
+        from offline downloads. Street tiles and road journeys in a mixed group can still reveal locations.
+      </p>
+      <p>
+        These are scheduled bus and Metrolink services. Check changes, disruptions and access before travel.
+        Walking links are straight-line estimates. The search allows up to 700 m to reach a stop, 180 m between
+        stops and three minutes extra to change. It looks up to four hours ahead or back with up to two changes.
+        An empty search does not rule out other journeys. The browser rejects data over three days old.
+      </p>
+      <p>
+        Contains Transport for Greater Manchester data. Contains OS data © Crown copyright and database right 2025. Contains public sector information licensed under the Open Government Licence v3.0. © OpenStreetMap contributors.
+        We filter the <a rel="noreferrer" href="https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs">TfGM schedule</a>
+        to a rolling 24-day window, simplify route shapes and combine repeated timings.
+        <a href="https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-v1.json.gz" rel="noreferrer">Download the derived timetable (gzip JSON)</a>
+        under the <a rel="noreferrer" href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence 1.0</a>.
+      </p>
       <h2>Optional services</h2>
       <p>
         The default map and town search run on this device. Street maps, postcode areas, venue tiles, map
         downloads and road routes are separate choices. Our default server is dl.forgesworn.dev on Hetzner. It
         receives your IP and ordinary connection details. We run our own copy of the data and Valhalla. These
-        requests do not go to another mapping company. Access logs are disabled for these services. A
-        short-lived rate limit uses your IP in memory. This does not prevent network providers from seeing
+        requests do not go to another mapping company. Access logs are disabled for these services. The road
+        gateway uses your IP in memory for a short-lived rate limit. This does not prevent network providers from seeing
         connection details.
       </p>
       <ul>
@@ -204,7 +225,7 @@
           streets, those requests may reveal the selected location.
         </li>
         <li>
-          A group road comparison sends the displayed starts, modes, limits and up to 25 candidate coordinates to
+          A group road comparison sends the displayed road travellers’ starts, modes, limits and up to 25 candidate coordinates to
           our router. Custom routers and plans with transit use up to five. Directions use the selected
           destination. Approximate starts use area centres. Ask everyone first. Road reach uses the road
           network and is still an estimate of travel time. Direct estimates ignore roads and barriers.
@@ -215,7 +236,7 @@
         <li>
           You can specify other services for this tab. An optional Photon server receives your submitted
           query. An Overpass server receives an area, and loading a photograph contacts its host after
-          confirmation. Transit has no default server. If you configure a timetable and agree to a search,
+          confirmation. A custom timetable overrides the regional search for groups. If you configure one and agree to a search,
           that server receives transit starts, destinations, your IP and any meeting time. Comparisons request
           times for up to five places. Directions also request the paths for each stage of the selected
           journey. Results stay in this tab. Changing the time clears them. Other operators may retain logs.

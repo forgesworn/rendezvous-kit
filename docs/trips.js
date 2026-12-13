@@ -1,3 +1,4 @@
+import { timetableCredit } from './metro.js'
 import { accessGaps, accessNote, roadEnd } from './guidance.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
 
@@ -59,13 +60,22 @@ export function recordMatrix() {
 }
 
 const sameDate = (a, b) => new Date(a).toDateString() === new Date(b).toDateString()
-const localTime = (at, reference) => (sameDate(at, reference) ? '' : day.format(at) + ' ') + clock.format(at)
+const preciseClock = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+/** Retain sub-minute times supplied by the timetable, including across midnight. */
+export const scheduledTime = (at, reference) =>
+  (sameDate(at, reference) ? '' : day.format(at) + ' ') + (at % 60000 ? preciseClock : clock).format(at)
 
 // A time between two services is interchange time. Keep the last wait at the
 // meeting point separate from the time spent travelling.
 function timetableNote(trip) {
   const wait = Math.floor(Math.round((trip.requiredMinutes - trip.durationMinutes) * 60000) / 60000)
-  return 'Arrive ' + localTime(trip.arrival, trip.departure) + (wait > 0 ? ' · ' + wait + ' min early' : '')
+  return (
+    'Arrive ' + scheduledTime(trip.arrival, trip.departure) + (wait > 0 ? ' · ' + wait + ' min early' : '')
+  )
 }
 
 /** Show a local departure board for the current selection. Personal departure times stay on the device. */
@@ -130,6 +140,11 @@ export function departures(points, times, routes, modes, colours, routed) {
   ]
     .filter(Boolean)
     .join(' ')
+  if (routes?.some((route) => route?.timetable?.regional))
+    $('timing-note').append(
+      ' Scheduled services only. Dotted walks are direct estimates and can cross barriers. ',
+      timetableCredit(),
+    )
 }
 
 /** Bind a direction to the actual points in Valhalla's polyline, when provided. */
@@ -182,9 +197,9 @@ export function routeSteps(route, path, label, colour, focus, follow, stages) {
       const wait = i && Math.floor((departure - timetable.legs[i - 1].arrival) / 60000)
       const timing = document.createElement('small')
       timing.textContent =
-        localTime(departure, timetable.departure) +
+        scheduledTime(departure, timetable.departure) +
         '–' +
-        localTime(arrival, departure) +
+        scheduledTime(arrival, departure) +
         (wait ? ' · ' + wait + ' min wait to board' : '')
       instruction.append(timing)
       if (stage?.length) instruction.onclick = () => focus(stage, colour, instruction)
