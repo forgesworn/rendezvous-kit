@@ -79,8 +79,16 @@ export class ValhallaEngine implements RoutingEngine {
   private readonly baseUrl: string
   private readonly extraHeaders: Record<string, string>
   private readonly timeoutMs: number
+  private readonly transport?: typeof fetch
 
-  constructor(config: { baseUrl: string; headers?: Record<string, string>; timeoutMs?: number }) {
+  constructor(config: {
+    baseUrl: string
+    headers?: Record<string, string>
+    timeoutMs?: number
+    /** Optional Fetch implementation for all requests, including caller-specific network policies. */
+    fetch?: typeof fetch
+  }) {
+    this.transport = config.fetch
     this.baseUrl = validateHttpUrl(config.baseUrl, 'ValhallaEngine baseUrl')
     this.extraHeaders = config.headers ?? {}
     this.timeoutMs = validateTimeout(config.timeoutMs, 'ValhallaEngine')
@@ -99,7 +107,7 @@ export class ValhallaEngine implements RoutingEngine {
       polygons: true,
     }
 
-    const res = await fetch(`${this.baseUrl}/isochrone`, {
+    const res = await (this.transport ?? fetch)(`${this.baseUrl}/isochrone`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),
@@ -139,7 +147,7 @@ export class ValhallaEngine implements RoutingEngine {
       costing: COSTING[mode],
     }
 
-    const res = await fetch(`${this.baseUrl}/sources_to_targets`, {
+    const res = await (this.transport ?? fetch)(`${this.baseUrl}/sources_to_targets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),
@@ -189,7 +197,7 @@ export class ValhallaEngine implements RoutingEngine {
       directions_options: { units: 'km' },
     }
 
-    const res = await fetch(`${this.baseUrl}/route`, {
+    const res = await (this.transport ?? fetch)(`${this.baseUrl}/route`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),

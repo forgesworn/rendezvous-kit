@@ -1,6 +1,9 @@
 import { permission, nearby, region } from './maps.js'
 import { overview } from './overview.js'
 import { directionArrow } from './trips.js'
+import { GuidanceCues } from './lib/index.js'
+import { installVoice, spokenTurn } from './voice.js'
+import { recoverySession } from './recovery.js'
 import { prepareGuide } from './guidance.js'
 import { readJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
@@ -115,23 +118,35 @@ function streetLabels(map, shape, steps, arrows) {
     }
   }
   map.on('moveend resize', paint)
-  return paint
+  return {
+    paint,
+    remove() {
+      map.off('moveend resize', paint)
+      labels.remove()
+    },
+  }
 }
 
 /** Preview one journey on a dedicated local map. Position updates are opt-in. */
 export function openJourney(journey, area) {
-  const { track, starts, times, fix, reset } = prepareGuide(journey)
-  const { name, mode, path, steps } = journey
+  const original = prepareGuide(journey)
+  let guide = original
+  const { name, mode } = journey
+  const cues = new GuidanceCues(mode)
+  let recovery, spoken, path, steps, last, shape, labels
   const dialog = $('guide')
   if (dialog.open) return
   const session = new AbortController()
   const { signal } = session
-  const last = steps.length - 1
   const status = (text) => ($('guide-status').textContent = text)
-  $('guide-label').textContent = modes[mode] + ' · On this device'
+  const serviceLabel = (remote) => {
+    $('guide-label').textContent = modes[mode] + (remote ? ' · ForgeSworn' : ' · On this device')
+  }
+  serviceLabel(false)
   $('guide-name').textContent = name
   $('guide-save').disabled = $('guide-start').disabled = false
-  $('guide-progress').max = track.lengthMetres
+  const voice = installVoice($('guide-voice'), $('guide-audio'), () => spoken, signal)
+  $('guide-reroute').hidden = $('guide-auto').hidden = true
   $('guide-centre').hidden = true
   dialog.showModal()
   const map = L.map('guide-map', {
@@ -144,11 +159,9 @@ export function openJourney(journey, area) {
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   localMap(map, area, signal)
-  const shape = []
-  for (const [lat, lon] of path) shape.push([lat, unwrapLongitude(lon, shape.at(-1)?.[1] ?? lon)])
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
-  line(shape, '#fff', 10)
-  line(shape, '#257965', 6)
+  const casing = line([], '#fff', 10)
+  const routeLine = line([], '#257965', 6)
   const focus = line([], '#4437a6', 7)
   const pin = (point, color) =>
     L.circleMarker(point, {
@@ -159,18 +172,40 @@ export function openJourney(journey, area) {
       fillOpacity: 1,
       interactive: false,
     }).addTo(map)
-  pin(shape[0], '#192e27')
-  pin(shape.at(-1), '#d43620')
-  const turn = pin(shape[0], '#4437a6')
+  const startPin = pin(journey.path[0], '#192e27')
+  const endPin = pin(journey.path.at(-1), '#d43620')
+  const turn = pin(journey.path[0], '#4437a6')
   const arrows = L.layerGroup().addTo(map)
-  const refreshLabels = streetLabels(map, shape, steps, arrows)
+
   const location = L.layerGroup().addTo(map)
   let step = 0,
     watch,
     timeout,
     centred = false,
     here,
+    nearest,
     sessionNumber = 0
+  function draw(next, prepared) {
+    guide = prepared
+    guide.reset()
+    cues.reset()
+    step = 0
+    path = next.path
+    steps = next.steps
+    last = steps.length - 1
+    shape = []
+    for (const [lat, lon] of path) shape.push([lat, unwrapLongitude(lon, shape.at(-1)?.[1] ?? lon)])
+    casing.setLatLngs(shape)
+    routeLine.setLatLngs(shape)
+    focus.setLatLngs([])
+    arrows.clearLayers()
+    startPin.setLatLng(shape[0])
+    endPin.setLatLng(shape.at(-1))
+    labels?.remove()
+    labels = streetLabels(map, shape, steps, arrows)
+    $('guide-progress').max = guide.track.lengthMetres
+  }
+  draw(journey, original)
   function showTurn(index, until, remaining, minutes) {
     const end = steps[index + 1]?.index ?? path.length - 1
     if (index !== step || focus.isEmpty()) {
@@ -179,7 +214,7 @@ export function openJourney(journey, area) {
       arrows.clearLayers()
       if (part.length > 1) directionArrow(map, arrows, part, '#4437a6', 'turn-arrow guide-arrow')
       turn.setLatLng(shape[steps[index].index]).addTo(map)
-      if (Number.isFinite(map.getZoom())) refreshLabels()
+      if (Number.isFinite(map.getZoom())) labels.paint()
     }
     step = index
     $('guide-distance').textContent =
@@ -192,10 +227,11 @@ export function openJourney(journey, area) {
           ? 'Arrive at ' + name
           : 'Near the end of the route'
         : steps[index].text
+    spoken = spokenTurn(steps[index].speech || text, until, index === last)
     if ($('guide-turn').textContent !== text) $('guide-turn').textContent = text
     $('guide-left').textContent = distance(remaining) + ' left'
     $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
-    $('guide-progress').value = track.lengthMetres - remaining
+    $('guide-progress').value = guide.track.lengthMetres - remaining
     $('guide-next').disabled = index === last
     $('guide-prev').disabled = index === 0
   }
@@ -209,7 +245,7 @@ export function openJourney(journey, area) {
     })
   }
   function preview(index, whole = false) {
-    showTurn(index, null, track.lengthMetres - starts[index], times[index])
+    showTurn(index, null, guide.track.lengthMetres - guide.starts[index], guide.times[index])
     frame(whole ? shape : shape.slice(steps[index].index, (steps[index + 1]?.index ?? path.length - 1) + 1))
     status('Preview · Use the arrows to check each step.')
   }
@@ -221,13 +257,19 @@ export function openJourney(journey, area) {
     $('guide-centre').hidden = true
   }
   function stop() {
+    voice.cancel()
+    recovery?.end()
+    recovery = undefined
+    serviceLabel(false)
+    if (guide !== original) draw(journey, original)
     sessionNumber++
     clearTimeout(timeout)
     if (watch !== undefined) navigator.geolocation.clearWatch(watch)
     watch = undefined
-    reset()
+    guide.reset()
+    cues.reset()
     centred = false
-    here = null
+    here = nearest = null
     location.clearLayers()
     controls(false)
   }
@@ -240,7 +282,8 @@ export function openJourney(journey, area) {
     if (!here) return
     centred = true
     $('guide-centre').hidden = true
-    map.setView(here, Math.max(map.getZoom(), 16), { animate: false })
+    if (nearest) frame([here, nearest])
+    else map.setView(here, Math.max(map.getZoom(), 16), { animate: false })
   }
   function detach() {
     centred = false
@@ -250,10 +293,14 @@ export function openJourney(journey, area) {
   $('guide-centre').onclick = centre
   $('guide-fit').onclick = () => {
     detach()
-    frame(shape)
+    frame(nearest && here ? [...shape, here] : shape)
   }
-  $('guide-prev').onclick = () => preview(step - 1)
-  $('guide-next').onclick = () => preview(step + 1)
+  function browse(index) {
+    preview(index)
+    voice.say(spoken)
+  }
+  $('guide-prev').onclick = () => browse(step - 1)
+  $('guide-next').onclick = () => browse(step + 1)
   $('guide-stop').onclick = pause
   $('guide-start').onclick = async () => {
     if ($('guide-save').disabled) return
@@ -261,17 +308,23 @@ export function openJourney(journey, area) {
     if (
       !(await permission(
         'Follow your location?',
-        'Use your position on this device while the journey is visible. Your browser may use its own location services. The planner does not save or share these updates. No automatic rerouting.',
+        'Use your position on this device while the journey is visible. Your browser may use its own location services. Your position stays in memory on this device unless you separately allow a new route. Automatic rerouting starts off.',
       ))
     )
       return
-    if (signal.aborted || document.hidden) return
+    if (signal.aborted || !dialog.open || document.hidden) return
     const mine = ++sessionNumber
-    const current = () => mine === sessionNumber && dialog.open && !signal.aborted
-    const lost = (text) => {
+    const current = () => mine === sessionNumber && dialog.open && !signal.aborted && !document.hidden
+    const lost = (text, away = false) => {
       if (!current()) return
+      if (!away) {
+        recovery.clear()
+        guide.reset()
+        spoken = 'Waiting for a clearer position.'
+        if (cues.update({ state: 'uncertain' }).prompt && watch !== undefined) voice.say(spoken)
+      }
       location.clearLayers()
-      here = null
+      here = nearest = null
       $('guide-centre').hidden = true
       focus.setLatLngs([])
       turn.remove()
@@ -300,25 +353,50 @@ export function openJourney(journey, area) {
       waitForFix()
       let update
       try {
-        update = fix(lat, lon, accuracy)
+        update = guide.fix(lat, lon, accuracy)
       } catch {
         return lost('Waiting for a fresh position.')
       }
       if (update.state === 'uncertain') return lost('Low accuracy. Waiting for a clearer position.')
+      const cue = cues.update({ ...update, accuracy }, timestamp)
       if (update.state === 'arrived') {
         stop()
         preview(last)
         status('You have arrived. Location stopped.')
+        voice.say('You have arrived.')
         return
       }
-      if (update.state === 'away')
-        lost('Off route by about ' + distance(update.offset) + '. Check your position.')
-      else {
+      if (update.state === 'away') {
+        lost('Off route.', true)
+        nearest = [update.point[0], unwrapLongitude(update.point[1], shape[0][1])]
+        const bearing = 'Nearest route point · ' + distance(update.offset) + ' ' + update.direction
+        $('guide-turn').textContent = bearing
+        spoken =
+          'Off route. Nearest route point is ' +
+          Math.round(update.offset) +
+          ' metres ' +
+          update.direction +
+          ' in a straight line.'
+        recovery.away({ lat, lon, accuracy, timestamp }, cue.deviation)
+      } else {
+        recovery.clear()
+        nearest = null
         showTurn(update.step, update.until, update.pos.remainingMetres, update.minutes)
-        status('Following · Accuracy ±' + distance(accuracy) + ' · No automatic rerouting')
+        status((guide === original ? 'Following' : 'New route') + ' · Accuracy ±' + distance(accuracy))
       }
+      if (cue.prompt) voice.say(spoken)
       here = [lat, unwrapLongitude(lon, shape[0][1])]
       location.clearLayers()
+      if (nearest)
+        L.circleMarker(nearest, {
+          className: 'guide-nearest',
+          radius: 8,
+          weight: 3,
+          color: 'white',
+          fillColor: '#4437a6',
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(location)
       L.circle(here, {
         radius: accuracy,
         color: '#3355c7',
@@ -338,6 +416,21 @@ export function openJourney(journey, area) {
       if (centred) centre()
       else $('guide-centre').hidden = false
     }
+    recovery = recoverySession(journey, {
+      auto: $('guide-auto'),
+      once: $('guide-reroute'),
+      current,
+      report: status,
+      serviceLabel,
+      resetCues: () => cues.reset(),
+      replace(next, prepared, sample) {
+        draw(next, prepared)
+        move({
+          coords: { latitude: sample.lat, longitude: sample.lon, accuracy: sample.accuracy },
+          timestamp: sample.timestamp,
+        })
+      },
+    })
     controls(true)
     centred = true
     lost('Waiting for a fresh position.')
@@ -376,7 +469,9 @@ export function openJourney(journey, area) {
   document.addEventListener(
     'visibilitychange',
     () => {
-      if (document.hidden && watch !== undefined) pause()
+      if (!document.hidden) return
+      voice.mute()
+      if (watch !== undefined) pause()
     },
     { signal },
   )

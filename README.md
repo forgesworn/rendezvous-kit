@@ -175,6 +175,22 @@ Both builds use the same adapters. Run `npm run build && npm run pack:standalone
 produce the archive in `artifacts/`. The shared [conformance vectors](https://github.com/forgesworn/geohash-kit/tree/main/conformance)
 check offline journey times and weighted scores with `node scripts/conformance.mjs`.
 
+### Guidance on the device
+
+`GuidanceCues` works with a route matcher such as [Map Kit](./map-kit). It holds the current turn and timing state in memory and has no access to coordinates, speech or the network.
+
+```ts
+import { GuidanceCues } from 'rendezvous-kit/routing'
+
+const cues = new GuidanceCues('walk')
+cues.update({ state: 'following', step: 1, until: 120 }, 1000) // advance
+cues.update({ state: 'following', step: 1, until: 20 }, 13000) // near
+cues.update({ state: 'away', accuracy: 6 }, 16000)
+const { deviation } = cues.update({ state: 'away', accuracy: 6 }, 21000)
+```
+
+Pass a sample time in milliseconds and distances in metres. The prompt is `advance`, `near`, `now`, `away`, `uncertain`, `arrived` or `null`. Lead distances depend on travel mode. The deviation flag fires once after four seconds of consecutive off-route readings with accuracy of 30 metres or better and no gap over 12 seconds. The caller decides whether to offer a new route. Call `reset()` when the journey changes. The optional `fetch` argument to `new ValhallaEngine({ baseUrl, fetch })` lets the caller set a transport policy across routes, matrices and isochrones. Preserve the request signal when supplying a wrapper.
+
 ## Engine Support
 
 | Engine | Isochrone | Route Matrix | Route | Auth |
@@ -326,7 +342,10 @@ Town search, the overview, venue filtering, direct-line estimates and saved maps
 - **Places** searches a 2, 10 or 25 km radius on the device. The first search downloads the same 4 MB directory of named places in Britain and Ireland for everyone. Type part of a name to filter all matches. Browse the results five at a time. The map, votes and invitations use the five on the current page. Pan and choose **Search this area** to move the centre. A loaded archive starts in local map mode. Choose **Nearby map tiles** for more street detail, or **Venue service** if you configured Overpass. Hours and access information may be missing.
 - **Compare road routes** asks before sending starts and candidate coordinates. ForgeSworn compares the five on screen plus up to 20 alternatives from different streets among the top estimates. This is a sample of the search results. If Valhalla rejects the wider set as unroutable, the planner tries the visible places alone. Custom routers and transit plans use up to five. The planner requests a contour for each road traveller on road-only plans and directions to the winner. Changing priority or weight reuses the checked times for that shortlist. Changing limits uses estimated reach until checked again. Previously unseen candidates need a fresh road check. Travel estimates do not include live traffic. Timetables need an OpenTripPlanner GTFS GraphQL endpoint supporting `planConnection`. Without one, transit is an estimate.
 - **Journeys** shows departure times for a shared arrival. Times use the browser’s time zone and round journey durations up to whole minutes. Select a written direction to highlight its section of the route, or fit the whole journey. Playback follows available roads at an average speed and staggers starts when a meeting time is set. Dashed lines are direct estimates.
-- **Open journey** in a traveller’s road directions opens just their route, with turn previews, road labels and an independent local map. **Follow my location** asks before using the device position. The planner estimates distance to the next step and minutes left. It pauses on poor readings or a substantial deviation and stops on arrival, when hidden or closed, or when you choose **Stop location**. It cannot reroute automatically. Use **Save offline** here to save one journey, then **Maps & offline → Open journey** to use it without a connection. See [privacy and limitations](./docs/data.html).
+- **Open journey** in a traveller’s road directions opens just their route, with turn previews, road labels and an independent local map. **Follow my location** asks before using the device position. The planner estimates distance to the next step and minutes left. It pauses on poor readings or a substantial deviation and stops on arrival, when hidden or closed, or when you choose **Stop location**. Use **Save offline** here to save one journey, then **Maps & offline → Open journey** to use it without a connection. See [privacy and limitations](./docs/data.html).
+
+- **Voice** reads previews and upcoming turns with a local English voice if the browser offers one. Choose it again to mute. The planner never selects an online voice.
+- **Off route** shows the nearest route point, its compass direction and straight-line distance on the device. **New route** asks before sending one precise position, the destination and travel mode to our Hetzner router. **Auto reroute** requires separate permission for the current session. It makes at most one automatic request per 30 seconds after sustained deviations. Both options require the default ForgeSworn router. Any replacement route is temporary and leaves the original group and saved route intact.
 
 **Copy invitation** creates a fresh encrypted session. Share its link or QR in a private chat. Each friend adds themselves, chooses a vote and sends an encrypted reply code. Paste each code under **Collect replies** in the original tab. Send an updated invitation after everyone has replied. Choose a destination and a local time to create a calendar event and a destination-only link. A recipient can plan their own trip to that destination without sending their start to the organiser. The QR and link carry the key. Anyone who has them can participate. See [what gets shared](https://forgesworn.github.io/rendezvous-kit/data.html).
 
