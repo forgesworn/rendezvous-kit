@@ -80,10 +80,15 @@ export function installVoice(button, feedback, currentText, signal) {
 }
 
 /** Say the remaining distance in full, without reading a destination name as an arrival. */
-export function spokenTurn(text, metres, final) {
+export function spokenTurn(text, metres, final, next) {
   if (metres == null) return text
   const amount = metres >= 1000 ? +(metres / 1000).toFixed(1) : Math.round(metres)
   const units = (metres >= 1000 ? ' kilometre' : ' metre') + (amount === 1 ? '' : 's')
   if (final) return metres > 5 ? 'Destination in ' + amount + units + '.' : 'Near the destination.'
-  return metres > 5 ? 'In ' + amount + units + ', ' + text : text
+  const turn = metres > 5 ? 'In ' + amount + units + ', ' + text : text
+  // Valhalla may already combine consecutive manoeuvres in its verbal instruction.
+  if (!next || /\bthen\b/i.test(text)) return turn
+  const gap = Math.round(next.metres)
+  const after = gap ? 'in ' + gap + (gap === 1 ? ' metre, ' : ' metres, ') : ''
+  return turn + ' Then ' + after + next.text
 }

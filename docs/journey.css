@@ -126,6 +126,13 @@ body:has(#guide[open]) {
   margin-top: 3px;
   overflow-wrap: anywhere;
 }
+#guide-turn span {
+  display: block;
+  margin-top: 6px;
+  color: #d4fa9b;
+  font-size: 0.85em;
+  font-weight: 560;
+}
 #guide-maptools {
   bottom: 23px;
   gap: 5px;

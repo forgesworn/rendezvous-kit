@@ -1,6 +1,8 @@
 import { prepareTrack } from './map/index.js'
-import { initialBearing } from './lib/geohash/geodesy.js'
+import { distanceFromCoords, initialBearing } from './lib/geohash/geodesy.js'
 
+// Show the following turn early when a short leg can fall between GPS fixes.
+const closeTurnMetres = { walk: 12, cycle: 25, drive: 50 }
 const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 
 /** Keep only one person's path and directions. No group, live fixes or invitation data. */
@@ -64,24 +66,32 @@ export function prepareGuide({ version, name, mode, path, steps }) {
   const arrivalZone = Math.min(16, (track.lengthMetres - finalStart) / 2)
   const times = new Float64Array(starts.length)
   for (let i = last - 1; i >= 0; i--) times[i] = times[i + 1] + steps[i].minutes
-  let previous,
+  let accepted,
+    pending,
     arrival = 0
   return {
     track,
     starts,
     times,
+    nextTurn(index) {
+      if (index + 1 >= last) return null
+      const metres = starts[index + 1] - starts[index]
+      return metres <= closeTurnMetres[mode] ? { metres, text: steps[index + 1].text } : null
+    },
     reset() {
-      previous = undefined
+      accepted = pending = undefined
       arrival = 0
     },
     fix(lat, lon, accuracy) {
       if (!Number.isFinite(accuracy) || accuracy < 0) throw RangeError('Invalid accuracy')
       if (accuracy > 50) {
+        accepted = pending = undefined
         arrival = 0
         return { state: 'uncertain' }
       }
-      const pos = track.locate(lat, lon, previous)
+      const pos = track.locate(lat, lon, accepted?.metres)
       if (pos.offsetMetres > Math.max(35, accuracy * 1.5)) {
+        accepted = pending = undefined
         arrival = 0
         const [y, x] = pos.point
         const heading = initialBearing([lon, lat], [x, y])
@@ -94,21 +104,40 @@ export function prepareGuide({ version, name, mode, path, steps }) {
       }
       if (accuracy <= 20 && pos.remainingMetres < arrivalZone && pos.offsetMetres < 16) arrival++
       else arrival = 0
-      previous = pos.metres
+      // A noisy fix can land on the other arm of a hairpin. If a large change
+      // along the route covers very little ground, wait for a second match.
+      // Never use held progress to infer arrival or to move the location marker.
+      const tolerance = Math.min(20, 2 * accuracy)
+      // Show departure once if the first fix still overlaps the start and
+      // the first junction is ahead. Close turns are shown alongside it.
+      const departure = !accepted && pos.metres < starts[1] && pos.metres <= Math.min(accuracy, 12)
+      const delta = accepted ? pos.metres - accepted.metres : 0
+      const jump = (from) => {
+        const along = Math.abs(pos.metres - from.metres)
+        return along > tolerance && along > 1.5 * distanceFromCoords(...from.point, ...pos.point)
+      }
+      if (accepted && jump(accepted) && (!pending || jump(pending))) {
+        pending = pos
+      } else {
+        pending = undefined
+        // Ignore small backwards movements through a junction, but allow retracing.
+        if (delta >= 0 || delta < -tolerance) accepted = pos
+      }
+      const progress = accepted.metres
       let lo = 0,
         hi = last
       while (lo + 1 < hi) {
         const mid = (lo + hi) >>> 1
-        if (starts[mid] <= pos.metres) lo = mid
+        if (starts[mid] <= progress) lo = mid
         else hi = mid
       }
       const span = starts[hi] - starts[lo]
-      const until = Math.max(0, starts[hi] - pos.metres)
+      const until = Math.max(0, starts[hi] - progress)
       const minutes = times[hi] + (span ? (steps[lo].minutes * until) / span : 0)
       // Retain a turn at the junction itself. Limit the grace distance on
       // closely spaced turns so there is still time to preview the next one.
-      const atTurn = lo > 0 && pos.metres - starts[lo] <= Math.min(3, span / 4)
-      const starting = pos.metres < Math.min(8, starts[1] / 2)
+      const atTurn = lo > 0 && progress - starts[lo] <= Math.min(3, span / 4)
+      const starting = departure || progress < Math.min(8, starts[1] / 2)
       const step = starting ? 0 : atTurn ? lo : hi
       return {
         state: arrival >= 2 ? 'arrived' : 'following',

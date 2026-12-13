@@ -227,8 +227,21 @@ export function openJourney(journey, area) {
           ? 'Arrive at ' + name
           : 'Near the end of the route'
         : steps[index].text
-    spoken = spokenTurn(steps[index].speech || text, until, index === last)
-    if ($('guide-turn').textContent !== text) $('guide-turn').textContent = text
+    const next = until == null ? null : guide.nextTurn(index)
+    const then = next
+      ? 'Then ' + (next.metres >= 1 ? 'in ' + distance(next.metres) + ' · ' : '') + next.text
+      : ''
+    const turnText = $('guide-turn')
+    if (turnText.textContent !== text + then) {
+      turnText.textContent = text
+      if (then) {
+        const follow = document.createElement('span')
+        follow.textContent = then
+        turnText.append(follow)
+      }
+      $('guide-banner').scrollTop = 0
+    }
+    spoken = spokenTurn(steps[index].speech || text, until, index === last, next)
     $('guide-left').textContent = distance(remaining) + ' left'
     $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
     $('guide-progress').value = guide.track.lengthMetres - remaining

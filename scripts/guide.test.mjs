@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spokenTurn } from '../docs/voice.js'
 import { journeyFor, prepareGuide } from '../docs/guidance.js'
 
 const source = {
@@ -43,6 +44,60 @@ assert.equal(at(0, 0.002).step, 1)
 assert.equal(at(0.00001, 0.002).step, 1)
 assert.equal(at(0.00001, 0.002).until, 0)
 assert.equal(at(0.00004, 0.002).step, 2)
+// Fixes a few metres either side of a junction must not keep replaying it.
+assert.equal(at(0, 0.00199).step, 2)
+assert.equal(at(0.00003, 0.002).step, 2)
+assert.equal(at(0, 0.00185).step, 1) // A real reversal must restore the earlier turn.
+assert.equal(at(0.00005, 0.002).step, 2)
+assert.equal(at(0, 0.00199, 70).state, 'uncertain')
+assert.equal(at(0, 0.00199).step, 1)
+assert.equal(at(0.00005, 0.002).step, 2)
+assert.equal(at(0.001, 0.001).state, 'away')
+assert.equal(at(0, 0.00199).step, 1)
+assert.equal(at(0.00005, 0.002).step, 2)
+guide.reset()
+assert.equal(at(0, 0.00199).step, 1)
+// The hold must never manufacture an arrival.
+assert.equal(at(0.002, 0.002).state, 'following')
+assert.equal(at(0.00184, 0.002, 10).state, 'following')
+assert.equal(at(0.002, 0.002).state, 'following')
+assert.equal(at(0.002, 0.002).state, 'arrived')
+// The first sample may already be several metres along a short first road.
+const start = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.00005],
+    [0, 0.0001],
+    [0.001, 0.0001],
+  ],
+})
+assert.equal(start.fix(0, 0.00008, 10).step, 0)
+assert.equal(start.nextTurn(0).text, 'Turn left')
+assert.equal(start.fix(0, 0.00008, 10).step, 1)
+start.reset()
+assert.equal(start.fix(0.00001, 0.0001, 10).step, 1)
+const combined = 'Walk east. Then turn left.'
+assert.equal(spokenTurn(combined, 0, false, start.nextTurn(0)), combined)
+assert.equal(spokenTurn('Walk east.', 0, false, start.nextTurn(0)), 'Walk east. Then in 11 metres, Turn left')
+// Parallel arms of a hairpin may be closer than the reported accuracy.
+// Confirm a jump between arms before advancing or replaying a turn.
+const bend = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.001],
+    [0.00004, 0.001],
+    [0.00004, 0],
+  ],
+})
+assert.equal(bend.fix(0, 0.0004, 6).step, 1)
+assert.equal(bend.fix(0.00004, 0.0004, 6).step, 1)
+assert.equal(bend.fix(0, 0.0004, 6).step, 1)
+assert.equal(bend.fix(0.00004, 0.0004, 6).step, 1)
+assert.equal(bend.fix(0.00004, 0.00035, 6).step, 2)
+assert.equal(bend.fix(0, 0.00035, 6).step, 2)
+assert.equal(bend.fix(0.00004, 0.0003, 6).step, 2)
 // Show the next instruction even if the first road is shorter than eight metres.
 const tiny = prepareGuide({
   ...saved,
@@ -53,6 +108,9 @@ const tiny = prepareGuide({
     [0.00006, 0.00004],
   ],
 })
+assert.equal(guide.nextTurn(0), null)
+assert.equal(tiny.nextTurn(0).text, 'Turn left')
+assert.equal(tiny.nextTurn(1), null) // Arrival still requires two independent good fixes.
 assert.equal(tiny.fix(0, 0, 5).step, 0)
 assert.equal(tiny.fix(0, 0.00003, 5).step, 1)
 assert.equal(tiny.fix(0, 0.00003, 5).state, 'following')
