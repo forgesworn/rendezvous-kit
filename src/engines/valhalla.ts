@@ -22,37 +22,29 @@ export class ValhallaError extends Error {
 
 /** Decode a polyline encoded with precision 6 (Valhalla default) into [lon, lat] pairs. */
 function decodePolyline6(encoded: string): number[][] {
+  if (typeof encoded !== 'string' || !encoded) throw new Error('Missing Valhalla route shape')
   const coordinates: number[][] = []
   let index = 0
   let lat = 0
   let lon = 0
-  const factor = 1e6
-
-  while (index < encoded.length) {
-    let shift = 0
-    let result = 0
-    let byte: number
-
-    do {
-      byte = encoded.charCodeAt(index++) - 63
-      result |= (byte & 0x1f) << shift
-      shift += 5
-    } while (byte >= 0x20)
-    lat += (result & 1) ? ~(result >> 1) : (result >> 1)
-
-    shift = 0
-    result = 0
-
-    do {
-      byte = encoded.charCodeAt(index++) - 63
-      result |= (byte & 0x1f) << shift
-      shift += 5
-    } while (byte >= 0x20)
-    lon += (result & 1) ? ~(result >> 1) : (result >> 1)
-
-    coordinates.push([lon / factor, lat / factor])
+  function delta(): number {
+    let value = 0
+    // A longitude change of 360 degrees fits in six five-bit groups.
+    for (let shift = 0; shift < 30 && index < encoded.length; shift += 5) {
+      const byte = encoded.charCodeAt(index++) - 63
+      if (byte < 0 || byte > 63) break
+      value |= (byte & 31) << shift
+      if (byte < 32) return (value & 1) ? ~(value >> 1) : (value >> 1)
+    }
+    throw new Error('Invalid Valhalla route shape')
   }
-
+  while (index < encoded.length) {
+    lat += delta()
+    lon += delta()
+    if (Math.abs(lat) > 90e6 || Math.abs(lon) > 180e6) throw new Error('Invalid Valhalla coordinate')
+    coordinates.push([lon / 1e6, lat / 1e6])
+  }
+  if (coordinates.length < 2) throw new Error('Incomplete Valhalla route shape')
   return coordinates
 }
 
@@ -186,7 +178,32 @@ export class ValhallaEngine implements RoutingEngine {
     mode: TransportMode,
     signal?: AbortSignal,
   ): Promise<RouteGeometry> {
+    const [route] = await this.requestRoutes(origin, destination, mode, false, signal)
+    return route
+  }
+
+  /**
+   * Request the preferred path and up to two alternatives in one call.
+   * Results retain Valhalla's order. The router may return just one path.
+   */
+  async computeRoutes(
+    origin: LatLon,
+    destination: LatLon,
+    mode: TransportMode,
+    signal?: AbortSignal,
+  ): Promise<RouteGeometry[]> {
+    return this.requestRoutes(origin, destination, mode, true, signal)
+  }
+
+  private async requestRoutes(
+    origin: LatLon,
+    destination: LatLon,
+    mode: TransportMode,
+    alternatives: boolean,
+    signal?: AbortSignal,
+  ): Promise<RouteGeometry[]> {
     const body = {
+      ...(alternatives ? { alternates: 2 } : {}),
       locations: [
         { lat: origin.lat, lon: origin.lon },
         { lat: destination.lat, lon: destination.lon },
@@ -209,66 +226,88 @@ export class ValhallaEngine implements RoutingEngine {
       throw new ValhallaError(`Valhalla route error: ${res.status} ${res.statusText} — ${truncateBody(text)}`, res.status, text)
     }
 
-    const data = await safeJson<{
-      trip: {
-        summary: { time: number; length: number }
-        legs: Array<{
-          shape: string
-          maneuvers: Array<{
-            instruction: string
-            length: number
-            time: number
-            type?: number
-            street_names?: string[]
-            begin_street_names?: string[]
-            verbal_pre_transition_instruction?: string
-            toll?: boolean
-            highway?: boolean
-            ferry?: boolean
-            rough?: boolean
-            gate?: boolean
-            bearing_before?: number
-            bearing_after?: number
-            begin_shape_index?: number
-            end_shape_index?: number
-          }>
-        }>
+    const data = await safeJson<{ trip: Trip; alternates?: Array<{ trip: Trip }> }>(res, 'Valhalla route')
+    const primary = decodeTrip(data.trip, origin, destination, mode)
+    const routes = [primary]
+    if (alternatives && Array.isArray(data.alternates)) {
+      const seen = new Set([data.trip.legs[0].shape])
+      for (const option of data.alternates.slice(0, 2)) {
+        const shape = option?.trip?.legs?.[0]?.shape
+        if (!shape || seen.has(shape)) continue
+        try {
+          routes.push(decodeTrip(option.trip, origin, destination, mode))
+          seen.add(shape)
+        } catch {
+          // A damaged optional path must not invalidate the main route.
+        }
       }
-    }>(res, 'Valhalla route')
-
-    const tripLeg = data.trip.legs[0]
-    const coordinates = decodePolyline6(tripLeg.shape)
-
-    const legs: RouteLeg[] = tripLeg.maneuvers.map((m) => ({
-      instruction: m.instruction,
-      distanceKm: m.length,
-      durationMinutes: m.time / 60,
-      type: m.type,
-      streetNames: m.street_names?.length ? m.street_names : undefined,
-      beginStreetNames: m.begin_street_names?.length ? m.begin_street_names : undefined,
-      verbalInstruction: m.verbal_pre_transition_instruction || undefined,
-      toll: m.toll || undefined,
-      highway: m.highway || undefined,
-      ferry: m.ferry || undefined,
-      rough: m.rough || undefined,
-      gate: m.gate || undefined,
-      bearingBefore: m.bearing_before,
-      bearingAfter: m.bearing_after,
-      beginShapeIndex: m.begin_shape_index,
-      endShapeIndex: m.end_shape_index,
-    }))
-
-    return {
-      origin,
-      destination,
-      mode,
-      durationMinutes: data.trip.summary.time / 60,
-      distanceKm: data.trip.summary.length,
-      geometry: {
-        type: 'LineString',
-        coordinates,
-      },
-      legs,
     }
+    return routes
+  }
+}
+
+type Trip = {
+  summary: { time: number; length: number }
+  legs: Array<{
+    shape: string
+    maneuvers: Array<{
+      instruction: string
+      length: number
+      time: number
+      type?: number
+      street_names?: string[]
+      begin_street_names?: string[]
+      verbal_pre_transition_instruction?: string
+      toll?: boolean
+      highway?: boolean
+      ferry?: boolean
+      rough?: boolean
+      gate?: boolean
+      bearing_before?: number
+      bearing_after?: number
+      begin_shape_index?: number
+      end_shape_index?: number
+    }>
+  }>
+}
+
+function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: TransportMode): RouteGeometry {
+  const { time, length } = trip.summary
+  if (!Number.isFinite(time) || time < 0 || !Number.isFinite(length) || length < 0 || trip.legs.length !== 1) {
+    throw new Error('Invalid Valhalla trip')
+  }
+  const tripLeg = trip.legs[0]
+  const coordinates = decodePolyline6(tripLeg.shape)
+
+  const legs: RouteLeg[] = tripLeg.maneuvers.map((m) => ({
+    instruction: m.instruction,
+    distanceKm: m.length,
+    durationMinutes: m.time / 60,
+    type: m.type,
+    streetNames: m.street_names?.length ? m.street_names : undefined,
+    beginStreetNames: m.begin_street_names?.length ? m.begin_street_names : undefined,
+    verbalInstruction: m.verbal_pre_transition_instruction || undefined,
+    toll: m.toll || undefined,
+    highway: m.highway || undefined,
+    ferry: m.ferry || undefined,
+    rough: m.rough || undefined,
+    gate: m.gate || undefined,
+    bearingBefore: m.bearing_before,
+    bearingAfter: m.bearing_after,
+    beginShapeIndex: m.begin_shape_index,
+    endShapeIndex: m.end_shape_index,
+  }))
+
+  return {
+    origin,
+    destination,
+    mode,
+    durationMinutes: time / 60,
+    distanceKm: length,
+    geometry: {
+      type: 'LineString',
+      coordinates,
+    },
+    legs,
   }
 }

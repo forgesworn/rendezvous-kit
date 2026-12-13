@@ -175,6 +175,10 @@ Both builds use the same adapters. Run `npm run build && npm run pack:standalone
 produce the archive in `artifacts/`. The shared [conformance vectors](https://github.com/forgesworn/geohash-kit/tree/main/conformance)
 check offline journey times and weighted scores with `node scripts/conformance.mjs`.
 
+### Alternative routes
+
+Use `ValhallaEngine.computeRoutes(origin, destination, mode, signal?)` for one traveller. The same method is available in the standalone Routing Kit. One request returns the preferred route followed by up to two alternatives, in router order. Each has its own geometry, duration and turns. The router may find only one path. Duplicate shapes and malformed optional paths are skipped. Use `computeRoute` to request just the preferred path.
+
 ### Guidance on the device
 
 `GuidanceCues` works with a route matcher such as [Map Kit](./map-kit). It holds the current turn and timing state in memory and has no access to coordinates, speech or the network.
@@ -336,7 +340,9 @@ Run any example with `npx tsx examples/<name>.ts`.
 
 Open [Directions](https://dl.forgesworn.dev/rendezvous/#route) for one trip. Choose two places by name, UK postcode, coordinates or map pin. Drag either pin or swap the endpoints. To narrow the local search, try `British Museum, London`. The comma limits matches to 25 km around the town. Search text stays on the device. Searching a postcode area or using your own address service requires a separate confirmation.
 
-Compare straight-line estimates immediately. **Compare road routes** asks before sending both coordinates to the selected router in three requests, one per mode. Switch between walking, cycling and driving without another request. **Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. For these journeys guidance stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
+Compare straight-line estimates immediately. **Compare road routes** asks before sending both coordinates to the selected router in three requests, one per mode. ForgeSworn can return up to three paths per mode. Other configured routers use one path per mode. Choose a numbered route on the map, tap its line or use the list. Switching routes or modes reuses the replies and remembers your choice for each mode. **Suggested** follows the router’s preference. **Fastest** and **Shortest** compare the displayed times and distances for that mode. Times exclude live traffic. Only the selected route opens for guidance or offline saving.
+
+**Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. For these journeys guidance stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
 
 ## Plan your own rendezvous
 

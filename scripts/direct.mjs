@@ -94,8 +94,39 @@ try {
           const body = r.request().postDataJSON()
           const [a, b] = body.locations
           const seconds = { pedestrian: 1020, auto: 405, bicycle: 512 }[body.costing]
+          const variant = (lat, road, time, length, details = {}) => ({
+            trip: {
+              summary: { time, length },
+              legs: [
+                {
+                  shape: encodeLine([a, { lat, lon: (a.lon + b.lon) / 2 }, b]),
+                  maneuvers: [
+                    {
+                      instruction: 'Follow ' + road + '.',
+                      street_names: [road],
+                      time,
+                      length,
+                      begin_shape_index: 0,
+                      ...details,
+                    },
+                    { instruction: 'Arrive.', time: 0, begin_shape_index: 2 },
+                  ],
+                },
+              ],
+            },
+          })
+          const alternates =
+            body.costing === 'bicycle'
+              ? [
+                  variant(51.502, 'Market Street', 405, 5.2, { toll: true }),
+                  variant(51.528, 'Oak Avenue', 750, 4.1, { rough: true }),
+                ]
+              : body.costing === 'auto'
+                ? [{ trip: {} }, variant(51.56, 'Invalid', 200, 2, { begin_shape_index: 42 })]
+                : []
           return r.fulfill({
             json: {
+              alternates,
               trip: {
                 summary: { time: seconds, length: 4.6 },
                 legs: [
@@ -108,6 +139,7 @@ try {
                     maneuvers: [
                       {
                         instruction: 'Head east.',
+                        street_names: ['East Road'],
                         time: 10,
                         begin_shape_index: 0,
                         ferry: body.costing === 'auto',
@@ -129,6 +161,7 @@ try {
       for (const req of contacts) {
         assert.equal(req.url(), 'https://dl.forgesworn.dev/rendezvous/api/route')
         const data = req.postDataJSON()
+        assert.equal(data.alternates, 2)
         assert.deepEqual(data.locations, [
           { lat: 51.51931, lon: -0.1267 },
           { lat: 51.50822, lon: -0.07619 },
@@ -146,6 +179,76 @@ try {
         if (server && m === 'drive') assert.match(status, /ferry/i)
         else assert.doesNotMatch(status, /ferry/i)
       }
+      const options = page.locator('#path-list button')
+      const selected = page.locator('#path-list button[aria-pressed=true]')
+      assert.equal(await options.count(), 0)
+      await click('by-cycle')
+      const count = await options.count()
+      if (server) assert.equal(count, 3)
+      else assert.ok(count > 1 && count <= 3)
+      assert.equal(await page.locator('path.solo-alternate').count(), count - 1)
+      assert.equal(await selected.count(), 1)
+      assert.equal(await options.first().getAttribute('aria-pressed'), 'true')
+      const mainPath = page.locator('path.solo-road')
+      const first = await mainPath.getAttribute('d')
+      await el('solo-time').fill('2034-03-10T15:00')
+      await el('solo-time').press('Tab')
+      const previous = await el('leave-time').innerText()
+      await options.nth(1).press('Enter')
+      assert.notEqual(await mainPath.getAttribute('d'), first)
+      assert.equal(await options.nth(1).getAttribute('aria-pressed'), 'true')
+      if (server) {
+        assert.match(await selected.textContent(), /Market Street.*Fastest.*Toll/i)
+        assert.match(await options.nth(2).textContent(), /Oak Avenue.*Shortest.*rough/i)
+        assert.notEqual(await el('leave-time').innerText(), previous)
+        assert.match(await el('leave-time').innerText(), /14:53/)
+        assert.match(await el('by-cycle').innerText(), /7 min/)
+      }
+      await click('by-drive')
+      if (server) assert.equal(await options.count(), 0)
+      await click('by-cycle')
+      assert.equal(await options.nth(1).getAttribute('aria-pressed'), 'true')
+      await el('sheet').evaluate((el) => (el.scrollTop = 0))
+      await shot('options')
+      assert.ok(await el('map-open').isVisible())
+      assert.ok((await page.locator('.route-badge:visible').count()) > 0)
+      assert.ok(
+        await page.evaluate(
+          () =>
+            document.querySelector('#sheet').scrollWidth <= document.querySelector('#sheet').clientWidth + 1,
+        ),
+      )
+      await click('map-open')
+      await el('guide').waitFor()
+      if (server) assert.match(await el('guide-turn').innerText(), /Market Street/)
+      await click('guide-close')
+      await el('guide').waitFor({ state: 'hidden' })
+      await page.locator('path.path-hit').first().dispatchEvent('click')
+      assert.equal(await options.first().getAttribute('aria-pressed'), 'true')
+      for (const marker of await page.locator('.route-badge:visible > span').all()) {
+        assert.ok(
+          await marker.evaluate((el) => {
+            const box = el.getBoundingClientRect()
+            return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+          }),
+          'Route numbers must be clear of map controls and pins',
+        )
+      }
+      const badge = page.locator('.route-badge:not(.chosen):visible > span').first()
+      if (width === 1280 || (await badge.count())) {
+        const index = Number(await badge.locator('b').innerText()) - 1
+        if (width < 500) await badge.tap()
+        else await badge.click()
+        assert.equal(await options.nth(index).getAttribute('aria-pressed'), 'true')
+        assert.match(await selected.getAttribute('aria-label'), new RegExp('^Route ' + (index + 1) + ', '))
+      }
+      assert.equal(await el('to').inputValue(), 'Tower of London')
+      assert.equal(contacts.length, 3)
+      if (!server)
+        console.log('Checked', count, 'cycle routes with a single request', await options.allTextContents())
+      await click('by-walk')
+      assert.equal(await options.count(), 0)
+      assert.equal(await page.locator('path.solo-alternate').count(), 0)
       await el('solo-time').fill('2034-03-10T00:02')
       await el('solo-time').press('Tab')
       assert.match(await el('leave-time').innerText(), /9 Mar/)
@@ -165,6 +268,8 @@ try {
       assert.equal(contacts.length, 3)
       await click('reverse')
       assert.ok(await el('start-trip').isHidden())
+      assert.equal(await options.count(), 0)
+      assert.equal(await page.locator('.route-badge').count(), 0)
       assert.equal(await page.locator('path.solo-road').count(), 0)
       assert.equal(contacts.length, 3)
     }

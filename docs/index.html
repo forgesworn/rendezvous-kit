@@ -200,7 +200,10 @@
               <span id="provider-credit" hidden><a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
               ><a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
-            <div class="key" id="solo-key" hidden></div>
+            <div class="key" id="solo-key" hidden>
+              <div id="solo-summary"></div>
+              <button id="map-open" aria-label="Open selected journey" hidden>Open →</button>
+            </div>
             <div class="key" id="turn-card" hidden>
               <button id="previous-turn" aria-label="Previous direction">‹</button>
               <div aria-live="polite" aria-atomic="true">
@@ -296,6 +299,7 @@
                   <button id="by-cycle" aria-pressed="false">Cycle<strong></strong></button>
                   <button id="by-drive" aria-pressed="false">Drive<strong></strong></button>
                 </div>
+                <div id="path-list" role="group" aria-label="Choose a route" hidden></div>
                 <p id="solo-status" role="status"></p>
                 <button id="get-routes" disabled>Compare road routes</button>
                 <button id="start-trip" hidden>Open journey</button>

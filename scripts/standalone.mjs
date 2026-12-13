@@ -49,6 +49,25 @@ try {
     }
   }
   const api = await import(pathToFileURL(join(dir, 'routing.js')))
+  const trip = (shape) => ({
+    summary: { time: 2, length: 0.002 },
+    legs: [{ shape, maneuvers: [] }],
+  })
+  const router = new api.ValhallaEngine({
+    baseUrl: 'http://localhost:8002',
+    fetch: async (_, init) => {
+      assert.equal(JSON.parse(init.body).alternates, 2)
+      return Response.json({ trip: trip('??S??S'), alternates: [{ trip: trip('???SS?') }] })
+    },
+  })
+  const routes = await router.computeRoutes({ lat: 0, lon: 0 }, { lat: 0.00001, lon: 0.00001 }, 'walk')
+  assert.deepEqual(
+    routes.map((route) => route.geometry.coordinates[1]),
+    [
+      [0, 0.00001],
+      [0.00001, 0],
+    ],
+  )
   const cues = new api.GuidanceCues('walk')
   assert.equal(cues.update({ state: 'following', step: 1, until: 20 }).prompt, 'near')
   const engine = new api.CachedEngine(new api.OfflineEngine())

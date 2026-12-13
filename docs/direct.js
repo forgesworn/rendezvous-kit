@@ -3,7 +3,8 @@ import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
 import { liveEngine } from './services.js'
-import { journeyFor, prepareGuide, accessGaps, accessNote } from './guidance.js'
+import { accessNote } from './guidance.js'
+import { journeyChoices } from './choices.js'
 import { openJourney } from './journey.js'
 import { directionArrow } from './trips.js'
 
@@ -23,27 +24,6 @@ const clock = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
 })
 
-function checkedJourney(route, to, mode) {
-  if (
-    !Number.isFinite(route.distanceKm) ||
-    route.distanceKm <= 0 ||
-    !Number.isFinite(route.durationMinutes) ||
-    route.durationMinutes <= 0
-  )
-    throw Error('Invalid route')
-  const journey = journeyFor(route, to.name, mode)
-  prepareGuide(journey)
-  const gaps = accessGaps(route)
-  if (Math.max(...gaps) > 500) throw Error('Route too far from an endpoint')
-  return {
-    journey,
-    gaps,
-    ferry: route.legs.some((leg) => leg.ferry),
-    durationMinutes: route.durationMinutes,
-    distanceKm: route.distanceKm,
-  }
-}
-
 /** A personal trip owns only its two endpoints, route comparisons and map layers.
  * No solo field, coordinate or route enters a group session or URL.
  */
@@ -57,6 +37,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     target = 0,
     mode = 'walk',
     trips = {},
+    options = {},
     roads = false,
     request,
     revision = 0,
@@ -89,6 +70,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     request?.abort()
     request = undefined
     trips = {}
+    options = {}
+    renderChoices()
     roads = loading = false
   }
   function choose(i, point) {
@@ -138,13 +121,140 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         { animate: false, padding: [15, 16] },
       )
   }
+  const list = $('path-list')
+  const badges = []
+  let rendered
+  function select(trip) {
+    if (!active || !options[mode]?.includes(trip) || trips[mode] === trip) return
+    trips[mode] = trip
+    paint(false)
+  }
+  function renderChoices() {
+    const paths = options[mode]
+    if (rendered !== paths) {
+      rendered = paths
+      list.replaceChildren()
+      list.hidden = !paths || paths.length < 2
+      if (list.hidden) return
+      list.style.setProperty('--route', colours[mode])
+      paths.forEach((path, i) => {
+        const button = document.createElement('button')
+        const number = document.createElement('span')
+        number.textContent = String(i + 1)
+        const info = document.createElement('span')
+        const label = document.createElement('strong')
+        label.textContent = path.label
+        const detail = document.createElement('small')
+        detail.textContent = [distance(path.distanceKm), ...path.tags, ...path.warnings].join(' · ')
+        info.append(label, detail)
+        const time = document.createElement('b')
+        time.textContent = duration(path.durationMinutes)
+        button.title = path.label
+        button.setAttribute(
+          'aria-label',
+          ['Route ' + (i + 1), path.label, time.textContent, detail.textContent].join(', '),
+        )
+        button.append(number, info, time)
+        button.onclick = () => select(path)
+        list.append(button)
+      })
+    }
+    for (const [i, button] of Array.from(list.children).entries())
+      button.setAttribute('aria-pressed', String(paths[i] === trips[mode]))
+  }
+  function positionBadges() {
+    if (!badges.length) return
+    const size = map.getSize()
+    const room = window.matchMedia('(max-width:460px)').matches ? 40 : 90
+    const occupied = ends.map((p) => map.latLngToContainerPoint(coords(p.lat, p.lon)))
+    for (const { marker, path } of badges) {
+      const el = marker.getElement()
+      if (!el) continue
+      let visible = false
+      for (const [lat, lon] of path.positions) {
+        const ll = coords(lat, lon)
+        const p = map.latLngToContainerPoint(ll)
+        if (p.x < room / 2 || p.x > size.x - room / 2 || p.y < 64 || p.y > size.y - 90) continue
+        if (occupied.some((other) => Math.abs(p.x - other.x) < room && Math.abs(p.y - other.y) < 38)) continue
+        marker.setLatLng(ll)
+        occupied.push(p)
+        visible = true
+        break
+      }
+      el.hidden = !visible
+    }
+  }
+  map.on('moveend resize', positionBadges)
+  function compare(trip) {
+    const paths = options[mode]
+    if (!paths || paths.length < 2) return
+    for (const [i, path] of paths.entries()) {
+      const selected = trip === path
+      if (!selected) {
+        const line = path.journey.path.map(([lat, lon]) => coords(lat, lon))
+        L.polyline(line, { color: 'white', weight: 9, opacity: 0.92, interactive: false }).addTo(layers)
+        L.polyline(line, {
+          color: '#738198',
+          weight: 5,
+          opacity: 1,
+          interactive: false,
+          className: 'solo-alternate',
+        }).addTo(layers)
+        L.polyline(line, {
+          color: 'transparent',
+          weight: 17,
+          bubblingMouseEvents: false,
+          className: 'path-hit',
+        })
+          .on('click', () => select(path))
+          .addTo(layers)
+      }
+      const title = 'Route ' + (i + 1) + ' · ' + path.label + ' · ' + duration(path.durationMinutes)
+      const body = document.createElement('span')
+      const time = document.createElement('span')
+      time.textContent = duration(path.durationMinutes)
+      body.append(time)
+      const number = document.createElement('b')
+      number.textContent = String(i + 1)
+      body.prepend(number)
+      if (selected) body.style.setProperty('--route', colours[mode])
+      const icon = L.divIcon({
+        className: 'route-badge' + (selected ? ' chosen' : ''),
+        html: body,
+        iconSize: [86, 34],
+      })
+      const marker = L.marker(coords(...path.positions[0]), {
+        icon,
+        title,
+        autoPanOnFocus: false,
+        bubblingMouseEvents: false,
+      })
+        .on('click', () => select(path))
+        .addTo(layers)
+      const el = marker.getElement()
+      el.setAttribute('aria-label', title)
+      el.setAttribute('aria-pressed', String(selected))
+      el.onkeydown = (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          select(path)
+          list.children[i]?.focus({ preventScroll: true })
+        }
+      }
+      badges.push({ marker, path })
+    }
+    badges.sort((a, b) => Number(b.path === trip) - Number(a.path === trip))
+    positionBadges()
+  }
   function draw(trip) {
+    badges.length = 0
     layers.clearLayers()
     const points = ends.map((p) => p && coords(p.lat, p.lon))
     if (trip) {
       const path = trip.journey ? trip.journey.path.map(([lat, lon]) => coords(lat, lon)) : points
       const colour = colours[mode]
       if (trip.journey) {
+        compare(trip)
         L.polyline(path, { color: 'white', weight: 10, opacity: 0.95, interactive: false }).addTo(layers)
         for (const i of [0, 1]) {
           const snap = path[i ? path.length - 1 : 0]
@@ -159,12 +269,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       }
       L.polyline(path, {
         className: trip.journey ? 'solo-road' : 'solo-estimate',
-        interactive: false,
+        interactive: options[mode]?.length > 1,
+        bubblingMouseEvents: false,
         color: colour,
         weight: trip.journey ? 6 : 4,
         dashArray: trip.journey ? null : '6 8',
       }).addTo(layers)
-      if (trip.journey)
+      if (trip.journey && options[mode]?.length === 1)
         directionArrow(map, layers, path.slice(Math.floor((path.length - 2) / 2)), colour, 'turn-arrow')
     }
     points.forEach((p, i) => {
@@ -202,6 +313,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           ? 'Unavailable'
           : '—'
     }
+    renderChoices()
     $('get-routes').hidden = !!trip?.journey
     $('get-routes').disabled = !ready || same || loading
     $('get-routes').textContent = loading
@@ -220,7 +332,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : basemap.area()
             ? 'Offline streets'
             : 'On this device'
-    $('solo-key').textContent = !ready
+    $('map-open').hidden = !trip?.journey
+    $('solo-summary').textContent = !ready
       ? target
         ? 'Choose a destination'
         : 'Choose a starting point'
@@ -236,6 +349,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : !trip
             ? 'No route for this mode. Choose another or try again.'
             : 'Road route · ' + distance(trip.distanceKm) + ' · No live traffic.'
+    if (trip?.warnings?.includes('Toll')) status.textContent += ' Includes a toll.'
+    if (trip?.warnings?.includes('Rough surface')) status.textContent += ' Some surfaces may be rough.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
     if (trip?.gaps?.some(Boolean)) status.textContent += ' ' + accessNote(trip.gaps)
     arrive()
@@ -264,6 +379,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     mode = 'walk'
     $('solo-time').value = ''
     $('leave-time').textContent = ''
+    badges.length = 0
     layers.clearLayers()
   }
   $('solo-clear').onclick = () => {
@@ -327,9 +443,10 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       const answers = await Promise.all(
         modes.map(async (m) => {
           try {
-            const route = await service.computeRoute(from, to, m, signal)
+            const routes = await service.computeRoutes(from, to, m, signal)
             signal.throwIfAborted()
-            return [m, checkedJourney(route, to, m)]
+            const paths = journeyChoices(routes, to.name, m)
+            return paths.length ? [m, paths] : null
           } catch {
             return null
           }
@@ -345,7 +462,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : 'Road routes unavailable. Times are straight-line estimates. ForgeSworn routing covers the UK.'
         return
       }
-      trips = Object.fromEntries(found)
+      options = Object.fromEntries(found)
+      trips = Object.fromEntries(found.map(([m, paths]) => [m, paths[0]]))
       roads = true
       if (!trips[mode]) mode = found[0][0]
       paint()
@@ -356,7 +474,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       status.textContent = error.message
     }
   }
-  $('start-trip').onclick = () => {
+  $('map-open').onclick = $('start-trip').onclick = () => {
     if (trips[mode]?.journey) openJourney(trips[mode].journey, basemap.area())
   }
   $('use-place').onclick = () => {

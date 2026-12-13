@@ -37,14 +37,18 @@ export function routeRequest(action, body) {
       generalize: 12,
     }
   }
-  if (action === 'route')
+  if (action === 'route') {
+    const { alternates } = body
+    check(alternates === undefined || alternates === 0 || alternates === 1 || alternates === 2)
     return {
+      ...(alternates ? { alternates } : {}),
       ...profile,
       locations: locations(body.locations, 2, 2),
       directions_type: 'instructions',
       language: 'en-GB',
       units: 'kilometers',
     }
+  }
   if (action === 'sources_to_targets')
     return { ...profile, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 25) }
   throw Error('Unsupported')

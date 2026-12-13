@@ -67,6 +67,7 @@ Pure-TypeScript polygon geometry.
 
 ### rendezvous-kit/engines/valhalla
 - new ValhallaEngine({ baseUrl: string })
+- computeRoutes(origin, destination, mode, signal?) returns the preferred route and up to two alternatives in one request. computeRoute requests one route.
 
 ### rendezvous-kit/engines/openrouteservice
 - new OpenRouteServiceEngine({ apiKey: string, baseUrl?: string })

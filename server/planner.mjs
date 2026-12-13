@@ -79,6 +79,8 @@ const server = createServer(async (req, res) => {
         .end(buf)
     }
     const request = routeRequest(req.url.slice(1), data)
+    // Each optional route costs one extra unit, even if no alternative exists.
+    if (request.alternates && !admit(ip, request.alternates)) return fail(429)
     // The first five destinations were already charged at admission.
     if (request.targets?.length > 5 && !admit(ip, Math.ceil(request.targets.length / 5) - 1)) return fail(429)
     const body = JSON.stringify(request)

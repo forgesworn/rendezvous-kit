@@ -16,7 +16,7 @@ The example systemd units expect Node 22 or later and go-pmtiles. Configure the 
 
 The gateway favours land routes for walking, cycling and driving because the graph lacks ferry timetables. It applies the same preference to travel areas, matrices and directions. A ferry can still be returned where necessary.
 
-The gateway accepts small JSON requests for up to five travellers and 25 destinations. Each five destinations or part thereof costs one unit of the 80-unit minute budget. It rebuilds each request from validated fields. Isochrones accept 1–120 minutes. The local extractor reads only the regional archive and removes its temporary file. It accepts up to half a degree in each dimension. The in-memory per-IP budget expires after a minute and is swept every 30 seconds. No persistent sessions are required.
+The gateway accepts small JSON requests for up to five travellers and 25 destinations. Each five destinations or part thereof costs one unit of the 80-unit minute budget. A directions request costs one unit plus one for each requested alternative, even if the router finds only one path. Only the route endpoint accepts `alternates` and its value must be 0, 1 or 2. Comparing all three modes with alternatives costs nine units. The gateway rebuilds each request from validated fields. Isochrones accept 1–120 minutes. The local extractor reads only the regional archive and removes its temporary file. It accepts up to half a degree in each dimension. The in-memory per-IP budget expires after a minute and is swept every 30 seconds. No persistent sessions are required.
 
 ## Checks
 

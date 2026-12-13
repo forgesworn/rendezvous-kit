@@ -164,3 +164,39 @@ assert.equal(
 )
 for (const endGap of [-1, NaN, '200', 501]) assert.throws(() => prepareGuide({ ...saved, endGap }))
 console.log('Unrouted final metres preserved without retaining an extra pin')
+
+import { journeyChoices } from '../docs/choices.js'
+
+const fork = (x, minutes) => ({
+  ...source,
+  origin: { lat: 0, lon: 0 },
+  destination: { lat: 0.002, lon: 0.002 },
+  distanceKm: 0.5,
+  durationMinutes: minutes,
+  geometry: {
+    coordinates: [
+      [0, 0],
+      [x, 0.001],
+      [0.002, 0],
+      [0.002, 0.002],
+    ],
+  },
+  legs: [
+    { ...source.legs[0], distanceKm: 0.3 },
+    { ...source.legs[1], streetNames: ['Bridge Street'], distanceKm: 0.1 },
+    source.legs[2],
+  ],
+})
+const forks = journeyChoices([fork(0, 3), fork(-0.002, 4), { ...fork(0, 2), legs: [] }], 'Venue', 'walk')
+assert.equal(forks.length, 2)
+assert.deepEqual(
+  forks.map((f) => f.label),
+  ['Via High Street', 'Via Bridge Street'],
+)
+assert.deepEqual(forks[0].tags, ['Fastest'])
+const close = journeyChoices([fork(0, 3), { ...fork(-0.002, 3), distanceKm: 0.52 }], 'Venue', 'walk')
+assert.deepEqual(close[0].tags, ['Shortest'])
+assert.ok(forks[1].positions[0][1] < 0)
+assert.ok(!JSON.stringify(forks[0].journey).includes('-0.002'))
+assert.deepEqual(journeyChoices([{ ...fork(0, 1), destination: { lat: 51, lon: 0 } }], 'Venue', 'walk'), [])
+console.log('Different branches, local comparisons, independent validation and endpoint limits passed')
