@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { journeyFor, prepareGuide } from '../docs/guidance.js'
+
+const source = {
+  origin: { name: 'private name', lat: 23, lon: 23 },
+  geometry: {
+    coordinates: [
+      [0, 0],
+      [0.001, 0],
+      [0.002, 0],
+      [0.002, 0.002],
+    ],
+  },
+  legs: [
+    { beginShapeIndex: 0, instruction: 'Head east', streetNames: ['High Street'], durationMinutes: 3 },
+    { beginShapeIndex: 2, instruction: 'Turn left', durationMinutes: 4 },
+    { beginShapeIndex: 3, instruction: 'Arrive', durationMinutes: 0 },
+  ],
+  durationMinutes: 7,
+}
+const saved = journeyFor(source, 'Museum', 'walk')
+assert.deepEqual(Object.keys(saved).sort(), ['mode', 'name', 'path', 'steps', 'version'])
+assert.ok(!JSON.stringify(saved).includes('private name'))
+const guide = prepareGuide(JSON.parse(JSON.stringify(saved)))
+assert.equal(saved.steps[0].street, 'High Street')
+const at = (lat, lon, accuracy = 5) => guide.fix(lat, lon, accuracy)
+assert.equal(at(0, 0).step, 0)
+let update = at(0, 0.001)
+assert.equal(update.step, 1)
+assert.ok(Math.abs(update.until - 111) < 1)
+assert.ok(Math.abs(update.minutes - 5.5) < 0.01)
+assert.equal(at(0.0002, 0.002, 100).state, 'uncertain')
+assert.equal(at(0.001, 0.001).state, 'away')
+assert.equal(at(0.0002, 0.002).step, 2)
+assert.equal(at(0.002, 0.002).state, 'following')
+assert.equal(at(0.003, 0.002).state, 'away')
+assert.equal(at(0.002, 0.002).state, 'following')
+assert.equal(at(0.002, 0.002).state, 'arrived')
+guide.reset()
+assert.equal(at(0.002, 0.002).state, 'following')
+for (const bad of [
+  { ...saved, version: 2 },
+  {
+    ...saved,
+    path: [
+      [100, 0],
+      [0, 0],
+    ],
+  },
+  { ...saved, steps: [] },
+  { ...saved, steps: [...saved.steps].reverse() },
+  { ...saved, steps: saved.steps.slice(0, -1) },
+  { ...saved, steps: saved.steps.map((s) => ({ ...s, index: 100 })) },
+  { ...saved, mode: 'random' },
+])
+  assert.throws(() => prepareGuide(bad))
+assert.throws(() => at(1, 2, -5))
+console.log('Single-route data, next turns, time, accuracy, off-route and arrival passed')

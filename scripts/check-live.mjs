@@ -14,8 +14,10 @@ try {
   })
   const seen = new Set()
   const postcodeRequests = []
+  let requestCount = 0
   page.on('request', (r) => {
     if (!/^https?:/.test(r.url())) return
+    requestCount++
     const url = new URL(r.url())
     seen.add(url.origin)
     if (url.pathname.includes('/postal/')) postcodeRequests.push(url.href)
@@ -123,6 +125,27 @@ try {
     [[2, 25]],
   )
   assert.equal(await page.locator('#steps details').count(), 2)
+  // Even with live street tiles behind the dialog, device movement must
+  // stay on the independent journey map.
+  await page.context().grantPermissions(['geolocation'])
+  const start = trips[0].trip.locations[0]
+  await page.context().setGeolocation({ latitude: start.lat, longitude: start.lon, accuracy: 6 })
+  await page.locator('#steps .follow-route').first().click()
+  await el('guide').waitFor()
+  assert.equal(await el('guide-turn').innerText(), instructions[0])
+  await click('guide-next')
+  assert.equal(await el('guide-turn').innerText(), instructions[1])
+  const before = requestCount
+  const groupCentre = await page.evaluate(() => window._map.getCenter())
+  await allow('guide-start')
+  await page.locator('.my-position').waitFor({ state: 'attached' })
+  await page.context().setGeolocation({ latitude: start.lat + 0.005, longitude: start.lon, accuracy: 5 })
+  await el('guide-status').filter({ hasText: 'Off route' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window._map.getCenter()), groupCentre)
+  await click('guide-close')
+  await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
+  assert.equal(requestCount, before)
+  console.log('Isolated journey preview and simulated location sent no requests')
   await el('fairness').selectOption('min_total')
   await el('lookup').filter({ hasText: 'Reusing checked times' }).waitFor()
   assert.match(await el('status').textContent(), /of 25/)

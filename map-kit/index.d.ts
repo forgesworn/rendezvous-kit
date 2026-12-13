@@ -10,7 +10,9 @@ export interface Bounds {
   north: number
 }
 export function tileAt(lat: number, lon: number, z: number): Tile
-export function createMapper(bytes: BufferSource): Promise<{ tileAt: typeof tileAt }>
+export function createMapper(
+  bytes: BufferSource,
+): Promise<{ tileAt: typeof tileAt; projectFraction: typeof projectFraction }>
 export function areaBounds(points: readonly Point[], metres?: number): Bounds
 export function clipBox(bounds: Bounds): [number, number, number, number][]
 export function near(a: Point, b: Point, metres: number): boolean
@@ -31,4 +33,27 @@ export function mapStyle(
   glyphs: string
   sources: { base: { type: 'vector'; url: string } }
   layers: Record<string, unknown>[]
+}
+/** Closest point as a fraction of the segment from A to B. */
+export function projectFraction(
+  lat: number,
+  lon: number,
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): number
+/** A local approximation on a short-segment road shape. */
+export interface TrackPosition {
+  index: number
+  point: [number, number]
+  metres: number
+  remainingMetres: number
+  offsetMetres: number
+}
+/** Snapshot and index latitude-first road coordinates with wrapped longitude. */
+export function prepareTrack(path: readonly (readonly [number, number])[]): {
+  readonly lengthMetres: number
+  distanceAt(index: number): number
+  locate(lat: number, lon: number, previousMetres?: number): TrackPosition
 }

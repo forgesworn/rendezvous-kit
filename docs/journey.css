@@ -1,0 +1,273 @@
+#steps .follow-route {
+  background: #dcecdf;
+  color: #194d3e;
+  font-weight: 680;
+  min-height: 42px;
+  border-radius: 10px;
+  padding: 7px 14px;
+  margin: 4px;
+}
+body:has(#guide[open]) {
+  overflow: hidden;
+}
+#guide {
+  width: min(720px, 96vw);
+  height: min(880px, 94dvh);
+  max-height: 100dvh;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+#guide[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#guide button {
+  min-height: 44px;
+  border-radius: 12px;
+  padding-inline: 14px;
+  font-weight: 640;
+}
+#guide button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+#guide-head,
+.guide-line,
+#guide-maptools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+#guide-head {
+  padding: 14px 18px;
+  min-width: 0;
+  gap: 14px;
+}
+#guide-head div {
+  min-width: 0;
+}
+#guide-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.085em;
+  font-weight: 680;
+}
+#guide-name {
+  font-size: clamp(22px, 4vw, 29px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+#guide-close,
+#guide-prev,
+#guide-next {
+  font-size: 28px;
+  line-height: 1;
+  background: #eeeee5;
+  min-width: 44px;
+}
+.guide-view {
+  position: relative;
+  isolation: isolate;
+  min-height: 0;
+}
+#guide-map {
+  position: absolute;
+  inset: 0;
+  background: #f4f0e4;
+}
+#guide-map .leaflet-control-zoom {
+  border: 0;
+  box-shadow: 0 2px 10px #192e2730;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 14px;
+}
+#guide-map .leaflet-control-zoom a {
+  height: 36px;
+  width: 36px;
+  line-height: 36px;
+}
+#guide-banner,
+#guide-maptools,
+.guide-credit {
+  position: absolute;
+  z-index: 501;
+  left: 14px;
+}
+#guide-banner {
+  top: 14px;
+  right: 14px;
+  background: #164736;
+  color: white;
+  box-shadow: 0 4px 16px #1b302537;
+  border-radius: 15px;
+  padding: 14px 18px;
+  overflow: auto;
+  max-height: 40%;
+}
+#guide-distance {
+  font-size: 15px;
+  color: #d4fa9b;
+  font-weight: 720;
+}
+#guide-index {
+  font-size: 12px;
+}
+#guide-turn {
+  display: block;
+  font-size: clamp(17px, 3vw, 22px);
+  line-height: 1.23;
+  letter-spacing: -0.02em;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+#guide-maptools {
+  bottom: 23px;
+  gap: 5px;
+}
+#guide-maptools button {
+  background: #fffef7;
+  box-shadow: 0 2px 8px #15261935;
+  color: var(--ink);
+  padding: 5px 10px;
+}
+.guide-credit {
+  bottom: 0;
+  left: 0;
+  background: #fffd;
+  color: var(--ink);
+  padding: 1px 5px;
+  font-size: 10px;
+  text-decoration: underline;
+}
+.guide-controls {
+  padding: 10px 18px 16px;
+}
+#guide-left {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+#guide-time {
+  font-size: 13px;
+  color: var(--muted);
+}
+#guide #guide-save {
+  color: #893916;
+  padding: 0 3px;
+  flex: none;
+}
+#guide-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  accent-color: #1b664d;
+  appearance: none;
+  background-color: #e2e6db;
+  border-radius: 8px;
+  overflow: hidden;
+}
+#guide-progress::-webkit-progress-bar {
+  background-color: #e2e6db;
+}
+#guide-progress::-webkit-progress-value {
+  background: #1b664d;
+}
+#guide-status {
+  font-size: 13px;
+  margin: 12px 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#guide-start,
+#guide-stop {
+  flex: 1;
+  color: white;
+  background: var(--ink);
+  font-size: 15px;
+}
+#guide-stop {
+  background: #923b26;
+}
+@media (max-width: 600px) {
+  #guide {
+    height: 100dvh;
+    width: 100vw;
+    max-width: none;
+    border-radius: 0;
+  }
+  #guide-head {
+    padding: calc(12px + env(safe-area-inset-top)) 14px 11px;
+  }
+  .guide-controls {
+    padding: 6px 14px calc(14px + env(safe-area-inset-bottom));
+  }
+  #guide-left {
+    font-size: 16px;
+  }
+  #guide-start {
+    font-size: 14px;
+    padding-inline: 5px;
+  }
+  #guide-banner {
+    padding: 12px 14px;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  #guide {
+    height: 100dvh;
+    width: 100vw;
+    max-width: none;
+    border-radius: 0;
+  }
+  #guide[open] {
+    grid-template-columns: 1fr min(42%, 310px);
+    grid-template-rows: auto 1fr;
+  }
+  .guide-view {
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
+  #guide-head,
+  .guide-controls {
+    grid-column: 2;
+    padding: 10px;
+  }
+  .guide-controls {
+    overflow: auto;
+  }
+  #guide-left,
+  #guide-time {
+    display: block;
+    font-size: 13px;
+  }
+  #guide-start {
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+  #guide-banner {
+    padding: 8px 12px;
+  }
+}
+.guide-street span {
+  display: block;
+  color: #23362e;
+  font:
+    670 12px/22px Inter,
+    sans-serif;
+  text-align: center;
+  text-shadow:
+    0 0 3px white,
+    1px 0 2px white,
+    -1px 0 2px white,
+    0 1px 2px white,
+    0 -1px 2px white;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

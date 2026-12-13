@@ -27,6 +27,7 @@
     <link rel="stylesheet" href="leaflet/leaflet.css" />
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="meet.css" />
+    <link rel="stylesheet" href="journey.css" />
   </head>
   <body>
     <a class="skip" href="#planner">Skip to planner</a>
@@ -549,10 +550,18 @@
       </form>
       <div class="row"><b>Map colours</b><button id="night" aria-pressed="false">Night map</button></div>
       <button id="private" class="wide">Use local map and estimates</button>
+      <h3>My offline journey</h3>
+      <p>Save one route from Journeys to use its directions and map without a connection.</p>
+      <div class="links">
+        <button id="open-journey">Open journey</button>
+        <button id="forget-journey">Delete journey</button>
+      </div>
+      <output id="journey-message" role="status"></output>
       <h3>Offline street maps</h3>
       <p>
         Try Harrogate or load a Protomaps vector archive. Save the planner and one map on this device for
-        offline use. Saving replaces the previous map.
+        offline use. Saving replaces the previous map. Delete saved removes the planner, map and saved
+        journey.
       </p>
       <div class="links">
         <button id="town">Load Harrogate · 3.3 MB</button
@@ -598,6 +607,44 @@
         External services can see your IP address.
         <a href="data.html" target="_blank">Data &amp; privacy ↗</a>
       </p>
+    </dialog>
+    <dialog id="guide" aria-labelledby="guide-name">
+      <div id="guide-head">
+        <div>
+          <small id="guide-label"></small>
+          <h2 id="guide-name"></h2>
+        </div>
+        <button id="guide-close" aria-label="Close journey" autofocus>×</button>
+      </div>
+      <div class="guide-view">
+        <div id="guide-map" aria-label="This journey on a local map"></div>
+        <div id="guide-banner">
+          <div class="guide-line">
+            <span id="guide-distance"></span>
+            <span id="guide-index"></span>
+          </div>
+          <strong id="guide-turn" aria-live="polite"></strong>
+        </div>
+        <div id="guide-maptools">
+          <button id="guide-centre" hidden>Re-centre</button>
+          <button id="guide-fit">Whole route</button>
+        </div>
+        <a class="guide-credit" href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
+      </div>
+      <div class="guide-controls">
+        <div class="guide-line">
+          <div><strong id="guide-left"></strong><span id="guide-time"></span></div>
+          <button id="guide-save">Save offline</button>
+        </div>
+        <progress id="guide-progress" aria-label="Route progress" value="0" max="1"></progress>
+        <p id="guide-status" role="status"></p>
+        <div class="guide-line">
+          <button id="guide-prev" aria-label="Previous step">‹</button>
+          <button id="guide-start">Follow my location</button>
+          <button id="guide-stop" hidden>Stop location</button>
+          <button id="guide-next" aria-label="Next step">›</button>
+        </div>
+      </div>
     </dialog>
     <dialog id="consent">
       <form method="dialog">

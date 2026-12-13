@@ -1,10 +1,10 @@
 [package]
 name = "forgesworn-map"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 repository = "https://github.com/forgesworn/rendezvous-kit"
 license = "MIT"
-description = "Allocation-free Web Mercator XYZ tile addressing"
+description = "Allocation-free XYZ tile addressing and road segment projection"
 
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]

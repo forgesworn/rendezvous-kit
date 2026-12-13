@@ -37,3 +37,59 @@ fn boundaries() {
     assert_eq!(map_tile(f64::NAN, 0., 1), -1);
     assert_eq!(map_tile(0., 0., 25), -1);
 }
+
+#[test]
+fn segment_projection() {
+    assert_eq!(map_project(0., 2., 0., 0., 0., 1.), 1.);
+    assert_eq!(map_project(0., 0., 1., 1., 1., 1.), 0.);
+    assert!((map_project(0., 180., 0., 179.99, 0., -179.99) - 0.5).abs() < 1e-9);
+    assert!(map_project(f64::NAN, 0., 1., 1., 2., 2.).is_nan());
+}
+
+/// Closest fraction on a short segment, or NaN for invalid coordinates.
+#[no_mangle]
+pub extern "C" fn map_project(
+    lat: f64,
+    lon: f64,
+    a_lat: f64,
+    a_lon: f64,
+    b_lat: f64,
+    b_lon: f64,
+) -> f64 {
+    let valid = |y: f64, x: f64| (-90.0..=90.0).contains(&y) && (-180.0..=180.0).contains(&x);
+    if !(valid(lat, lon) && valid(a_lat, a_lon) && valid(b_lat, b_lon)) {
+        return f64::NAN;
+    }
+    let wrap = |x: f64| {
+        if x > 180. {
+            x - 360.
+        } else if x < -180. {
+            x + 360.
+        } else {
+            x
+        }
+    };
+    let scale = ((a_lat + b_lat) * 0.5).to_radians().cos();
+    let dx = wrap(b_lon - a_lon) * scale;
+    let dy = b_lat - a_lat;
+    let length = dx * dx + dy * dy;
+    if length == 0. {
+        return 0.;
+    }
+    ((wrap(lon - a_lon) * scale * dx + (lat - a_lat) * dy) / length).clamp(0., 1.)
+}
+
+/// Kotlin/JVM projection primitive for a segment of a road shape.
+#[no_mangle]
+pub extern "system" fn Java_dev_forgesworn_map_MapKit_projection(
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+    lat: f64,
+    lon: f64,
+    a_lat: f64,
+    a_lon: f64,
+    b_lat: f64,
+    b_lon: f64,
+) -> f64 {
+    map_project(lat, lon, a_lat, a_lon, b_lat, b_lon)
+}

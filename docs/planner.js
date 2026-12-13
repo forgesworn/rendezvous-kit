@@ -1,6 +1,8 @@
 import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
-import { departures, recordMatrix, routeSteps } from './trips.js'
+import { journeyFor } from './guidance.js'
+import { openJourney, savedJourneys } from './journey.js'
+import { departures, directionArrow, recordMatrix, routeSteps } from './trips.js'
 import { mapControls, placeControls, sections } from './controls.js'
 import { prepareRoute } from './map/index.js'
 import { midpointFromCoordsMulti } from './lib/geohash/core.js'
@@ -114,6 +116,7 @@ window._map = map
 L.control.zoom({ position: 'topright' }).addTo(map)
 map.setView([24, 4], 1.5, { animate: false })
 const basemap = installMap(map)
+savedJourneys(basemap)
 const collapse = mapControls(map, fit)
 const jumpTo = sections(map)
 const clearSearch = placeControls(add, () => custom)
@@ -127,36 +130,6 @@ function clearHighlight() {
   $('turn-text').textContent = $('turn-index').textContent = ''
   $('place-card').hidden = false
   $('steps').querySelector('[aria-current]')?.removeAttribute('aria-current')
-}
-// Use the longest segment to keep the arrow legible through short changes of bearing.
-function directionArrow(path, colour) {
-  let start,
-    end,
-    length = 0
-  for (let i = 1; i < path.length; i++) {
-    const a = map.project(path[i - 1], 18),
-      b = map.project(path[i], 18)
-    const distance = a.distanceTo(b)
-    if (distance > length) {
-      length = distance
-      start = a
-      end = b
-    }
-  }
-  if (!length) return
-  const angle = Math.atan2(end.y - start.y, end.x - start.x)
-  const centre = map.unproject(start.add(end).divideBy(2), 18)
-  const icon = L.divIcon({
-    className: 'turn-arrow',
-    iconSize: [26, 26],
-    html:
-      '<svg viewBox="0 0 26 26" aria-hidden="true" style="transform:rotate(' +
-      angle +
-      'rad)"><path d="M3 2L24 13L3 24L8 13Z" stroke="white" stroke-width="3" stroke-linejoin="round" fill="' +
-      colour +
-      '"/></svg>',
-  })
-  L.marker(centre, { icon, interactive: false, keyboard: false }).addTo(highlight)
 }
 function moveTurn(delta) {
   const active = $('steps').querySelector('button[aria-current]')
@@ -196,7 +169,7 @@ function focusRoute(path, colour, button) {
       .filter(Boolean)
       .join(' · ')
     $('turn-text').textContent = button.firstChild.textContent
-    directionArrow(path, colour)
+    directionArrow(map, highlight, path, colour)
     const rect = button.getBoundingClientRect()
     const top = $('jump').getBoundingClientRect().bottom
     const bottom = $('sheet').getBoundingClientRect().bottom
@@ -1679,7 +1652,15 @@ function paintRoutes(routes) {
       continue
     }
     const path = route.geometry.coordinates.map(([lon, lat]) => ll({ lon, lat }))
-    const fold = routeSteps(route, path, title, colours[i], focusRoute)
+    const follow = () => {
+      resetPlayer()
+      try {
+        openJourney(journeyFor(route, ranked[selected].venue.name, p.mode), basemap.area())
+      } catch {
+        $('timing-note').textContent = 'No continuous route to follow. Use the directions below.'
+      }
+    }
+    const fold = routeSteps(route, path, title, colours[i], focusRoute, follow)
     fold.open = !steps.querySelector('details')
     steps.append(fold)
     if (path.length > 1) {

@@ -1,3 +1,4 @@
+import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
 import { withinRadius } from './shortlist.js'
 import { home, towns, postcode, fromPack } from './places.js'
@@ -67,7 +68,7 @@ async function unpack(res) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   return new Response(stream).json()
 }
-const region = read('./map/overview.json.gz')
+export const region = read('./map/overview.json.gz')
   .then(unpack)
   .catch(() => ({}))
 const cities = read('./map/cities.json.gz')
@@ -187,12 +188,13 @@ export async function nearby(point, types, area, signal) {
       const { x, y, bytes } = entry
       loaded++
       const { layers } = new VectorTile(new Pbf(new Uint8Array(bytes)))
-      if (owned) {
+      if (owned || (area && !types.length && z === 15)) {
         const paths = pathsFromTile(layers, z)
         detail[[z, x, y].join('/')] = Object.fromEntries(
           Object.entries(paths).map(([k, d]) => [k, new Path2D(d)]),
         )
       }
+      if (!types.length) continue
       const layer = layers.pois || layers.poi
       if (!layer) continue
       for (let i = 0; i < layer.length; i++) {
@@ -477,13 +479,7 @@ export function installMap(map) {
   $('save').onclick = run(async () => {
     if (!file) throw Error('First load a local map or the Harrogate archive.')
     const blob = file
-    if (!navigator.serviceWorker) throw Error('Offline use needs a browser with service workers.')
-    await navigator.serviceWorker.register('./offline.js')
-    const registration = await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise((_, reject) => setTimeout(() => reject(Error('Offline installation timed out.')), 60000)),
-    ])
-    if (!registration.active) throw Error('Offline planner unavailable.')
+    await installShell()
     await saveArea(blob)
     message('Saved the planner and map. Reopen this address and choose Open saved.')
   })
@@ -493,9 +489,17 @@ export function installMap(map) {
     const reg = await navigator.serviceWorker?.getRegistration(scope)
     if (reg?.scope === scope) await reg.unregister()
     for (const key of await caches.keys()) if (key.startsWith('rendezvous-shell:')) await caches.delete(key)
-    await forgetArea()
+    await forgetJourney()
     if (file) close()
-    message('Deleted offline planner and map.')
+    try {
+      await forgetArea()
+    } catch {
+      message(
+        'Deleted offline planner and saved journey. Could not verify map deletion. Check browser storage.',
+      )
+      return
+    }
+    message('Deleted offline planner, saved journey and map.')
   })
   $('extract').onclick = run(async () => {
     const b = map.getBounds()
