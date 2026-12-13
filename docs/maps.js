@@ -206,13 +206,8 @@ function combine(venues, streets, options, text) {
   return [...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))]
 }
 
-// A smaller file can prove an exact match, never the absence of one. For
-// roads, only consider the radius with complete coverage around a named town.
-async function firstMatches(rows, text, near, options, hasLocality, current) {
-  const venuesReady = ready.has('venues')
-  const streetReady = ready.has('streets')
-  if (venuesReady && (streetReady || !options?.metres)) return []
-  const places = namedPlaces(
+function exactPlaces(rows, text, near) {
+  return namedPlaces(
     rows,
     async (args) => {
       const hits = await searchDirectory(args, ready.has('venues') ? 'venues' : 'landmarks')
@@ -222,6 +217,15 @@ async function firstMatches(rows, text, near, options, hasLocality, current) {
     text,
     near,
   )
+}
+
+// A smaller file can prove an exact match, never the absence of one. For
+// roads, only consider the radius with complete coverage around a named town.
+async function firstMatches(rows, text, near, options, hasLocality, current) {
+  const venuesReady = ready.has('venues')
+  const streetReady = ready.has('streets')
+  if (venuesReady && (streetReady || !options?.metres)) return []
+  const places = exactPlaces(rows, text, near)
   const radius = options?.metres && centreRadius(rows, options.centre)
   const roads = async () => {
     const pins = await searchDirectory(
@@ -264,6 +268,7 @@ export async function localMatches(
   const offer = !!options?.number && !index
   const missing = !!index && !numbered.length
   if (!current()) return { items: [] }
+  let streetUnavailable = false
   if (!all) {
     if (offer || numbered.length) return { items: numbered, offer, more: true }
     const items = await firstMatches(rows, text, near, options, hasLocality, current).catch(() => [])
@@ -272,6 +277,22 @@ export async function localMatches(
     if ((!ready.has('venues') || (options?.likely && !ready.has('streets'))) && current())
       await new Promise((resolve) => setTimeout(resolve, 400))
     if (!current()) return { items: [] }
+    // Outside the smaller radius, an exact road can still be shown before
+    // loading every venue. The landmark list includes all named squares.
+    if (options?.metres && options.likely && ready.has('landmarks') && !ready.has('venues')) {
+      const pins = await searchDirectory({ ...options, exactOnly: true }, 'streets').catch(() => null)
+      if (!current()) return { items: [] }
+      streetUnavailable = !pins
+      if (pins?.length && !ready.has('venues')) {
+        const venues = await exactPlaces(rows, text, near).catch(() => null)
+        if (venues)
+          return {
+            items: combine(venues, streetResults(rows, options, pins), options, text),
+            missing,
+            more: true,
+          }
+      }
+    }
   }
   const places = localNames(text, near).catch(() => null)
   const useStreet =
@@ -285,7 +306,10 @@ export async function localMatches(
     const venues = await places
     return { items: venues ?? [], unavailable: !venues }
   }
-  const [pins, venues] = await Promise.all([searchDirectory(options, 'streets').catch(() => null), places])
+  const [pins, venues] = await Promise.all([
+    streetUnavailable ? null : searchDirectory(options, 'streets').catch(() => null),
+    places,
+  ])
   const streets = streetResults(rows, options, pins ?? [])
   return {
     items: [...numbered, ...combine(venues ?? [], streets, options, text)],

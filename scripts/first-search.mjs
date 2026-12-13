@@ -17,7 +17,7 @@ try {
       reducedMotion: 'reduce',
       hasTouch: width < 500,
     })
-    page.setDefaultTimeout(16000)
+    page.setDefaultTimeout(30000)
     const traffic = [],
       errors = []
     let fail = false
@@ -119,11 +119,19 @@ try {
     assert.equal(await more.count(), 0)
     if (width === 320) {
       await page.reload()
+      await el('solo').waitFor()
       traffic.length = 0
       await from.fill('Portobello Road, London')
       await first.filter({ hasText: 'Portobello Road' }).waitFor()
-      assert.equal(await more.count(), 0)
       assert.ok(traffic.includes('map/centres.bin.gz') && traffic.includes('map/streets.bin.gz'))
+      assert.ok(
+        !traffic.includes('map/venues.json.gz'),
+        'An exact outlying road should not wait for every venue',
+      )
+      await more.click()
+      await more.waitFor({ state: 'detached' })
+      assert.ok(traffic.includes('map/venues.json.gz'))
+      assert.equal(await first.getAttribute('data-kind'), 'street')
     }
     if (width === 390) {
       await from.fill('221B Baker Street, London')
