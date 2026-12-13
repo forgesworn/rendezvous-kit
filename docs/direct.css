@@ -359,11 +359,11 @@
     font-size: 13px;
   }
 }
-#solo-key:has(#map-open:not([hidden])) {
+#solo-key:has(button:not([hidden])) {
   padding: 4px 4px 4px 12px;
   max-width: calc(100% - 75px);
 }
-#solo-key #map-open {
+#solo-key :is(#map-open, #access-done) {
   width: auto;
   padding: 0 11px;
   font-size: 13px;
@@ -371,7 +371,7 @@
   color: white;
   font-weight: 700;
 }
-#solo-key #map-open:hover {
+#solo-key :is(#map-open, #access-done):hover {
   background: var(--ink);
 }
 .route-badge {
@@ -395,8 +395,112 @@
     width: 25px;
     height: 25px;
   }
-  #solo-key #map-open {
+  #solo-key :is(#map-open, #access-done) {
     height: 38px;
     padding: 0 8px;
   }
+}
+
+.door-choice {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px -48px 8px 74px;
+}
+#solo .door-choice select {
+  width: 0;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  color: #185b40;
+  background-color: #edf3eb;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 650;
+  height: 42px;
+  text-overflow: ellipsis;
+}
+.door-choice button {
+  font-size: 13px;
+  font-weight: 700;
+  color: #185b40;
+  padding: 0 7px;
+  border-radius: 10px;
+  min-height: 42px;
+  background: #edf3eb;
+}
+.door-choice button:is(:hover, [aria-pressed='true']) {
+  background: #185b40;
+  color: white;
+}
+#solo #from-list:has(+ .door-choice:not([hidden])) {
+  margin-bottom: 0;
+}
+#solo .endpoints:has(#from-list + .door-choice:not([hidden])) #reverse {
+  top: 1px;
+}
+.door-pin {
+  display: grid;
+  place-items: center;
+  background: white;
+  color: #185b40;
+  font:
+    750 15px Inter,
+    sans-serif;
+  border-radius: 50%;
+  border: 2px solid #185b40;
+  box-shadow: 0 1px 5px #172c2944;
+}
+.door-pin.current {
+  background: #185b40;
+  color: white;
+  border-color: white;
+  outline: 3px solid #185b4070;
+}
+@media (max-width: 600px) {
+  .door-choice {
+    margin-left: 0;
+  }
+  #solo .door-choice select {
+    font-size: 14px;
+  }
+}
+
+.picking-door #planner .tabs,
+.picking-door #solo > :not(#door-place, .endpoints, #solo-status, #use-place, #door-estimates),
+.picking-door #solo .endpoints > :not(.door-choice),
+.picking-door #to-view {
+  display: none;
+}
+.picking-door #solo .door-choice {
+  margin-left: 0;
+}
+.picking-door #solo #use-place {
+  color: white;
+  background: #185b40;
+}
+#door-place {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+
+#door-estimates {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 12px;
+}
+#door-times {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 5px 0;
+  list-style: none;
+}
+#door-times li {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-weight: 700;
+  padding: 6px 8px;
+  background: white;
 }

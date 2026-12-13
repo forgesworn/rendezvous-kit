@@ -1,11 +1,20 @@
 // Generate the same location-independent venue index for every browser.
-// Usage: node scripts/build-venues.mjs islands.pmtiles docs/map/venues.json.gz
+// Usage: node scripts/build-venues.mjs islands.pmtiles docs/map/venues.json.gz [--sources]
 import { closeSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { Compression, ResolvedValueCache, TileType, tileIdToZxy, zxyToTileId } from 'pmtiles'
 import { VectorTile } from '@mapbox/vector-tile'
 import Pbf from 'pbf'
-const [, , input, output] = process.argv
+const [, , input, output, flag] = process.argv
+if (flag && flag !== '--sources') throw Error('Expected --sources')
+// Protomaps encodes the OpenStreetMap object type above the low 44 bits.
+// Only keep the source in the private intermediate file used for joining.
+function sourceId(id) {
+  if (!Number.isSafeInteger(id) || id <= 0) return null
+  const unit = 2 ** 44
+  const kind = [null, 'n', 'w', 'r'][Math.floor(id / unit)]
+  return kind && id % unit ? kind + (id % unit) : null
+}
 if (!input || !output || input === output) throw Error('Supply input archive and output index paths')
 const kinds = new Set([
   'cafe',
@@ -83,7 +92,13 @@ function scan(entry) {
       )
         continue
       const row = [name.trim().slice(0, 100), kind, Math.round(lat * 1e5), Math.round(lon * 1e5)]
-      rows.set(JSON.stringify(row), row)
+      const key = JSON.stringify(row)
+      if (flag === '--sources') {
+        const id = sourceId(f.id)
+        // Two different objects at the same pin have ambiguous entrances.
+        row.push(rows.has(key) && rows.get(key)[4] !== id ? null : id)
+      }
+      rows.set(key, row)
     }
   }
 }

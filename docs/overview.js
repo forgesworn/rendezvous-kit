@@ -42,12 +42,11 @@ export function pathsFromTile(layers, z) {
   return paths
 }
 
-/** Restore one SVG path. The low x bit marks the start of each sub-path. */
-export function unpackPath(text) {
+/** Visit delta-encoded points. The low x bit starts a new sub-path. */
+export function visitPath(text, visit) {
   let i = 0,
     x = 0,
-    y = 0,
-    path = ''
+    y = 0
   const number = () => {
     let n = 0,
       shift = 0
@@ -63,8 +62,16 @@ export function unpackPath(text) {
     const dx = number()
     x += dx >> 1
     y += number()
-    path += (dx & 1 ? 'M' : 'L') + 4 * x + ' ' + 4 * y
+    visit(x, y, dx & 1)
   }
+}
+
+/** Restore one SVG path in overview tile units. */
+export function unpackPath(text) {
+  let path = ''
+  visitPath(text, (x, y, start) => {
+    path += (start ? 'M' : 'L') + 4 * x + ' ' + 4 * y
+  })
   return path
 }
 

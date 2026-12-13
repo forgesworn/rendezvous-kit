@@ -1,4 +1,5 @@
 import { createNameIndex } from './map/names.js'
+import { accessPoints } from './entrances.js'
 import { withinRadius } from './shortlist.js'
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
 
@@ -19,8 +20,14 @@ export async function openDirectory(buffer) {
         }
       : ([, type]) => (['attraction', 'museum', 'station'].includes(type) ? 0 : 1)
     return find(query, { rank }).map((i) => {
-      const [name, venueType, y, x] = rows[i]
-      return { name, venueType, lat: y / 1e5, lon: x / 1e5 }
+      const [name, venueType, y, x, entries, outline] = rows[i]
+      const point = { name, venueType, lat: y / 1e5, lon: x / 1e5 }
+      const access = accessPoints(point, entries)
+      if (access) {
+        point.access = access
+        if (outline) point.outline = outline
+      }
+      return point
     })
   }
 }

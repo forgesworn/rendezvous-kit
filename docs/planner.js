@@ -1,4 +1,5 @@
 import { directTrips } from './direct.js'
+import { accessPoints, selectedPoint } from './entrances.js'
 import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { journeyFor } from './guidance.js'
@@ -682,6 +683,54 @@ function spacePins() {
   }
 }
 map.on('zoomend', spacePins)
+// Keep the unmodified venue for switching back to its original pin. Only the
+// selected name and coordinates leave this view in a journey or invitation.
+const originals = new WeakMap()
+function entranceChoices(venue) {
+  const original = originals.get(venue) ?? venue
+  const access = accessPoints(original, original.entries)
+  $('review-entrances').hidden = !access || !!meeting
+  $('review-entrances').onclick = null
+  if (!access || meeting) return
+  $('review-entrances').onclick = async () => {
+    const entry = access.findIndex((p) => p.lat === venue.lat && p.lon === venue.lon)
+    if (entry < 0) return
+    const choices = access.map(({ lat, lon }) => ({ ...original, lat, lon }))
+    const version = revision
+    const estimates = await assessPlaces(new OfflineEngine(), choices, {
+      participants: points.map(participant),
+      fairness: $('fairness').value,
+      uncertainty: $('cautious').checked ? 'upper' : 'centre',
+    })
+    if (version !== revision || ranked[selected]?.venue !== venue) return
+    const times = choices.map((choice) => {
+      const result = estimates.find((row) => row.venue === choice)
+      return points.map(({ label }, i) => {
+        const range = result.travelTimeRanges?.[label]
+        const minutes = range ? range.minMinutes + '–' + range.maxMinutes : result.travelTimes[label]
+        return { label, minutes, colour: colours[i] }
+      })
+    })
+    direct.pickDoor({ ...original, access, entry }, times, async (point) => {
+      if (point.entry === entry || !candidates.includes(venue) || meeting) return
+      const next = point.entry ? { ...original, ...selectedPoint(point) } : original
+      if (point.entry) originals.set(next, original)
+      candidates = candidates.map((v) => (v === venue ? next : v))
+      await update()
+      const index = alternatives.findIndex((result) => result.venue === next)
+      if (index < 0) return
+      const start = index - (index % 5)
+      if (offset !== start) {
+        showPage(start)
+        groupPanel()
+        renderResults()
+      }
+      choose(index - start)
+      fit()
+      jumpTo('trips')
+    })
+  }
+}
 function choose(i) {
   clearHighlight()
   routesRequest?.abort()
@@ -700,6 +749,7 @@ function choose(i) {
   $('map-rank').textContent = ranked.length > 1 ? i + 1 + '/' + ranked.length : '◆'
   if (custom) {
     showDestination(best.venue)
+    entranceChoices(best.venue)
     const difference = $('difference')
     const leader = alternatives[0] ?? ranked[0]
     difference.hidden = best === leader
@@ -924,7 +974,7 @@ async function update(refit = false, live = null, reuse = false) {
   drawPeople()
   const participants = points.map(participant)
   const query = foldName($('filter').value)
-  const matches = (v) => !query || foldName(v.name).includes(query)
+  const matches = (v) => !query || foldName((originals.get(v) ?? v).name).includes(query)
   const ordered = estimates.get(candidates)?.order ?? candidates
   const filtered = query ? ordered.filter(matches) : ordered
   $('filtered').textContent = query
@@ -1636,7 +1686,7 @@ function rangeNote() {
       ? 'Venue service'
       : 'Nearby map tiles'
   $('range-note').textContent = local
-    ? 'Britain & Ireland · One 4 MB list. Searches run on this device.'
+    ? 'Britain & Ireland · One 4.7 MB list. Searches run on this device.'
     : area
       ? 'Search the loaded map on this device.'
       : 'Shares the search area after you agree.'

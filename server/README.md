@@ -6,9 +6,29 @@ The first-party deployment keeps the application, map tiles, postcode packs, map
 
 - Supply a local Valhalla graph and a matching service version on loopback port 18572. The deployed graph has UK coverage, including Belfast. Street tiles also cover the Republic of Ireland, where the current graph lacks local streets. Each point must match a routable edge within 500 metres. If the router cannot match it the planner falls back to labelled estimates. Test the actual coverage with representative walking, cycling and driving cases when replacing it. Enable only local tiles. Disable request logging and upstream tile downloads. Keep the graph read-only and cap resources on the router.
 - Supply a Protomaps vector archive called `maps/islands.pmtiles`. The regional build uses the 11 December 2026 daily basemap, zooms 0 to 15 and the bounds in `map.json`. Run `go-pmtiles extract --bbox=-10.8,49.5,2.1,61.1 --maxzoom=15 INPUT.pmtiles OUTPUT.pmtiles`, then `go-pmtiles verify OUTPUT.pmtiles`. Install the verified replacement atomically and restart the tile reader. Keep map credits with the site. The [Protomaps guide](https://docs.protomaps.com/basemaps/downloads) describes available builds.
-- Build the location-independent venue file with `node scripts/build-venues.mjs maps/islands.pmtiles docs/map/venues.json.gz` from the repository root after `npm ci`. It extracts named points at the highest zoom, skips tile buffers and sorts by latitude. Keep the ODbL notice and update the source date in `docs/credits.txt`. Run `node scripts/offline.mjs` after changing any map asset.
+- Build the fixed venue directory as described below. It contains the same points for every browser.
 - From the [GeoNames postal export](https://download.geonames.org/export/zip/) run `python3 server/postcodes.py GB_full.csv.zip postal`. Publish the area packs. The client sends only the one or two area letters to fetch a pack, then matches the full code on the device. Keep the GeoNames, Royal Mail and OpenStreetMap notices in `docs/credits.txt`.
 - Publish the contents of `docs/` under `site/`. This is the same build as Pages, including its town index. Keep `server/`, build inputs, logs and the routing graph outside the public directory.
+
+### Local venue and entrance directory
+
+Run `npm ci` in the repository root. For an entrance build, install pyosmium on the build host (tested with 4.3.0). Store the [Great Britain](https://download.geofabrik.de/europe/great-britain.html) and [Ireland including Northern Ireland](https://download.geofabrik.de/europe/ireland-and-northern-ireland.html) OSM PBF extracts outside the site. Check the dated files against the published checksums. The examples below use local copies of the 2026-12-12 extracts. Keep the source dates, checksums and previous directory for rollback.
+
+```sh
+mkdir -p build
+node scripts/build-venues.mjs maps/islands.pmtiles build/sources.json.gz --sources
+python3 server/entrances.py build/sources.json.gz build/venues.json.gz \
+  maps/great-britain.osm.pbf maps/ireland-and-northern-ireland.osm.pbf
+cp build/venues.json.gz docs/map/venues.json.gz
+node scripts/offline.mjs
+npm run check:map
+```
+
+The first step extracts named points at maximum zoom, skips tile buffers and sorts by latitude. The intermediate file includes typed Protomaps source identifiers. Keep it private. Without `--sources` the script produces a four-column directory for deployments without entrance data.
+
+The join checks the exact OpenStreetMap way or relation and its name. It uses only tagged nodes on that way, outer or outline members, or explicit entrance members. Unrelated nearby buildings and inner courtyards are excluded. It filters restricted tags and requires positive access or foot access for gates. It keeps up to eight distinct points within 1 km. Only a unique main entrance defaults to a new pin in Directions. The data cannot establish present-day access or suitability for a particular vehicle.
+
+The fifth column is optional and contains latitude, longitude (both in hundred-thousandths of a degree) and type for each entrance. The optional sixth column uses the overview’s signed delta format relative to the original pin, with longitude first. Complete outer segments of at most 512 vertices in total are retained for orientation. The web build needs no extra service or runtime package. Keep the ODbL notice and update the source dates in `docs/credits.txt` with each rebuild.
 
 ## Services
 
@@ -23,5 +43,9 @@ The gateway accepts small JSON requests for up to five travellers and 25 destina
 Run `npm run check:map` for data, contract and geometry tests. With Playwright available, `node scripts/check-live.mjs` exercises postcode lookup and a Soho to Bloomsbury walking plan. Set `SITE_URL=https://forgesworn.github.io/rendezvous-kit/` to check cross-origin requests too. The gateway requests written instructions as well as geometry. Check that each traveller has real directions and that selecting a turn highlights the corresponding path. Confirm that only the application origin and the configured ForgeSworn host receive requests. Run `node scripts/inspect.mjs` with the same environment to exercise offline installation and deletion.
 
 Run `node scripts/check-guidance.mjs --alternatives` separately to check all returned paths on six public landmark pairs. This spends 54 units on the ForgeSworn router. The replay stays on the device. It samples once per second, with one clean pass and ten deterministic passes each at 5 and 10 metres of simulated error. Compare the number of paths first, as graph updates can change the set. Look for unseen steps, repeated turn prompts and journeys without a confirmed road endpoint after five stationary samples. These simulations cannot establish real arrival at a venue.
+
+Run `node scripts/check-entrances.mjs` in a separate minute. It uses up to 54 routing units. On the same six landmark pairs, compare the original pins, the default selection and an explicit choice of the first listed entrance wherever available. Each row reports routes with any gap over 15 m, individual endpoints over that threshold, and mean and maximum straight-line gaps. Unchanged choices reuse the same response. A smaller gap only measures proximity to the requested point.
+
+On the routing host, `node server/check-arrivals.mjs` checks more destinations using the loopback graph only. It selects the nearest 20 public and cultural venues with distinct single main entrances between 250 m and 25 km from each fixed origin, or all matches if fewer. Each comparison keeps the starting point fixed. The destination changes from the place pin to the entrance. The comparison counts only pairs with two usable routes and reports failures separately. Improved and worse count crossings of the 15 m threshold. Results describe places with a mapped main entrance. The test runs one request at a time with a 250 ms pause.
 
 When updating the map or graph, retain the previous verified copy until the browser check passes. Keep the existing local-only planner usable during maintenance.
