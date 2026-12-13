@@ -56,3 +56,21 @@ for (const [q, name] of [
   }
 }
 console.log('Bundled streets match public landmarks and distinguish distant namesakes')
+
+for (const [q, name] of [
+  ['The Shambles, York', 'Shambles'],
+  ['St Patrick’s Street, Cork', "Saint Patrick's Street"],
+  ['St. Patrick’s Street, Cork', "Saint Patrick's Street"],
+  ['Saint Patrick’s Hill, Cork', "St. Patrick's Hill"],
+]) {
+  const o = streetQuery(cities, q)
+  const hits = streetResults(cities, o, live(o))
+  assert.equal(hits[0]?.street, name, q)
+  assert.ok(Math.abs(o.centre.lat - hits[0].lat) < 0.03 && Math.abs(o.centre.lon - hits[0].lon) < 0.03)
+}
+const other = await buildStreets(['Saint Anne Road\t5B\t5151400\t-14000'])
+const more = await openDirectory(gzipSync(other.numbers), 'numbers')
+assert.equal(more(streetQuery(cities, '5B St Anne Rd, London'))[0].number, '5B')
+assert.deepEqual(more(streetQuery(cities, '5 St Anne Rd, London')), [])
+assert.deepEqual(more(streetQuery(cities, '5B St Anne Rd, York')), [])
+console.log('Nearby article and saint variants preserve the town radius and exact number')
