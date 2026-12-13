@@ -187,22 +187,33 @@ try {
       assert.ok(await page.evaluate(() => window.pendingRoutes.every((s) => s.aborted)))
       await page.evaluate(() => {
         window.fetch = window.originalFetch
-        window.located = false
+        window.fixes = []
         Object.defineProperty(navigator, 'geolocation', {
           value: {
             getCurrentPosition(success) {
-              window.located = true
-              success({ coords: { latitude: 51.51931, longitude: -0.1267 } })
+              window.fixes.push(() => success({ coords: { latitude: 51.51931, longitude: -0.1267 } }))
             },
           },
         })
       })
       await click('solo-here')
       await consent(false)
-      assert.equal(await page.evaluate(() => window.located), false)
+      assert.equal(await page.evaluate(() => window.fixes.length), 0)
       await click('solo-here')
       await consent(true)
-      await el('from').and(page.locator(':visible')).waitFor()
+      // A visible input can still contain the old selection while the dialog
+      // is closing. Deliver fixes explicitly, including one after a swap.
+      await page.waitForFunction(() => window.fixes.length === 1)
+      const destination = await el('to').inputValue()
+      await click('reverse')
+      await page.evaluate(() => window.fixes.shift()())
+      assert.equal(await el('from').inputValue(), destination)
+      await click('reverse')
+      await click('solo-here')
+      await consent(true)
+      await page.waitForFunction(() => window.fixes.length === 1)
+      await page.evaluate(() => window.fixes.shift()())
+      await page.waitForFunction(() => document.getElementById('from').value === 'My location')
       assert.equal(await el('from').inputValue(), 'My location')
       await click('reverse')
       assert.ok(await el('use-place').isHidden())
