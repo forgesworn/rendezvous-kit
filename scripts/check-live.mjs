@@ -13,8 +13,14 @@ try {
     console.log(e.message)
   })
   const seen = new Set()
+  const postcodeRequests = []
   page.on('request', (r) => {
-    if (/^https?:/.test(r.url())) seen.add(new URL(r.url()).origin)
+    if (!/^https?:/.test(r.url())) return
+    const url = new URL(r.url())
+    seen.add(url.origin)
+    if (url.pathname.includes('/postal/')) postcodeRequests.push(url.href)
+    if (/DE4\s*4EU/i.test(decodeURIComponent(url.href) + (r.postData() || '')))
+      errors.push('Full postcode left the device')
   })
   page.on('requestfailed', (r) => {
     if (r.failure()?.errorText !== 'net::ERR_ABORTED')
@@ -34,25 +40,15 @@ try {
     await click(id)
     await page.locator('#consent [value=yes]').click()
   }
-  const wait = async (id, busy) => {
-    await page.waitForFunction(
-      ([id, busy]) => {
-        const text = document.getElementById(id).textContent
-        return !!text && !text.includes(busy)
-      },
-      [id, busy],
-    )
-    console.log(id, (await el(id).textContent()).slice(0, 130))
-  }
   await click('start')
   await el('where').fill('DE4 4EU')
   await allow('online')
-  await wait('guidance', 'Searching')
   await page
     .locator('#matches button')
     .filter({ hasText: /DE4 4EU/ })
     .first()
     .click()
+  assert.deepEqual(postcodeRequests, ['https://dl.forgesworn.dev/rendezvous/postal/DE.json.gz'])
   await click('clear')
   for (const name of ['Wirksworth, UK', 'Cromford, UK']) {
     await el('where').fill(name)
@@ -64,21 +60,16 @@ try {
   }
   await page.locator('.result').first().waitFor()
   await allow('find')
-  await wait('lookup', 'Looking')
+  // Consent dialogs resolve asynchronously. Wait for the new result, since
+  // the previous message can still be visible after the click returns.
+  await el('lookup').filter({ hasText: /places found · map data/ }).waitFor()
   console.log('Venues', await page.locator('.result-name b').allTextContents())
   await allow('roads')
-  await wait('lookup', 'Checking')
+  await el('lookup').filter({ hasText: 'Road reach · Valhalla' }).waitFor()
   const roadStatus = await el('status').textContent()
   console.log(roadStatus, (await el('results').textContent()).slice(0, 140))
-  if (roadStatus.includes('Live')) {
-    assert.equal(await page.locator('path.road-reach').count(), 2)
-    await wait('steps', 'Getting')
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll('#steps details').length === 2 ||
-        document.getElementById('steps').textContent.includes('unavailable'),
-    )
-  }
+  assert.equal(await page.locator('path.road-reach').count(), 2)
+  await page.locator('#steps details').nth(1).waitFor({ state: 'attached' })
   await allow('tiles')
   await page.waitForFunction(() => document.getElementById('basemap').dataset.ready)
   await el('desk').evaluate((e) => e.scrollIntoView({ block: 'center' }))
