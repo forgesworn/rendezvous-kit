@@ -22,11 +22,15 @@ function locations(values, min, max) {
 export function routeRequest(action, body) {
   const { costing } = body
   check(['pedestrian', 'auto', 'bicycle'].includes(costing))
+  // Prefer land routes. A passenger ferry can otherwise appear faster than
+  // walking across a bridge because the graph does not know departure times.
+  // Keep contours, comparison times and turn directions on the same profile.
+  const profile = { costing, costing_options: { [costing]: { use_ferry: 0 } } }
   if (action === 'isochrone') {
     const time = body.contours?.[0]?.time
     check(Number.isInteger(time) && time >= 1 && time <= 120)
     return {
-      costing,
+      ...profile,
       locations: locations(body.locations, 1, 1),
       contours: [{ time }],
       polygons: true,
@@ -35,14 +39,14 @@ export function routeRequest(action, body) {
   }
   if (action === 'route')
     return {
-      costing,
+      ...profile,
       locations: locations(body.locations, 2, 2),
       directions_type: 'instructions',
       language: 'en-GB',
       units: 'kilometers',
     }
   if (action === 'sources_to_targets')
-    return { costing, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 25) }
+    return { ...profile, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 25) }
   throw Error('Unsupported')
 }
 /** Limit the download to a small part of the regional map. */

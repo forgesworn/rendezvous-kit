@@ -91,6 +91,7 @@ export function routeSteps(route, path, label, colour, focus, follow) {
     Math.ceil(route.durationMinutes) +
     ' min' +
     (Number.isFinite(route.distanceKm) ? ' · ' + distance(route.distanceKm) : '')
+  if (route.legs.some((leg) => leg.ferry)) summary.textContent += ' · Includes a ferry. Check sailings.'
   fold.append(summary)
   if (path.length > 1) {
     const all = document.createElement('button')

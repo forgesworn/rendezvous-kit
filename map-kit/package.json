@@ -1,6 +1,6 @@
 {
   "name": "@forgesworn/map-kit",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -20,7 +20,9 @@
     "mobile",
     "vectors.json",
     "FLOCK-LICENSE",
-    "archive.d.ts"
+    "archive.d.ts",
+    "names.js",
+    "names.d.ts"
   ],
   "exports": {
     ".": {
@@ -31,6 +33,10 @@
       "types": "./archive.d.ts",
       "default": "./archive.js"
     },
-    "./tiles.wasm": "./tiles.wasm"
+    "./tiles.wasm": "./tiles.wasm",
+    "./names": {
+      "types": "./names.d.ts",
+      "default": "./names.js"
+    }
   }
 }

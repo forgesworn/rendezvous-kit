@@ -1,6 +1,6 @@
 import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
-import { withinRadius } from './shortlist.js'
+import { prepareDirectory, namedPlaces } from './lookup.js'
 import { home, towns, postcode, fromPack } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
@@ -76,17 +76,24 @@ const cities = read('./map/cities.json.gz')
   .catch(() => [])
 let directory
 /** Every search uses the same public file, even after panning or changing the radius. */
-export async function localVenues(centre, types, metres, signal) {
-  signal.throwIfAborted()
+async function searchDirectory(options) {
   directory ??= read('./map/venues.json.gz')
-    .then(unpack)
+    .then((res) => res.arrayBuffer())
+    .then(prepareDirectory)
     .catch(() => {
       directory = null
       throw Error('Could not load the place list. Try again or use a saved map.')
     })
-  const rows = await directory
+  return (await directory)(options)
+}
+export async function localVenues(centre, types, metres, signal) {
   signal.throwIfAborted()
-  return withinRadius(rows, centre, types, metres)
+  const found = await searchDirectory({ centre, types, metres })
+  signal.throwIfAborted()
+  return found
+}
+export async function localNames(query, near) {
+  return namedPlaces(await cities, searchDirectory, query, near)
 }
 export async function localSearch(query) {
   return towns(await cities, query)
@@ -526,5 +533,15 @@ export function installMap(map) {
     })
     await showFile(await res.blob())
   })
-  return { close, backdrop, area: () => archive, live: () => online }
+  return {
+    close,
+    backdrop,
+    area: () => archive,
+    live: () => online,
+    localOnly() {
+      // Cancel pending tile activation before a private map move, too.
+      if (online) close()
+      else serial++
+    },
+  }
 }

@@ -14,6 +14,7 @@ export function journeyFor(route, name, mode) {
     path: route.geometry.coordinates.map(([lon, lat]) => [lat, lon]),
     steps: route.legs.map((leg) => ({
       index: leg.beginShapeIndex,
+      ...(leg.ferry ? { ferry: true } : {}),
       street: typeof leg.streetNames?.[0] === 'string' ? leg.streetNames[0].slice(0, 100) : undefined,
       speech:
         typeof leg.verbalInstruction === 'string'

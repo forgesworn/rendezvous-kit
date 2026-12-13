@@ -1,3 +1,4 @@
+import { directTrips } from './direct.js'
 import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { journeyFor } from './guidance.js'
@@ -119,7 +120,11 @@ const basemap = installMap(map)
 savedJourneys(basemap)
 const collapse = mapControls(map, fit)
 const jumpTo = sections(map)
-const clearSearch = placeControls(add, () => custom)
+const clearSearch = placeControls(
+  add,
+  () => custom && !direct.active(),
+  () => (points.length ? approximate(points[0]) : null),
+)
 const markers = L.layerGroup().addTo(map)
 const journeys = L.layerGroup().addTo(map)
 const highlight = L.layerGroup().addTo(map)
@@ -274,6 +279,7 @@ const ll = (p) => [p.lat, unwrapLongitude(p.lon, meridian())]
 const geometry = (p) => ({ type: 'Feature', properties: {}, geometry: p })
 const toggle = (id, on) => $(id).setAttribute('aria-pressed', String(on))
 function fit(reach = false) {
+  if (direct.active()) return direct.fit()
   clearHighlight()
   const locations = [...points.map(approximate), ...ranked.map((r) => r.venue)]
   if (paths.some(Boolean) && reach !== true) {
@@ -308,7 +314,51 @@ function participant(p) {
   const hash = custom && $('coarse').checked ? p.geohash?.slice(0, 6) || encode(lat, lon, 6) : p.geohash
   return { ...(hash ? { geohash: hash } : { lat, lon }), label, mode, maxTimeMinutes, weight: p.weight ?? 1 }
 }
+// The directions view borrows the viewport, never the group's data.
+let returnView
+const direct = directTrips(map, basemap, {
+  enter() {
+    clearSearch()
+    setPin(false)
+    resetPlayer()
+    clearHighlight()
+    returnView = {
+      centre: map.getCenter(),
+      zoom: map.getZoom(),
+      scroll: $('sheet').scrollTop,
+      overlays: [markers, journeys, zones, highlight].filter((layer) => map.hasLayer(layer)),
+    }
+    for (const layer of returnView.overlays) layer.remove()
+    toggle('show', false)
+    toggle('custom', false)
+    toggle('direct', true)
+    $('planner-title').textContent = 'Where to?'
+    $('map').setAttribute('aria-label', 'Map of your journey')
+    document.body.classList.add('direct-view')
+  },
+  leave() {
+    document.body.classList.remove('direct-view')
+    toggle('direct', false)
+    toggle('show', !custom)
+    toggle('custom', custom)
+    $('planner-title').textContent = 'Where shall we meet?'
+    $('map').setAttribute('aria-label', 'Map of starting points and candidate venues')
+    for (const layer of returnView.overlays) layer.addTo(map)
+    map.setView(returnView.centre, returnView.zoom, { animate: false })
+    spacePins()
+    $('sheet').scrollTop = returnView.scroll
+    returnView = null
+  },
+  canMeet: () => custom && !meeting && points.length >= 2,
+  meet({ lat, lon, name }) {
+    pinPlace(lat, lon, name).then(() => jumpTo('trips'))
+  },
+})
+$('direct').onclick = $('direct-link').onclick = () => {
+  if (!meeting) direct.open()
+}
 function changeTo(index) {
+  direct.close()
   keepGroup()
   candidates = []
   votes = new Map()
@@ -342,6 +392,7 @@ function setView(edit) {
 }
 $('show').onclick = () => changeTo(Math.max(0, trips.indexOf(sample)))
 function openGroup() {
+  direct.close()
   if (custom) return
   const saved = savedGroup ?? { points: [], candidates: [], sample: empty, votes: new Map() }
   points = saved.points
@@ -369,6 +420,7 @@ $('when').addEventListener('change', () => {
   if (custom && points.some((p) => p.mode === 'public_transit')) update()
 })
 $('private').addEventListener('click', () => {
+  if (direct.active()) return direct.local()
   if (custom) update()
 })
 const rescore = () => update(false, null, true)
@@ -415,6 +467,11 @@ function add(lat, lon, geohash, origin) {
   update(true)
 }
 map.on('click', (e) => {
+  if (direct.active()) {
+    const { lat, lng } = e.latlng.wrap()
+    direct.pin(lat, lng)
+    return
+  }
   if ($('map').classList.contains('preview-route')) {
     fit()
     return
@@ -610,7 +667,7 @@ function cyclePlace(step) {
 // Keep the selected place visible. Other ranks remain available in the list and with the arrows.
 const venuePins = []
 function spacePins() {
-  if (!venuePins.length) return
+  if (direct.active() || !venuePins.length) return
   const seen = [venuePins[selected], ...markers.getLayers()].map((marker) =>
     map.latLngToLayerPoint(marker.getLatLng()),
   )
@@ -1489,12 +1546,12 @@ function setPin(value) {
   $('pin').textContent = value ? 'Tap map · cancel' : '＋ Pin a place'
   $('map').style.cursor = value ? 'crosshair' : ''
 }
-function pinPlace(lat, lon) {
+function pinPlace(lat, lon, name = 'Meeting pin') {
   setPin(false)
-  const venue = { name: 'Meeting pin', lat, lon, venueType: 'pin' }
+  const venue = { name, lat, lon, venueType: 'pin' }
   clearFilter()
   candidates = [venue, ...candidates.filter((v) => v.venueType !== 'pin')].slice(0, 5)
-  update().then(() => {
+  return update().then(() => {
     const index = ranked.findIndex((r) => r.venue === venue)
     if (index >= 0) choose(index)
   })
@@ -1801,6 +1858,10 @@ trips.forEach((trip, i) => {
 if (!(await group.restore()) && !restorePlan()) {
   sample = empty
   setView(true)
+  if (location.hash === '#route') {
+    direct.open()
+    $('planner').scrollIntoView()
+  }
   if (location.hash === '#live') {
     $('planner').scrollIntoView()
     $('arrival').textContent =

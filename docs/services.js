@@ -44,7 +44,20 @@ async function timetable(url, origin, destination, when, signal) {
 }
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
 export function liveEngine(road, transit, when) {
-  const valhalla = road ? new ValhallaEngine({ baseUrl: road.href, timeoutMs: 15000 }) : null
+  const valhalla = road
+    ? new ValhallaEngine({
+        baseUrl: road.href,
+        timeoutMs: 15000,
+        fetch: (url, options) =>
+          fetch(url, {
+            ...options,
+            credentials: 'omit',
+            redirect: 'error',
+            cache: 'no-store',
+            referrerPolicy: 'no-referrer',
+          }),
+      })
+    : null
   const request = (signal, fn) => (road?.href === home + 'api' ? fn() : paced(signal, fn))
   return {
     maxDestinations: !transit && road?.href === home + 'api' ? 25 : 5,

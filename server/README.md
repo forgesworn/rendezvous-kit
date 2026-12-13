@@ -14,6 +14,8 @@ The first-party deployment keeps the application, map tiles, postcode packs, map
 
 The example systemd units expect Node 22 or later and go-pmtiles. Configure the working directory, archive, public map URL and approved Pages origin for your host. Copy `map.json` next to `site/` and `postal/`. Import `routes.caddy` inside the HTTPS site's route before any catch-all handler. Disable access logging for the site and upstream services. Validate Caddy before reloading it. Keep loopback ports 18570 to 18572 private. Configure the matching URLs in the planner and regenerate the offline manifest after edits.
 
+The gateway favours land routes for walking, cycling and driving because the graph lacks ferry timetables. It applies the same preference to travel areas, matrices and directions. A ferry can still be returned where necessary.
+
 The gateway accepts small JSON requests for up to five travellers and 25 destinations. Each five destinations or part thereof costs one unit of the 80-unit minute budget. It rebuilds each request from validated fields. Isochrones accept 1–120 minutes. The local extractor reads only the regional archive and removes its temporary file. It accepts up to half a degree in each dimension. The in-memory per-IP budget expires after a minute and is swept every 30 seconds. No persistent sessions are required.
 
 ## Checks
