@@ -1,4 +1,4 @@
-//! Stream the street pins of an uncompressed RVS1 file in builder input order.
+//! Stream street pins or (--numbers) addresses of an uncompressed RVS1 file in builder input order.
 use forgesworn_map::streets::{Index, Invalid};
 use std::io::{self, Read, Write};
 
@@ -7,6 +7,7 @@ fn malformed(_: Invalid) -> io::Error {
 }
 
 fn main() -> io::Result<()> {
+    let numbers = std::env::args().nth(1).as_deref() == Some("--numbers");
     let mut bytes = Vec::new();
     io::stdin().read_to_end(&mut bytes)?;
     let index = Index::new(&bytes).map_err(malformed)?;
@@ -18,13 +19,21 @@ fn main() -> io::Result<()> {
         }
         for result in pins {
             let (code, y, x) = result.map_err(malformed)?;
-            if code != 0 {
+            if (code != 0) != numbers {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Expected street pins",
+                    "Unexpected pin type",
                 ));
             }
-            writeln!(output, "{name}\t\t{y}\t{x}")?;
+            write!(output, "{name}\t")?;
+            if numbers {
+                let n = code - 1;
+                write!(output, "{}", n / 27)?;
+                if n % 27 != 0 {
+                    output.write_all(&[b'A' + (n % 27) as u8 - 1])?;
+                }
+            }
+            writeln!(output, "\t{y}\t{x}")?;
         }
     }
     output.flush()

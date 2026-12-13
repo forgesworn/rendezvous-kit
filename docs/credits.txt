@@ -35,6 +35,10 @@ same 12 December 2026 Geofabrik extracts. Machine-readable RVS1 data is availabl
 map/streets.bin.gz and https://dl.forgesworn.dev/rendezvous/search/20261212/numbers.bin.gz
 The smaller map/centres.bin.gz and map/landmarks.json.gz files are subsets of the street
 and venue databases above, under the same ODbL 1.0 terms. See scripts/build-first-search.mjs.
+Saved search areas are overlapping extracts of these same three databases under ODbL 1.0.
+The IDs in map/areas.js identify the machine-readable files available at
+https://dl.forgesworn.dev/rendezvous/search/20261212/areas/{id}.bin.gz
+See scripts/build-search-areas.mjs for the build and regions.js for the decoder.
 See map/streets.js for the reader and server/README.md for the build steps.
 Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
 https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.

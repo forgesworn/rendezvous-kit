@@ -2,6 +2,8 @@ import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
 import { prepareDirectory, namedPlaces, streetQuery, streetResults } from './lookup.js'
+import { regionFor } from './regions.js'
+import { savedSearch, regionCentre, regionInfo, installSearchArea, clearRegion } from './search-area.js'
 import { foldName } from './map/names.js'
 import { home, towns, postcode, fromPack, centreRadius } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
@@ -67,7 +69,7 @@ const vectors = () => import('./map/vector.js')
 async function unpack(res) {
   const bytes = new Uint8Array(await res.arrayBuffer())
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes))
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream('gzip'))
   return new Response(stream).json()
 }
 export const region = read('./map/overview.json.gz')
@@ -253,6 +255,27 @@ async function firstMatches(rows, text, near, options, hasLocality, current) {
   return roads()
 }
 
+// The saved area covers a whole 25 km search around every town inside it.
+// Unqualified input can also offer street prefixes as the user types.
+async function inRegion(area, rows, text, near, options) {
+  if (!options && text.includes(',')) return
+  const centre = options?.centre ?? near
+  if (centre && regionFor(centre) !== area.id) return
+  const hasTown = !!options?.metres
+  const ranked = options && !centre ? { ...options, centre: regionCentre(rows, area.id) } : options
+  const search = async (args) => {
+    if (args.metres && regionFor(args.centre) !== area.id) throw Error('Outside saved area')
+    return area.venues(args)
+  }
+  const numbered = options?.number ? streetResults(rows, options, await area.numbers(ranked)) : []
+  const [venues, pins] = numbered.length
+    ? [[], []]
+    : await Promise.all([namedPlaces(rows, search, text, near), options ? area.streets(ranked) : []])
+  const roads = pins.length ? streetResults(rows, options, pins) : []
+  const items = numbered.length ? numbered : combine(venues, roads, options, text)
+  return { items, missing: !!options?.number && !numbered.length, regional: true, more: !hasTown }
+}
+
 /** Merge venue and street results without sending text to a geocoder. */
 export async function localMatches(
   text,
@@ -263,6 +286,14 @@ export async function localMatches(
 ) {
   const rows = await cities
   const options = streetQuery(rows, text, near)
+  if (!all && !allowDownload) {
+    const area = await savedSearch()
+    if (!current()) return { items: [] }
+    if (area) {
+      const result = await inRegion(area, rows, text, near, options).catch(() => null)
+      if (result) return result
+    }
+  }
   const index = options?.number ? await numbers(allowDownload) : null
   const numbered = index ? streetResults(rows, options, await index(options)) : []
   const offer = !!options?.number && !index
@@ -270,7 +301,13 @@ export async function localMatches(
   if (!current()) return { items: [] }
   let streetUnavailable = false
   if (!all) {
-    if (offer || numbered.length) return { items: numbered, offer, more: true }
+    if (offer || numbered.length)
+      return {
+        items: numbered,
+        offer,
+        more: true,
+        region: offer && options.metres ? regionInfo(rows, options.centre) : null,
+      }
     const items = await firstMatches(rows, text, near, options, hasLocality, current).catch(() => [])
     if (items.length) return { items, missing, more: true }
     // Let a subsequent keystroke cancel a cold full-directory lookup.
@@ -320,7 +357,10 @@ export async function localMatches(
 }
 export async function localVenues(centre, types, metres, signal) {
   signal.throwIfAborted()
-  const found = await searchDirectory({ centre, types, metres })
+  const area = await savedSearch()
+  signal.throwIfAborted()
+  const find = area && metres <= 25000 && regionFor(centre) === area.id ? area.venues : searchDirectory
+  const found = await find({ centre, types, metres })
   signal.throwIfAborted()
   return found
 }
@@ -652,6 +692,7 @@ export function installMap(map) {
     })
     return true
   }
+  installSearchArea(cities, permission)
   $('settings').onclick = () => $('options').showModal()
   $('private').onclick = () => {
     close()
@@ -727,8 +768,8 @@ export function installMap(map) {
   })
   $('load').onclick = run(async () => showFile(await savedArea()))
   $('forget-numbers').onclick = run(async () => {
-    await forgetNumbers()
-    message('Deleted the house number file.')
+    await Promise.all([forgetNumbers(), clearRegion()])
+    message('Deleted the house number file and search area.')
   })
   $('forget').onclick = run(async () => {
     const scope = new URL('./', location.href).href
@@ -736,7 +777,7 @@ export function installMap(map) {
     if (reg?.scope === scope) await reg.unregister()
     for (const key of await caches.keys()) if (key.startsWith('rendezvous-shell:')) await caches.delete(key)
     await forgetJourney()
-    await forgetNumbers()
+    await Promise.all([forgetNumbers(), clearRegion()])
     if (file) close()
     try {
       await forgetArea()
