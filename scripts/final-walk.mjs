@@ -1,17 +1,14 @@
 // A short road ending, a disconnected path and a walk with a bend.
 // All service responses are local fixtures.
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 import Pbf from 'pbf'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = 'http://127.0.0.1:48196/'
+const server = await startPreview()
+const site = server.site
 const home = 'https://dl.forgesworn.dev/rendezvous/'
 const endpoint = home + 'api/route'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48196' },
-})
 const stop = { lat: 51.501, lon: -0.12 },
   target = { lat: 51.50203, lon: -0.12 }
 // A vector tile with one line in the roads layer.
@@ -30,7 +27,6 @@ tile.writeMessage(3, (_, layer) => {
 const street = Buffer.from(tile.finish())
 let browser
 try {
-  await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const [width, height] of [
     [1280, 840],
@@ -246,9 +242,7 @@ try {
       // Browser offline emulation can intercept navigation before the worker.
       // Stop the actual origin and remove the network fixtures instead.
       await page.unrouteAll()
-      const exited = once(server, 'exit')
-      server.kill()
-      await exited
+      await server.close()
       await page.reload()
       await click('settings')
       await click('open-journey')
@@ -337,5 +331,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
 }

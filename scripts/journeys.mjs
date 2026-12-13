@@ -1,13 +1,11 @@
 import { encodeLine } from './route-fixture.mjs'
 import { strict as assert } from 'node:assert'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const base = process.env.SITE_URL || 'http://127.0.0.1:48162/'
-const server = process.env.SITE_URL ? null : spawn(process.execPath, ['scripts/preview.mjs'])
+const server = process.env.SITE_URL ? null : await startPreview()
+const base = process.env.SITE_URL || server.site
 let browser
 try {
-  if (server) await once(server.stdout, 'data')
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
   for (const width of [1280, 390]) {
     const errors = [],
@@ -360,5 +358,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server?.kill()
+  await server?.close()
 }

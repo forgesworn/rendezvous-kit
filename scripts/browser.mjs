@@ -1,18 +1,10 @@
 // Pass the optional Playwright module path or use a locally installed copy.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : spawn(process.execPath, ['scripts/preview.mjs'])
+const server = process.env.SITE_URL ? null : await startPreview()
 let browser
 try {
-  if (server)
-    await Promise.race([
-      once(server.stdout, 'data'),
-      once(server, 'exit').then(() => {
-        throw Error('Preview stopped')
-      }),
-    ])
   browser = await chromium.launch()
   for (const width of [1366, 393]) {
     const page = await browser.newPage({
@@ -28,7 +20,7 @@ try {
       offsite.push(route.request().url())
       return route.fulfill({ status: 204 })
     })
-    await page.goto(process.env.SITE_URL || 'http://127.0.0.1:48162/')
+    await page.goto(process.env.SITE_URL || server.site)
     const el = (s) => page.locator(s)
     const slider = async (id, value) =>
       el('#' + id).evaluate((e, v) => {
@@ -117,5 +109,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server?.kill()
+  await server?.close()
 }

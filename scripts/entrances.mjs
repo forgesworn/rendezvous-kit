@@ -1,18 +1,14 @@
 // Synthetic venue and route replies stay inside this browser.
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = 'http://127.0.0.1:48191/'
+const server = await startPreview()
+const site = server.site
 const endpoint = 'https://dl.forgesworn.dev/rendezvous/api/route'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48191' },
-})
 let browser
 try {
-  await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const width of [1280, 390, 320]) {
     const page = await browser.newPage({
@@ -239,5 +235,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
 }

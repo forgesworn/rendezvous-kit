@@ -1,16 +1,12 @@
 // Public landmarks only. Never send browser location or real user input.
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = process.env.SITE_URL || 'http://127.0.0.1:48185/'
-const server = process.env.SITE_URL
-  ? null
-  : spawn(process.execPath, ['scripts/preview.mjs'], { env: { ...process.env, PREVIEW_PORT: '48185' } })
+const server = process.env.SITE_URL ? null : await startPreview()
+const site = process.env.SITE_URL || server.site
 let browser
 try {
-  if (server) await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const width of [1280, 390, 320]) {
     const page = await browser.newPage({
@@ -356,5 +352,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server?.kill()
+  await server?.close()
 }

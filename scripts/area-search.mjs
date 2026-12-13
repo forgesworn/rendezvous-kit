@@ -1,16 +1,13 @@
 // Test the actual consent, downloaded bytes, cold reload and removal. All
 // directory requests are intercepted. The narrow viewport simulates no storage.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { startPreview } from './preview.mjs'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { buildStreets } from './build-streets.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = 'http://127.0.0.1:48206/'
-const server = spawn(process.execPath, ['scripts/preview.mjs'], {
-  env: { ...process.env, PREVIEW_PORT: '48206' },
-})
+const server = await startPreview()
+const site = server.site
 const { streets, numbers } = await buildStreets([
   'Example Street\t\t5151200\t-12600',
   'Example Street\t24A\t5151234\t-12612',
@@ -35,7 +32,6 @@ const london = pack('29'),
   other = pack('42')
 let browser
 try {
-  await once(server.stdout, 'data')
   browser = await chromium.launch()
   for (const width of [1280, 390, 320]) {
     const page = await browser.newPage({
@@ -228,5 +224,5 @@ try {
   }
 } finally {
   await browser?.close()
-  server.kill()
+  await server.close()
 }
