@@ -1,11 +1,3 @@
-## Unreleased
-
-- Add `OfflineEngine`, `CachedEngine`, `rankVenues` and `computeFairnessScore`.
-- Support per-person modes, budgets and geohashes with travel time ranges. Preserve the existing `RendezvousOptions` type for shared defaults.
-- Allow custom venue sources, a single Overpass URL, disabled lookup, request cancellation and bounded matrix batches.
-- Buffer two-person and collinear hulls, respect holes and disconnected regions, and separate missing routes from genuine zero-minute journeys.
-- Rebuild the local planner and eight interactive showcases. Keep real routing, route selection and directions in the live studio.
-
 ## [1.21.6](https://github.com/forgesworn/rendezvous-kit/compare/v1.21.5...v1.21.6) (2026-04-12)
 
 
