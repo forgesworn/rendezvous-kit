@@ -21,6 +21,11 @@ export function tileAt(lat, lon, z) {
 export async function createMapper(bytes) {
   const { instance } = await WebAssembly.instantiate(bytes)
   return {
+    projectFraction(...coords) {
+      const fraction = instance.exports.map_project(...coords)
+      if (!Number.isFinite(fraction)) throw RangeError('Invalid coordinates')
+      return fraction
+    },
     tileAt(lat, lon, z) {
       check(lat, lon)
       zoom(z)
@@ -124,6 +129,132 @@ export function prepareRoute(path) {
     const a = 2 * (lo - 1)
     const f = (d - lengths[lo - 1]) / (lengths[lo] - lengths[lo - 1])
     return [xy[a] + (xy[a + 2] - xy[a]) * f, xy[a + 1] + (xy[a + 3] - xy[a + 1]) * f]
+  }
+}
+const degreeMetres = 6371000 * rad
+const turn = (delta) => (delta > 180 ? delta - 360 : delta < -180 ? delta + 360 : delta)
+function fraction(x, y, dx, dy) {
+  const square = dx * dx + dy * dy
+  return square ? Math.max(0, Math.min(1, (x * dx + y * dy) / square)) : 0
+}
+/** Closest fraction of a short street segment in a local equirectangular projection. */
+export function projectFraction(lat, lon, fromLat, fromLon, toLat, toLon) {
+  check(lat, lon)
+  check(fromLat, fromLon)
+  check(toLat, toLon)
+  const east = Math.cos(((fromLat + toLat) * rad) / 2)
+  return fraction(turn(lon - fromLon) * east, lat - fromLat, turn(toLon - fromLon) * east, toLat - fromLat)
+}
+
+/** Index a latitude-first road shape. All distances are approximate metres. */
+export function prepareTrack(path) {
+  if (path.length < 2) throw RangeError('A route needs two points')
+  const stride = 32
+  const latitudes = new Float64Array(path.length)
+  const longitudes = new Float64Array(path.length)
+  const lengths = new Float64Array(path.length)
+  const scales = new Float64Array(path.length)
+  const blocks = []
+  for (const [i, [lat, lon]] of path.entries()) {
+    check(lat, lon)
+    latitudes[i] = lat
+    longitudes[i] = lon
+    if (!i) continue
+    const dy = lat - latitudes[i - 1],
+      dx = turn(lon - longitudes[i - 1])
+    const scale = Math.cos(((lat + latitudes[i - 1]) * rad) / 2)
+    scales[i] = scale
+    lengths[i] = lengths[i - 1] + Math.hypot(dy, dx * scale) * degreeMetres
+    if ((i - 1) % stride === 0)
+      blocks.push({
+        south: latitudes[i - 1],
+        north: latitudes[i - 1],
+        west: longitudes[i - 1],
+        east: longitudes[i - 1],
+        scale,
+      })
+    const block = blocks.at(-1)
+    block.south = Math.min(block.south, lat)
+    block.north = Math.max(block.north, lat)
+    block.west = Math.min(block.west, lon)
+    block.east = Math.max(block.east, lon)
+    block.scale = Math.min(block.scale, scale)
+  }
+  const lengthMetres = lengths.at(-1)
+  if (!lengthMetres) throw RangeError('Empty route')
+  return {
+    lengthMetres,
+    distanceAt(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= lengths.length) throw RangeError('Invalid vertex')
+      return lengths[index]
+    },
+    locate(lat, lon, previousMetres) {
+      check(lat, lon)
+      if (previousMetres !== undefined && !Number.isFinite(previousMetres))
+        throw RangeError('Invalid progress')
+      // Visit the nearest block first. This avoids scanning a long track
+      // from its start on every fix near the destination.
+      function bound(box) {
+        const dy = Math.max(0, box.south - lat, lat - box.north)
+        const dx =
+          box.east - box.west > 180 || (lon >= box.west && lon <= box.east)
+            ? 0
+            : Math.min(Math.abs(turn(lon - box.west)), Math.abs(turn(lon - box.east)))
+        return (dy * dy + (dx * box.scale) ** 2) * degreeMetres ** 2
+      }
+      let seed = 0,
+        lower = Infinity
+      for (let b = 0; b < blocks.length; b++) {
+        const d = bound(blocks[b])
+        if (d < lower) {
+          seed = b
+          lower = d
+        }
+      }
+      let best = Infinity,
+        index = Infinity,
+        xHit,
+        yHit,
+        along,
+        offset
+      for (let k = -1; k < blocks.length; k++) {
+        if (k === seed) continue
+        const b = k === -1 ? seed : k
+        if (bound(blocks[b]) > best) continue
+        const end = Math.min(lengths.length - 1, (b + 1) * stride)
+        for (let i = b * stride + 1; i <= end; i++) {
+          if (lengths[i] === lengths[i - 1]) continue
+          const ay = latitudes[i - 1],
+            ax = longitudes[i - 1],
+            scale = scales[i]
+          const u = turn(longitudes[i] - ax),
+            v = latitudes[i] - ay
+          const x = turn(lon - ax) * scale,
+            y = lat - ay
+          const f = fraction(x, y, u * scale, v)
+          const square = ((x - f * u * scale) ** 2 + (y - f * v) ** 2) * degreeMetres ** 2
+          const metres = lengths[i - 1] + f * (lengths[i] - lengths[i - 1])
+          // A small continuity preference disambiguates loops and crossings.
+          const penalty =
+            previousMetres === undefined ? 0 : 16 - 16 / (1 + ((metres - previousMetres) / 80) ** 2)
+          const cost = square + penalty
+          if (cost > best || (cost === best && i - 1 >= index)) continue
+          best = cost
+          xHit = turn(ax + f * u)
+          yHit = ay + f * v
+          index = i - 1
+          along = metres
+          offset = square
+        }
+      }
+      return {
+        index,
+        point: [yHit, xHit],
+        offsetMetres: Math.sqrt(offset),
+        metres: along,
+        remainingMetres: lengthMetres - along,
+      }
+    },
   }
 }
 const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()

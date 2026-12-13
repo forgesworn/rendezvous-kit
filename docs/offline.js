@@ -1,14 +1,17 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'9f5650adebd5f3dd24'
+const name=prefix+'61e899318b7f9d4fec'
 const files=[
   "controls.js",
   "data.html",
   "fonts/fraunces-italic-latin.woff2",
   "fonts/fraunces-latin.woff2",
   "fonts/inter-latin.woff2",
+  "guidance.js",
   "index.html",
   "international.js",
+  "journey.css",
+  "journey.js",
   "leaflet/images/layers-2x.png",
   "leaflet/images/layers.png",
   "leaflet/images/marker-icon-2x.png",
@@ -73,6 +76,7 @@ const files=[
   "planner.js",
   "qr.js",
   "room.js",
+  "saved.js",
   "scenarios/bristol.json",
   "scenarios/east-midlands.json",
   "scenarios/edinburgh.json",

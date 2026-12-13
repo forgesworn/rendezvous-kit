@@ -81,7 +81,7 @@ export function departures(points, times, routes, modes, colours, routed) {
 }
 
 /** Bind a direction to the actual points in Valhalla's polyline, when provided. */
-export function routeSteps(route, path, label, colour, focus) {
+export function routeSteps(route, path, label, colour, focus, follow) {
   const fold = document.createElement('details')
   const summary = document.createElement('summary')
   summary.style.setProperty('--person', colour)
@@ -98,6 +98,14 @@ export function routeSteps(route, path, label, colour, focus) {
     all.className = 'focus-route'
     all.onclick = () => focus(path, colour, all)
     fold.append(all)
+    if (follow) {
+      const guide = document.createElement('button')
+      guide.className = 'follow-route'
+      guide.textContent = 'Open journey'
+      guide.setAttribute('aria-label', 'Open journey for ' + label)
+      guide.onclick = follow
+      fold.append(guide)
+    }
   }
   const list = document.createElement('ol')
   for (const leg of route.legs) {
@@ -117,4 +125,35 @@ export function routeSteps(route, path, label, colour, focus) {
   }
   fold.append(list)
   return fold
+}
+
+/** Use the longest segment to keep the arrow legible through short changes of bearing. */
+export function directionArrow(map, highlight, path, colour, className = 'turn-arrow') {
+  let start,
+    end,
+    length = 0
+  for (let i = 1; i < path.length; i++) {
+    const a = map.project(path[i - 1], 18),
+      b = map.project(path[i], 18)
+    const distance = a.distanceTo(b)
+    if (distance > length) {
+      length = distance
+      start = a
+      end = b
+    }
+  }
+  if (!length) return
+  const angle = Math.atan2(end.y - start.y, end.x - start.x)
+  const centre = map.unproject(start.add(end).divideBy(2), 18)
+  const icon = L.divIcon({
+    className,
+    iconSize: [26, 26],
+    html:
+      '<svg viewBox="0 0 26 26" aria-hidden="true" style="transform:rotate(' +
+      angle +
+      'rad)"><path d="M3 2L24 13L3 24L8 13Z" stroke="white" stroke-width="3" stroke-linejoin="round" fill="' +
+      colour +
+      '"/></svg>',
+  })
+  L.marker(centre, { icon, interactive: false, keyboard: false }).addTo(highlight)
 }

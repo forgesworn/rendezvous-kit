@@ -69,12 +69,12 @@ export function unpackPath(text) {
 }
 
 /** Draw only visible paths from the fixed overview and the last approved venue tiles. */
-export function overview(map, file, night) {
+export function overview(map, file, night, id = 'overview') {
   const pane = map.createPane('overview')
   pane.style.zIndex = '160'
   pane.style.pointerEvents = 'none'
   const canvas = document.createElement('canvas')
-  canvas.id = 'overview'
+  canvas.id = id
   pane.append(canvas)
   const cache = new Map()
   let tiles = {},
@@ -164,7 +164,7 @@ export function overview(map, file, night) {
   }
   file.then((data) => {
     tiles = data
-    draw()
+    if (pane.isConnected) draw()
   })
   map.on('moveend resize', draw)
   return {
