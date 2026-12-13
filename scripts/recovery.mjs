@@ -164,6 +164,13 @@ try {
   await send(51.51, -0.129)
   assert.equal(await page.evaluate(() => window.words.length), 3)
   assert.match(await page.evaluate(() => window.words.at(-1)[1]), /metres.*Turn left/)
+  await send(51.51, -0.126)
+  await send(51.51005, -0.126)
+  const spoken = await page.evaluate(() => window.words.length)
+  await send(51.51, -0.12602)
+  await send(51.51004, -0.126)
+  assert.equal(await page.evaluate(() => window.words.length), spoken)
+  assert.match(await el('guide-turn').innerText(), /Arrive at Town Hall/)
   await send(51.516, -0.13)
   assert.equal(await count(), 0)
   assert.equal(await el('guide-auto').getAttribute('aria-pressed'), 'false')
@@ -254,6 +261,37 @@ try {
   assert.equal(await count(), 5)
   assert.ok(await el('guide-auto').isHidden())
   assert.ok(await el('guide-reroute').isHidden())
+  await click('guide-close')
+  await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
+  // A sparse update may jump across a short leg between two junctions.
+  await page.evaluate(async () => {
+    const { openJourney } = await import('./journey.js')
+    openJourney({
+      version: 1,
+      name: 'Town Hall',
+      mode: 'cycle',
+      path: [
+        [51.51, -0.13],
+        [51.51, -0.126],
+        [51.51006, -0.126],
+        [51.51006, -0.12],
+      ],
+      steps: [
+        { index: 0, text: 'Head east.', minutes: 1 },
+        { index: 1, text: 'Turn left.', minutes: 0.02 },
+        { index: 2, text: 'Turn right onto High Street.', minutes: 2 },
+        { index: 3, text: 'Arrive.', minutes: 0 },
+      ],
+    })
+  })
+  await click('guide-voice')
+  await start()
+  await send(51.51, -0.1265)
+  assert.match(await el('guide-turn').innerText(), /Turn left\..*Then.*7 m.*Turn right onto High Street\./s)
+  assert.match(await page.evaluate(() => window.words.at(-1)[1]), /Turn left\. Then in 7 metres, Turn right/)
+  await shot('junction')
+  await send(51.51006, -0.1258)
+  assert.doesNotMatch(await el('guide-turn').innerText(), /Then/)
   await click('guide-close')
   assert.deepEqual(errors, [])
   assert.deepEqual(leaked, [])
