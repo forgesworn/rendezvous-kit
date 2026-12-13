@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../map-kit"
+out=rust/target
+(cd rust && cargo build --release && SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --release --target aarch64-apple-ios)
+ndk=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.1.12297006}
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang"
+(cd rust && cargo build --release --target aarch64-linux-android)
+cat > "$out/main.swift" <<'END'
+var count=0
+while let line=readLine(){
+ let s=line.split(separator:" ")
+ let v=ForgeMapKit.tileAt(Double(s[0])!,Double(s[1])!,Int32(s[2])!)!
+ precondition(v.x==Int(s[3])! && v.y==Int(s[4])!)
+ count+=1
+}
+precondition(ForgeMapKit.tileAt(91,0,2)==nil)
+print(count)
+END
+swiftc -I mobile mobile/MapKit.swift "$out/main.swift" "$out/release/libforgesworn_map.a" -o "$out/swift-check"
+sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+swiftc -sdk "$sdk" -target arm64-apple-ios15.0 -I mobile -module-name ForgeMaps -emit-library mobile/MapKit.swift "$out/aarch64-apple-ios/release/libforgesworn_map.a" -o "$out/libForgeMaps.dylib"
+cat > "$out/Test.kt" <<'END'
+import dev.forgesworn.map.MapKit
+fun main() {
+ var count=0
+ generateSequence(::readlnOrNull).forEach { line ->
+ val s=line.split(" ")
+ val v=MapKit.tileAt(s[0].toDouble(),s[1].toDouble(),s[2].toInt())
+ check(v==Pair(s[3].toInt(),s[4].toInt()))
+ count++
+ }
+ check(runCatching {MapKit.tileAt(91.0,0.0,2)}.isFailure)
+ println(count)
+}
+END
+kotlinc mobile/MapKit.kt "$out/Test.kt" -include-runtime -d "$out/map-check.jar"
+cd ..
+node scripts/map-conformance.mjs --mobile
+dest=artifacts/map-kit-mobile
+mkdir -p "$dest/ios-arm64" "$dest/android-arm64-v8a"
+cp map-kit/rust/target/aarch64-apple-ios/release/libforgesworn_map.a map-kit/mobile/map.h map-kit/mobile/module.modulemap map-kit/mobile/MapKit.swift "$dest/ios-arm64/"
+cp map-kit/rust/target/aarch64-linux-android/release/libforgesworn_map.so map-kit/mobile/MapKit.kt "$dest/android-arm64-v8a/"
+cp map-kit/LICENSE map-kit/README.md map-kit/vectors.json "$dest/"
+COPYFILE_DISABLE=1 tar -C artifacts -czf artifacts/map-kit-mobile-0.1.0.tar.gz map-kit-mobile

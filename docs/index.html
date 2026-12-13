@@ -21,26 +21,30 @@
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="leaflet/leaflet.css" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="meet.css" />
   </head>
   <body>
     <a class="skip" href="#planner">Skip to planner</a>
     <header class="wrap">
       <a class="brand" href="#"><img src="mark.svg" alt="" width="37" height="37" />rendezvous-kit</a>
-      <nav><a href="#planner">Planner</a><a href="#showcase">Showcase</a><a href="#build">Developers</a></nav>
+      <nav>
+        <a id="planner-nav" href="#planner">Planner</a><a href="#showcase">Examples</a
+        ><a href="#build">Developers</a>
+      </nav>
       <a class="outline" href="https://github.com/forgesworn/rendezvous-kit">GitHub ↗</a>
     </header>
     <main>
       <section class="intro wrap">
         <div class="story">
-          <p class="overline"><span class="star">✳</span> Group travel · Local and live routes</p>
+          <p class="overline"><span class="star">✳</span> Your group · Your map · No sign-up</p>
           <h1>Meet in<br />the <em>middle.</em></h1>
           <p class="summary">
-            Find a place that works for everyone. Compare journeys by foot, bike or car and see who travels
-            furthest.
+            Add your starting points, compare travel times and find a café, park or pub that works for
+            everyone.
           </p>
           <div class="actions">
-            <a href="#planner" class="primary">Try the planner <span>↓</span></a>
-            <a href="#showcase" class="text-link">See examples ↗</a>
+            <a id="start" href="#planner" class="primary">Plan a rendezvous <span>↓</span></a>
+            <button id="start-here" class="text-link">◎ Start near me</button>
           </div>
         </div>
         <div class="art">
@@ -168,69 +172,136 @@
         <div class="section-head">
           <h2>Where shall we meet?</h2>
           <div class="tabs">
-            <button id="show" aria-pressed="true">Showcase</button
-            ><button id="custom" aria-pressed="false">Your group</button>
+            <button id="custom" aria-pressed="true">Your group</button
+            ><button id="show" aria-pressed="false">Examples</button>
           </div>
         </div>
-        <div class="desk">
+        <div id="arrival" role="status" hidden></div>
+        <div class="desk" id="desk">
           <div class="map-frame">
+            <div id="basemap" aria-hidden="true"></div>
             <div id="map" aria-label="Map of starting points and candidate venues"></div>
             <div class="layers">
               <button id="extent" aria-label="Fit all points" title="Fit all points">⌖</button
-              ><button id="zones" aria-pressed="true">Travel areas</button
-              ><button id="tiles" aria-pressed="true">Streets</button>
+              ><button id="zones" aria-pressed="true">Reach</button
+              ><button id="tiles" aria-pressed="false" title="Show or hide street maps">Streets</button
+              ><button id="expand" aria-label="Expand map" title="Full screen" aria-pressed="false">⛶</button>
+            </div>
+            <div id="credits" hidden>
+              <span id="provider-credit"
+                ><a href="https://openfreemap.org">OpenFreeMap</a> ·
+                <a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
+              ><a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
             <div class="key"><span>◆</span> <span id="map-title"></span></div>
           </div>
-          <aside>
-            <div id="sample">
-              <label for="scenario">Sample journey</label>
-              <div class="switch">
-                <select id="scenario"></select
-                ><button id="back" aria-label="Previous scenario">←</button
-                ><button id="forward" aria-label="Next scenario">→</button>
+          <aside id="sheet">
+            <button id="handle" aria-expanded="true">Plan &amp; results</button>
+            <div id="controls">
+              <div id="group-tools" class="row">
+                <span class="dot" id="mode-label">On this device</span
+                ><button id="settings">Maps &amp; offline</button>
               </div>
-              <p id="description"></p>
-              <div class="minute-row">
-                <label for="budget">Time limit</label><output id="budget-value"></output>
+              <div id="sample">
+                <label for="scenario">Sample journey</label>
+                <div class="switch">
+                  <select id="scenario"></select
+                  ><button id="back" aria-label="Previous scenario">←</button
+                  ><button id="forward" aria-label="Next scenario">→</button>
+                </div>
+                <p id="description"></p>
+                <div class="minute-row">
+                  <label for="budget">Time limit</label><output id="budget-value"></output>
+                </div>
+                <input type="range" min="1" max="120" id="budget" value="15" />
               </div>
-              <input type="range" min="1" max="120" id="budget" value="15" />
+              <div id="group">
+                <div class="row">
+                  <label for="where">Where are you coming from?</label><button id="clear">Reset</button>
+                </div>
+                <div class="switch search">
+                  <input
+                    id="where"
+                    type="search"
+                    placeholder="Town, postcode or address"
+                    autocomplete="off"
+                    maxlength="140"
+                  /><button id="locate" aria-label="Use my location" title="Add my location">◎</button>
+                </div>
+                <div id="matches"></div>
+                <div class="links">
+                  <button id="online">Search online ↗</button><button id="manual">Coordinates</button>
+                </div>
+                <div class="switch" id="advanced" hidden>
+                  <input
+                    id="coords"
+                    aria-label="Latitude, longitude or geohash"
+                    placeholder="lat, lon or geohash"
+                  /><button id="add">Add</button>
+                </div>
+                <p id="guidance" role="status">
+                  Search a town offline or tap the map. Add up to five people.
+                </p>
+                <div id="people"></div>
+                <div class="row" id="plus">
+                  <button id="more">＋ Add traveller</button
+                  ><a href="#together" id="invite-link">Invite friends ↓</a>
+                </div>
+                <details id="precision">
+                  <summary>Travel limits &amp; privacy</summary>
+                  <p>
+                    Set minutes per person. A higher weight gives a journey more influence. Public transport
+                    is a rough estimate unless a timetable is connected.
+                  </p>
+                  <label class="check"
+                    ><input type="checkbox" id="coarse" /> Approximate starts (up to 6 geohash
+                    characters)</label
+                  >
+                  <label class="check"
+                    ><input type="checkbox" id="cautious" /> Use the longer end of estimated time
+                    ranges</label
+                  >
+                </details>
+                <div id="discover" hidden>
+                  <label for="kind">Where shall we go?</label>
+                  <div class="switch">
+                    <select id="kind">
+                      <option value="cafe,restaurant,pub">Food &amp; drink</option>
+                      <option value="cafe">Cafés</option>
+                      <option value="restaurant">Restaurants</option>
+                      <option value="pub,bar">Pubs &amp; bars</option>
+                      <option value="park,garden,playground">Parks &amp; gardens</option>
+                      <option value="museum,library,theatre,attraction,cinema">Things to do</option>
+                      <option value="station,bus_station,railway_station">Stations</option>
+                    </select>
+                    <button id="find">Find places</button>
+                  </div>
+                  <div class="links">
+                    <button id="pin" aria-pressed="false">＋ Pin a place</button
+                    ><button id="roads">Check real routes</button>
+                  </div>
+                  <div id="lookup" role="status"></div>
+                </div>
+              </div>
+              <label for="fairness">What matters most?</label>
+              <select id="fairness">
+                <option value="min_max">Shortest longest journey</option>
+                <option value="min_total">Least total travel</option>
+                <option value="min_variance">Most equal journeys</option>
+              </select>
+              <p id="hint"></p>
+              <div id="status" role="status">Loading examples…</div>
+              <div id="results"></div>
+              <div id="destination" hidden>
+                <h3 id="picked"></h3>
+                <div id="metadata"></div>
+                <div class="links">
+                  <button id="directions">Directions ↗</button><button id="confirm">Choose this place</button>
+                </div>
+                <div id="steps"></div>
+              </div>
+              <button id="adapt" class="wide">Edit these starting points →</button>
             </div>
-            <div id="group" hidden>
-              <div class="row"><b>Travellers</b><button id="clear">Start over</button></div>
-              <p>
-                Tap the map to add people, or drag their pins. Set each time limit in minutes. Raise the
-                weight to give a traveller more influence.
-              </p>
-              <div id="people"></div>
-              <div class="switch">
-                <input
-                  id="coords"
-                  aria-label="Latitude, longitude or geohash"
-                  placeholder="lat, lon or geohash"
-                /><button id="add">Add</button>
-              </div>
-              <label class="check"
-                ><input type="checkbox" id="coarse" /> Use approximate starts (up to 6 characters)</label
-              >
-              <label class="check"
-                ><input type="checkbox" id="cautious" /> Use the longer end of estimated time ranges</label
-              >
-              <p>
-                Local estimates use straight lines. Roads, service times and barriers can change actual
-                journeys.
-              </p>
-            </div>
-            <label for="fairness">What matters most?</label>
-            <select id="fairness">
-              <option value="min_max">Shortest longest journey</option>
-              <option value="min_total">Least total travel</option>
-              <option value="min_variance">Most equal journeys</option>
-            </select>
-            <p id="hint"></p>
-            <div id="status" role="status">Loading examples…</div>
-            <div id="results"></div>
-            <button id="adapt" class="wide">Edit these starting points →</button>
           </aside>
         </div>
         <section class="insights" aria-label="Journey comparison">
@@ -251,10 +322,10 @@
           <div id="comparison"></div>
         </section>
         <div class="caption-row">
-          <p>
-            Street tiles load from OpenStreetMap. Switch streets off to keep subsequent map changes local.
-          </p>
-          <a href="live.html">Live routing &amp; venue search ↗</a>
+          <p id="map-note" role="status">Local map · Street maps and live searches are optional.</p>
+          <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> ·
+          <a href="https://www.openstreetmap.org/fixthemap">Report a map error</a> ·
+          <a href="https://www.geonames.org/">GeoNames</a>
         </div>
       </section>
       <section class="wrap" id="together">
@@ -263,20 +334,76 @@
             <p class="overline">Geohash Kit × Rendezvous Kit</p>
             <h2>Share an area,<br /><em>keep your pin.</em></h2>
             <p>
-              Try a group plan with approximate starts. Each person shares up to six geohash characters, a
-              travel mode, time limit and weight. People with the link can see those areas.
+              Invite people to add their own starting area, travel preferences and vote. Send the encrypted
+              invitation in a private chat. Anyone with the complete link can read it.
             </p>
-            <button class="primary" id="make-local">Try a private group →</button>
+            <button class="primary" id="invite">Copy invitation ↗</button>
+            <button id="make-local">Use approximate starts</button>
+            <div id="invited" role="status"></div>
+            <div id="invite-qr"></div>
           </div>
           <div class="ballot">
             <div class="row">
-              <strong>Group shortlist</strong><button id="share-plan">Copy plan link ↗</button>
+              <strong>Group shortlist</strong><button id="share-plan">Plain area link ↗</button>
             </div>
             <p>
-              Vote together on this screen. Votes stay here. Shared links reopen the plan with street tiles
-              off.
+              Vote here or collect encrypted replies. The plain plan link above includes approximate starts
+              and travel settings only. Invitations also include shortlisted destinations and votes.
             </p>
             <div id="votes"></div>
+            <div id="response" hidden>
+              <label for="my-person">My new traveller</label
+              ><select id="my-person"></select>
+              <label for="my-vote">My vote</label
+              ><select id="my-vote"></select>
+              <button class="wide" id="reply">Copy encrypted reply</button
+              ><output id="replied" role="status"></output>
+            </div>
+            <details id="collect">
+              <summary>Collect replies</summary>
+              <p>
+                Keep this tab open. Paste each reply from your chat to add that person's approximate start and
+                vote. Copy a fresh invitation to share the updated group.
+              </p>
+              <div class="switch">
+                <input
+                  id="incoming"
+                  autocomplete="off"
+                  aria-label="Encrypted reply"
+                  placeholder="Paste a reply"
+                /><button id="merge">Add</button>
+              </div>
+              <output id="merged" role="status"></output>
+            </details>
+            <details id="sync">
+              <summary>Sync through your own relay</summary>
+              <p>
+                Optional. Use the same independent relay as your group. It sees IPs, timing and encrypted
+                messages. Connect after opening or creating an invitation. Reply codes work without a relay.
+              </p>
+              <div class="switch">
+                <input
+                  type="url"
+                  id="relay"
+                  placeholder="https://…"
+                  aria-label="Group relay URL"
+                  autocomplete="off"
+                /><button id="connect">Connect</button>
+              </div>
+              <output id="sync-status" role="status"></output>
+            </details>
+            <div id="decision">
+              <label for="when">Meet on · your local time</label><input type="datetime-local" id="when" />
+              <button id="finalise" class="wide">Confirm selected place &amp; time</button>
+              <output id="meeting" role="status"></output>
+              <div id="confirmed" hidden>
+                <div class="links">
+                  <a id="calendar" download="rendezvous.ics">Add to calendar ↓</a
+                  ><button id="send-meeting">Copy meeting link</button>
+                </div>
+                <a id="navigate" target="_blank" rel="noreferrer">Open destination in OpenStreetMap ↗</a>
+              </div>
+            </div>
             <output id="vote-total"></output>
             <details id="personal">
               <summary>Estimate my own journey</summary>
@@ -342,8 +469,79 @@
     <footer class="wrap">
       <a class="brand" href="#"><img width="30" height="30" src="mark.svg" alt="" />rendezvous-kit</a
       ><span>© 2026 The Crypto Donkey</span><a href="https://www.npmjs.com/package/rendezvous-kit">npm ↗</a
-      ><a href="https://forgesworn.github.io/geohash-kit/">geohash-kit ↗</a><a href="credits.txt">Credits</a>
+      ><a href="https://forgesworn.github.io/geohash-kit/">geohash-kit ↗</a
+      ><a href="https://github.com/forgesworn/rendezvous-kit/tree/main/map-kit">Map Kit</a
+      ><a href="credits.txt">Credits</a><a href="data.html">Data &amp; privacy</a
+      ><a href="https://github.com/forgesworn/rendezvous-kit/security/policy">Contact</a>
     </footer>
+    <dialog id="options">
+      <form method="dialog">
+        <div class="row">
+          <h2>Maps &amp; offline</h2>
+          <button class="close" aria-label="Close settings">×</button>
+        </div>
+      </form>
+      <div class="row"><b>Map colours</b><button id="night" aria-pressed="false">Night map</button></div>
+      <button id="private" class="wide">Use local map and estimates</button>
+      <h3>Offline street maps</h3>
+      <p>
+        Try Harrogate or load a Protomaps vector archive. Save the planner and one map on this device for
+        offline use. Saving replaces the previous map.
+      </p>
+      <div class="links">
+        <button id="town">Load Harrogate · 3.3 MB</button
+        ><a href="map/harrogate.pmtiles" download>Download ↓</a>
+      </div>
+      <label for="archive">Open a .pmtiles file</label><input type="file" id="archive" accept=".pmtiles" />
+      <div class="links">
+        <button id="save">Save offline</button><button id="load">Open saved</button
+        ><button id="forget">Delete saved</button>
+      </div>
+      <output id="stored" role="status"></output>
+      <details>
+        <summary>Get this area from your server</summary>
+        <p>
+          Your Flock-compatible extractor receives the displayed map bounds. Zoom into a town before
+          requesting an archive.
+        </p>
+        <input
+          type="url"
+          id="extractor"
+          aria-label="Map extractor URL"
+          placeholder="https://…/api/extract"
+        /><button id="extract" class="wide">Fetch this area</button>
+      </details>
+      <details id="providers">
+        <summary>Live services</summary>
+        <p>
+          Each action names what will be shared. Use the public demos for occasional searches only. You can
+          set your own endpoints here for this session.
+        </p>
+        <label for="photon">Address lookup · Photon</label
+        ><input type="url" id="photon" value="https://photon.komoot.io/api/" />
+        <label for="valhalla">Routing · Valhalla</label
+        ><input type="url" id="valhalla" value="https://valhalla1.openstreetmap.de" />
+        <label for="overpass">Optional detailed venue source · Overpass</label
+        ><input type="url" id="overpass" placeholder="Default uses OpenFreeMap vector tiles" />
+        <label for="transit">Timetable · OpenTripPlanner GraphQL</label
+        ><input type="url" id="transit" placeholder="Your OTP GTFS endpoint" />
+        <label for="streets">Map · OpenMapTiles TileJSON</label
+        ><input type="url" id="streets" value="https://tiles.openfreemap.org/planet" />
+      </details>
+      <p>
+        External services can see your IP address.
+        <a href="data.html" target="_blank">Data &amp; privacy ↗</a>
+      </p>
+    </dialog>
+    <dialog id="consent">
+      <form method="dialog">
+        <h2 id="action"></h2>
+        <p id="disclosure"></p>
+        <div class="links">
+          <button value="no">Cancel</button><button class="primary" value="yes">Continue</button>
+        </div>
+      </form>
+    </dialog>
     <script src="leaflet/leaflet.js"></script>
     <script type="module" src="planner.js"></script>
   </body>

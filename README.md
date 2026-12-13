@@ -12,7 +12,7 @@
 [![Nostr](https://img.shields.io/badge/Nostr-Zap%20me-purple)](https://primal.net/p/npub1mgvlrnf5hm9yf0n5mf9nqmvarhvxkc6remu5ec3vf8r0txqkuk7su0e7q2)
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/TheCryptoDonkey?logo=githubsponsors&color=ea4aaa&label=Sponsor)](https://github.com/sponsors/TheCryptoDonkey)
 
-**[Live Demo →](https://forgesworn.github.io/rendezvous-kit)**
+**[Plan a rendezvous →](https://forgesworn.github.io/rendezvous-kit)**
 
 [![An illustrated map with three travellers meeting for coffee](https://raw.githubusercontent.com/forgesworn/rendezvous-kit/main/docs/preview.jpg)](https://forgesworn.github.io/rendezvous-kit/)
 
@@ -316,18 +316,27 @@ Runnable examples in [`examples/`](./examples/):
 
 Run any example with `npx tsx examples/<name>.ts`.
 
-## Running the showcase
+## Plan your own rendezvous
 
-Run `npm run demo` with Node.js 18 or newer and open http://127.0.0.1:48162/.
-The planner has eight British examples and four international trips calculated locally.
-Compare fairness strategies, move the time limit or play back a journey. Group links and
-QR codes include approximate geohashes (up to six characters), modes, limits, weights,
-sample ID and scoring settings in the URL fragment. Anyone with the link can read them.
-Votes and personal estimates stay on the page. Nostr tags are a local preview.
-Opening a shared plan starts with streets off. Street tiles load from
-OpenStreetMap and can be switched off. The separate live route studio sends requests
-to the services it names. For library changes run `npm ci` and `npm run build:demo`.
-CI checks that the browser modules match the compiled sources and locked dependency.
+Open the [planner](https://forgesworn.github.io/rendezvous-kit/#planner) or run `npm run demo` and visit http://127.0.0.1:48162/. No account is needed. Choose **Your group**, enter towns, add a device location or pin two to five starts. Set a mode, minutes and weight for each person. Drag the suggested centre, find places nearby and compare the shortlist. **Examples** keeps all twelve trips separate.
+
+The town index, direct-line estimates and saved area work locally. The **Streets**, **Search online**, **Find places** and **Check real routes** actions explain any external requests. Unknown access and opening times are labelled. Routes use the top five local candidates and can change their order. Timetables need an OpenTripPlanner GTFS GraphQL endpoint supporting `planConnection`. Without one, transit is an estimate. The directions view animates returned road geometry at average speed. Travel areas are always estimates for a custom group.
+
+**Copy invitation** creates a fresh encrypted session. Share its link or QR in a private chat. Each friend adds themselves, chooses a vote and sends an encrypted reply code. Paste each code under **Collect replies** in the original tab. Send an updated invitation after everyone has replied. Choose a destination and a local time to create a calendar event and a destination-only link. The QR and link carry the key. Anyone who has them can participate. See [what gets shared](https://forgesworn.github.io/rendezvous-kit/data.html).
+
+### Optional private relay
+
+The client has no default relay. For a local test run `ORIGIN=http://127.0.0.1:48162 node examples/room.mjs`. Both participants can enter `http://127.0.0.1:48168` under **Sync through your own relay** after creating or opening the same invitation. Leave both tabs open. Copying a reply also sends it to the organiser. Confirmation sends the destination and time back. The relay retains ciphertext in memory for up to one hour from the first packet, with 32 packets per room and 128 rooms. No durable delivery or identity verification is provided. A relay can drop or replay packets. The client rejects repeated response tokens within a session. A holder of the shared secret can write to the group.
+
+For private hosting use the planner origin without a path, keep the relay bound to loopback and put TLS, admission control and rate limits at your own ingress. CORS alone does not control access. Invitees must choose to connect. Keep using manual codes if you have no independent operator.
+
+### Maps and development
+
+[Map Kit](./map-kit) supplies a zero-dependency ESM core, Rust/Wasm projection, Swift and Kotlin bindings, optional local storage and day/night styles. [Download Map Kit 0.1.0](https://github.com/forgesworn/rendezvous-kit/releases/tag/map-kit-v0.1.0). The planner loads MapLibre and PMTiles only for detailed maps. Open **Maps & offline** and load Harrogate or your own Protomaps vector archive. Select **Save offline**. Reopen the site offline and choose **Open saved**. One archive is stored per browser origin. Use **Delete saved** to remove it. A Flock-compatible extractor accepts a POST of `{bbox:[west,south,east,north],maxzoom:15}` and returns a PMTiles body. Split date-line areas before extraction.
+
+The default town list is an abridged GeoNames cities15000 snapshot and coastlines are Natural Earth 110m. Rebuild with `python3 scripts/cities.py cities15000.zip ne_110m_land.geojson`. The credited Harrogate archive was extracted for bounds -1.62,53.94,-1.46,54.04 and zooms 0–15. See [credits](./docs/credits.txt). The live defaults are for occasional, user-initiated queries. Configure your own Photon, Valhalla, OpenMapTiles and optional Overpass and timetable servers for sustained use. Keep map tiles on the same origin as their TileJSON.
+
+Run `npm ci`, `npm run build:demo`, `npm test`, `npm run typecheck` and `npm run check:map`. Set `PLAYWRIGHT_MODULE` to a Playwright ESM entry point with Chromium installed and run `npm run check:browser`. The automated checks use local fixtures. `node scripts/check-live.mjs` is a manual network smoke test with public landmarks. The offline cache revision is generated from local assets by `node scripts/offline.mjs` after changes. Run `npm run pack:standalone` for the independent routing and map packages.
 
 ## Guides
 

@@ -7,7 +7,9 @@ rendezvous-kit makes outbound HTTP requests to:
 - **Your routing engine** (Valhalla, ORS, GraphHopper, or OSRM) — the URL you configure
 - **Overpass API** (`https://overpass-api.de/api/interpreter`) — for venue search
 
-No data is sent to any other service. There is no telemetry, analytics, or tracking.
+The offline engine skips default venue requests. Callers may supply their own providers. The library has no telemetry.
+
+The separately hosted [planner](./docs/data.html) uses local estimates by default. It offers opt-in connections to map, address, route and venue providers and an optional user-configured room relay. Invitations contain a shared decryption key. Treat the entire link as sensitive. The organiser and participants share a capability, not an authenticated identity. Use an independent private channel to verify who is participating.
 
 ## API Keys
 

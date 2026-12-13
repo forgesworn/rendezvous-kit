@@ -1,3 +1,9 @@
+import { installMap, nearby, endpoint, permission } from './maps.js'
+import { mapControls, placeControls } from './controls.js'
+import { routeAt } from './map/index.js'
+import { midpointFromCoordsMulti } from './lib/geohash/core.js'
+import { liveEngine, details, showDestination } from './services.js'
+import { collaboration } from './together.js'
 import { internationalTrips, localArea } from './international.js'
 import { createGTagLadder } from './lib/geohash/nostr.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -5,6 +11,7 @@ import {
   OfflineEngine,
   CachedEngine,
   rankVenues,
+  assessVenues,
   findRendezvous,
   computeFairnessScore,
   compareJourneys,
@@ -98,14 +105,14 @@ for (const [i, rider] of riders.entries()) {
 const map = L.map('map', { scrollWheelZoom: false, zoomControl: false, zoomAnimation: false, zoomSnap: 0.25 })
 window._map = map
 L.control.zoom({ position: 'topright' }).addTo(map)
-const street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-})
+map.setView([24, 4], 1.5, { animate: false })
+const basemap = installMap(map)
+const collapse = mapControls(map, fit)
+const clearSearch = placeControls(add, () => custom)
 const markers = L.layerGroup().addTo(map)
 const journeys = L.layerGroup().addTo(map)
 const zones = L.layerGroup().addTo(map)
-const layerToggles = { tiles: street, zones }
+const layerToggles = { zones }
 for (const [id, layer] of Object.entries(layerToggles)) {
   $(id).onclick = () => {
     const enabled = $(id).getAttribute('aria-pressed') !== 'true'
@@ -114,14 +121,21 @@ for (const [id, layer] of Object.entries(layerToggles)) {
     else map.removeLayer(layer)
   }
 }
-new IntersectionObserver(([entry], observer) => {
-  if (entry.isIntersecting) {
-    if ($('tiles').getAttribute('aria-pressed') === 'true') street.addTo(map)
-    observer.disconnect()
-  }
-}).observe($('map'))
-
-if (new URLSearchParams(location.hash.slice(1)).has('group')) $('tiles').setAttribute('aria-pressed', 'false')
+let candidates = [],
+  pinned = false,
+  action,
+  routed = false,
+  paths = [],
+  savedGroup = null,
+  routesRequest,
+  votes = new Map()
+const lines = []
+const destinationId = (v) =>
+  v.venueType === 'centroid' ? 'centre|' + sharedHash(v) : [v.lat, v.lon, v.name].join('|')
+const empty = { id: '', venues: [], venueTypes: [] }
+function keepGroup() {
+  if (custom) savedGroup = { points, candidates, sample, votes }
+}
 const ids = [
   'bristol',
   'london',
@@ -164,6 +178,10 @@ function participant(p) {
   return { ...(hash ? { geohash: hash } : { lat, lon }), label, mode, maxTimeMinutes, weight: p.weight ?? 1 }
 }
 function changeTo(index) {
+  keepGroup()
+  candidates = []
+  votes = new Map()
+  clearSearch()
   sample = trips[(index + trips.length) % trips.length]
   $('scenario').selectedIndex = trips.indexOf(sample)
   budget = sample.maxTimeMinutes
@@ -175,19 +193,48 @@ function changeTo(index) {
 }
 function setView(edit) {
   custom = edit
+  setPin(false)
+  $('sheet').scrollTop = 0
   $('sample').hidden = edit
   $('group').hidden = !edit
   $('adapt').hidden = edit
   toggle('show', !edit)
   toggle('custom', edit)
   if (edit) renderPeople()
-  update(true)
+  $('discover').hidden = !edit || points.length < 2
+  return update(true)
 }
-$('show').onclick = () => changeTo(trips.indexOf(sample))
-$('custom').onclick = $('adapt').onclick = () => setView(true)
+$('show').onclick = () => changeTo(Math.max(0, trips.indexOf(sample)))
+function openGroup() {
+  if (custom) return
+  const saved = savedGroup ?? { points: [], candidates: [], sample: empty, votes: new Map() }
+  points = saved.points
+  candidates = saved.candidates
+  sample = saved.sample
+  votes = saved.votes
+  if (!points.length) map.setView([24, 4], 1.5)
+  setView(true)
+}
+$('custom').onclick = $('start').onclick = $('planner-nav').onclick = openGroup
+$('start-here').onclick = () => {
+  openGroup()
+  $('planner').scrollIntoView()
+  $('locate').click()
+}
+$('adapt').onclick = () => {
+  candidates = []
+  sample = empty
+  setView(true)
+}
 $('back').onclick = () => changeTo(trips.indexOf(sample) - 1)
 $('forward').onclick = () => changeTo(trips.indexOf(sample) + 1)
 $('scenario').onchange = () => changeTo($('scenario').selectedIndex)
+$('when').addEventListener('change', () => {
+  if (custom && points.some((p) => p.mode === 'public_transit')) update()
+})
+$('private').addEventListener('click', () => {
+  if (custom) update()
+})
 $('fairness').onchange = () => update()
 $('coarse').onchange = () => update(true)
 $('cautious').onchange = () => update()
@@ -201,21 +248,36 @@ function setBudget(next) {
 }
 $('clear').onclick = () => {
   points = []
+  candidates = []
+  sample = empty
+  votes.clear()
+  savedGroup = null
+  setPin(false)
+  clearSearch()
+  $('coords').value = ''
+  $('arrival').hidden = true
+  group.reset()
+  basemap.close()
+  map.setView([24, 4], 1.5)
   engine.clear()
   renderPeople()
   update()
 }
-function add(lat, lon, geohash) {
+function add(lat, lon, geohash, origin) {
   if (points.length >= 5) return
   const label = 'ABCDE'.split('').find((key) => !points.some((p) => p.label[0] === key))
-  points.push({ lat, lon, geohash, label, mode: 'walk', maxTimeMinutes: 30 })
+  points.push({ lat, lon, geohash, label, origin, mode: 'walk', maxTimeMinutes: 30 })
   renderPeople()
   update(true)
 }
 map.on('click', (e) => {
   if (custom) {
     const { lat, lng } = e.latlng.wrap()
-    add(lat, lng)
+    if (pinned) {
+      pinPlace(lat, lng)
+      return
+    }
+    add(lat, lng, undefined, 'Map pin')
   }
 })
 $('add').onclick = () => {
@@ -241,6 +303,11 @@ $('coords').onkeydown = (e) => {
 }
 function renderPeople() {
   $('people').replaceChildren()
+  for (const id of ['where', 'more', 'locate', 'online']) $(id).disabled = points.length >= 5
+  $('invite-link').hidden = !points.length
+  $('discover').hidden = points.length < 2
+  if (points.length < 2) setPin(false)
+  group.people(points)
   $('add').disabled = points.length >= 5
   $('coords').disabled = points.length >= 5
   for (const [i, p] of points.entries()) {
@@ -278,29 +345,36 @@ function renderPeople() {
     const input = el.querySelector('input')
     input.value = p.maxTimeMinutes
     input.onchange = () => {
-      p.maxTimeMinutes = Math.max(1, Math.min(1440, +input.value || 1))
+      p.maxTimeMinutes = Math.max(1, Math.min(1440, Math.round(+input.value || 1)))
       input.value = p.maxTimeMinutes
       update()
     }
     el.querySelector('button').onclick = () => {
+      votes.delete(p)
       points.splice(i, 1)
       renderPeople()
       update()
     }
-    $('people').append(el)
+    const who = document.createElement('div')
+    who.className = 'who'
+    who.textContent = p.origin || p.geohash || 'Traveller ' + p.label
+    const unit = document.createElement('span')
+    unit.textContent = 'Minutes · weight'
+    who.append(unit)
+    $('people').append(who, el)
   }
 }
 
 function showAreas(isochrones, overlap) {
   for (const [i, p] of isochrones.entries()) {
     L.geoJSON(geometry(p), {
-      style: { color: colours[i], fillOpacity: 0.065, opacity: 0.7, weight: 1.7 },
+      style: { color: colours[i], fillOpacity: 0.04, opacity: 0.7, weight: 1.7 },
       interactive: false,
     }).addTo(zones)
   }
   for (const p of overlap)
     L.geoJSON(geometry(p), {
-      style: { color: '#184536', weight: 2, fillOpacity: 0.15, dashArray: '5 4' },
+      style: { color: '#184536', weight: 2, fillOpacity: 0.08, dashArray: '5 4' },
       interactive: false,
     }).addTo(zones)
 }
@@ -334,28 +408,36 @@ function drawPeople() {
     if (custom)
       marker.on('dragend', () => {
         const { lat, lng } = marker.getLatLng().wrap()
-        Object.assign(p, { lat, lon: lng, geohash: undefined })
+        Object.assign(p, { lat, lon: lng, geohash: undefined, origin: 'Map pin' })
+        renderPeople()
         update()
       })
   })
 }
 
 function choose(i) {
+  routesRequest?.abort()
+  paths = []
+  lines.length = 0
   selected = i
   $('personal-result').textContent = ''
   resetPlayer()
   explain()
   journeys.clearLayers()
   const best = ranked[i]
+  $('destination').hidden = !best || !custom
   if (!best) return
+  if (custom) showDestination(best.venue)
+  group.selected(best.venue)
   document
     .querySelectorAll('.result')
     .forEach((button, j) => button.setAttribute('aria-pressed', String(i === j)))
-  $('map-title').textContent = best.venue.name + ' · ' + (custom ? 'Local estimate' : 'Sample times')
+  $('map-title').textContent =
+    best.venue.name + ' · ' + (routed ? 'Live times' : custom ? 'Local estimate' : 'Sample times')
   for (const [j, p] of points.entries()) {
     const hash = participant(p).geohash
     const from = hash ? decode(hash) : p
-    L.polyline([ll(from), ll(best.venue)], {
+    lines[j] = L.polyline([ll(from), ll(best.venue)], {
       color: colours[j],
       weight: 3.5,
       dashArray: '7 8',
@@ -370,10 +452,20 @@ function choose(i) {
       iconSize: [size, size],
       html: '<div class="spot ' + (j === selected ? 'winner' : '') + '">' + (j + 1) + '</div>',
     })
-    const marker = L.marker(ll(v), { icon, title: v.name, zIndexOffset: j === selected ? 500 : 0 }).addTo(
-      journeys,
-    )
-    marker.bindTooltip(v.name)
+    const marker = L.marker(ll(v), {
+      icon,
+      title: v.name,
+      draggable: custom,
+      zIndexOffset: j === selected ? 500 : 0,
+    }).addTo(journeys)
+    const tooltip = document.createElement('span')
+    tooltip.textContent = v.name
+    marker.bindTooltip(tooltip)
+    if (custom)
+      marker.on('dragend', () => {
+        const { lat, lng } = marker.getLatLng().wrap()
+        pinPlace(lat, lng)
+      })
     marker.on('click', () => choose(j))
   }
 }
@@ -392,7 +484,7 @@ function renderResults() {
       ' ' +
       s.fairnessScore.toFixed(1) +
       ' min</small></span>'
-    b.querySelector('b').textContent = s.venue.name
+    b.querySelector('b').textContent = s.venue.name + (s.feasible === false ? ' · over limit' : '')
     for (const [j, [name, t]] of Object.entries(s.travelTimes).entries()) {
       const row = document.createElement('span')
       row.className = 'time'
@@ -414,7 +506,16 @@ function renderResults() {
   })
   choose(0)
 }
-async function update(refit = false) {
+async function update(refit = false, live = null) {
+  action?.abort()
+  routesRequest?.abort()
+  routed = false
+  group.selected(null)
+  action = new AbortController()
+  const signal = action.signal
+  $('lookup').textContent = ''
+  $('destination').hidden = true
+  if (custom) $('discover').hidden = points.length < 2
   const version = ++revision
   const fairness = $('fairness').value
   $('hint').textContent = strategies[fairness][1]
@@ -439,18 +540,23 @@ async function update(refit = false) {
   groupPanel()
   drawPeople()
   const participants = points.map(participant)
-  const catalogue = sample.venues.map(({ name, venueType, lat, lon }) => ({ name, venueType, lat, lon }))
+  const catalogue = (custom ? candidates : sample.venues).map(({ name, venueType, lat, lon }) => ({
+    name,
+    venueType,
+    lat,
+    lon,
+  }))
   const options = {
     participants,
     fairness,
-    venueTypes: sample.venueTypes,
+    venueTypes: custom ? [...new Set(catalogue.map((v) => v.venueType))] : sample.venueTypes,
     strategy: 'isochrone',
     uncertainty: custom && $('cautious').checked ? 'upper' : 'centre',
   }
   $('code').textContent =
     `import { OfflineEngine, findRendezvous, type PlanningOptions } from 'rendezvous-kit'
 
-// Estimate using sample places and straight-line travel times.
+// Local estimates using the current shortlist. Starting coordinates may be private.
 const options: PlanningOptions = ${JSON.stringify(options, null, 2)}
 const venues = ${JSON.stringify(catalogue, null, 2)}
 const results = await findRendezvous(new OfflineEngine(), {
@@ -461,7 +567,9 @@ console.log(results)`
   if (points.length < 2) {
     $('code').textContent = '// Add two or more starting points to generate an example.'
     $('status').textContent = 'Add at least two people to plan a meeting.'
-    if (points.length && refit) map.setView(ll(points[0]), 13)
+    if (points.length && refit) map.setView(ll(approximate(points[0])), 13)
+    if (!points.length) $('map-title').textContent = 'Add a town or drop a pin'
+    else $('map-title').textContent = 'Add another traveller'
     return
   }
   try {
@@ -474,18 +582,54 @@ console.log(results)`
       if (version !== revision) return
       const rings = areas.map((area) => localArea(area.polygon, meridian()))
       showAreas(rings, intersectPolygonsAll(rings))
-      // Use the sample venues as an optional, completely local catalogue.
-      const result = await findRendezvous(engine, {
-        ...options,
-        venueSearch: async () => catalogue,
-      })
+      const centre = await findRendezvous(engine, { ...options, venueSearch: false, signal })
       if (version !== revision) return
-      ranked = result
-      $('status').textContent = ranked.length
-        ? ranked[0].venue.venueType === 'centroid'
-          ? 'Shared area · suggested centre'
-          : 'Nearby sample venues'
-        : 'No shared destination within these limits. Increase the minutes or try a faster mode.'
+      const fallback = {
+        ...midpointFromCoordsMulti(points.map(approximate)),
+        venueType: 'centroid',
+        name: 'Suggested centre',
+      }
+      const local = centre[0]?.venue ?? fallback
+      const shortlist = candidates.length ? candidates : [local]
+      let results
+      if (live) {
+        $('lookup').textContent = 'Checking routes…'
+        try {
+          results = await assessVenues(live, shortlist, { ...options, signal })
+          if (!results.length) throw Error('No routes for the full group.')
+          routed = true
+        } catch {
+          if (version !== revision || signal.aborted) return
+          $('lookup').textContent = 'Routes unavailable for this group. Showing straight-line estimates.'
+        }
+      }
+      if (!results) results = await assessVenues(engine, shortlist, { ...options, signal })
+      if (version !== revision) return
+      ranked = results.slice(0, 5)
+      const best = ranked[0]
+      const summary = routed ? 'Live travel times' : 'Straight-line estimates'
+      $('status').textContent =
+        summary +
+        ' · ' +
+        (candidates.length
+          ? results.filter((r) => r.feasible).length + ' of ' + results.length + ' within limits'
+          : 'Drag the centre or find nearby places')
+      if (best && !best.feasible) {
+        const button = document.createElement('button')
+        button.textContent =
+          'Over limit · ' +
+          Object.entries(best.extraMinutes)
+            .map(([name, n]) => name + ' +' + n + ' min')
+            .join(', ') +
+          ' · allow more time'
+        button.onclick = () => {
+          for (const p of points)
+            p.maxTimeMinutes = Math.min(1440, p.maxTimeMinutes + (best.extraMinutes[p.label] || 0))
+          renderPeople()
+          update()
+        }
+        $('status').append(button)
+      }
     } else {
       const original = budget === sample.maxTimeMinutes
       if (original) showAreas(sample.isochrones, sample.intersection)
@@ -615,7 +759,7 @@ function seek(value) {
   for (const [i, p] of points.entries()) {
     const start = ll(approximate(p))
     const fraction = Math.min(1, time / Math.max(0.01, choice.travelTimes[p.label]))
-    const position = start.map((x, j) => x + (end[j] - x) * fraction)
+    const position = paths[i] ? routeAt(paths[i], fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
     const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(time, p.maxTimeMinutes)) / 60
     if (travellers[i]) {
       travellers[i].pin.setLatLng(position)
@@ -702,7 +846,10 @@ function explain() {
     longest +
     ' min. ' +
     times.reduce((n, t) => n + t, 0).toFixed(1) +
-    ' min in total. Playback uses direct lines and estimated reach.'
+    ' min in total. ' +
+    (paths.some(Boolean)
+      ? 'Playback follows available routes at an average speed.'
+      : 'Playback uses direct lines and estimated reach.')
   for (const [id, [label]] of Object.entries(strategies)) {
     const results = scores
       .map((r) => ({ ...r, score: computeFairnessScore(r.times, id, weights) }))
@@ -744,35 +891,45 @@ function groupPanel() {
     list.textContent = 'Choose a feasible group plan to start voting.'
     return
   }
-  const votes = new Map()
   for (const [i, p] of points.entries()) {
     const field = document.createElement('label')
     field.textContent = p.label
     const select = document.createElement('select')
     select.add(new Option('Choose a place', ''))
     for (const [j, r] of ranked.entries()) select.add(new Option(r.venue.name, String(j)))
+    const vote = ranked.findIndex((r) => destinationId(r.venue) === votes.get(p))
+    select.value = vote < 0 ? '' : String(vote)
     select.onchange = () => {
-      if (!select.value) votes.delete(i)
-      else votes.set(i, Number(select.value))
-      const tally = ranked
-        .map((r, j) => ({ name: r.venue.name, n: [...votes.values()].filter((k) => k === j).length }))
-        .sort((a, b) => b.n - a.n)
-      $('vote-total').textContent = tally
-        .filter((t) => t.n)
-        .map((t) => t.name + ' · ' + t.n)
-        .join('   /   ')
+      if (!select.value) votes.delete(p)
+      else votes.set(p, destinationId(ranked[+select.value].venue))
+      tallyVotes()
     }
     field.append(select)
     list.append(field)
   }
+  tallyVotes()
+}
+function tallyVotes() {
+  $('vote-total').textContent = ranked
+    .map(({ venue }) => ({
+      name: venue.name,
+      n: points.filter((p) => votes.get(p) === destinationId(venue)).length,
+    }))
+    .filter((t) => t.n)
+    .sort((a, b) => b.n - a.n)
+    .map((t) => t.name + ' · ' + t.n)
+    .join(' / ')
 }
 function privateMap() {
-  toggle('tiles', false)
-  map.removeLayer(street)
+  basemap.close()
   engine.clear()
 }
 $('make-local').onclick = () => {
-  if (points.length < 2 && trips.length) changeTo(0)
+  if (!custom && savedGroup?.points.length) openGroup()
+  if (!custom) {
+    sample = empty
+    candidates = []
+  }
   privateMap()
   $('coarse').checked = true
   setView(true)
@@ -873,6 +1030,207 @@ function restorePlan() {
   }
 }
 
+function revealResults() {
+  const panel = $('sheet'),
+    status = $('status')
+  if (panel.clientHeight === panel.scrollHeight) status.scrollIntoView({ block: 'center' })
+  else
+    panel.scrollTop = Math.max(
+      0,
+      status.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - 75,
+    )
+}
+function setPin(value) {
+  pinned = value
+  $('pin').setAttribute('aria-pressed', String(value))
+  $('pin').textContent = value ? 'Tap map · cancel' : '＋ Pin a place'
+  $('map').style.cursor = value ? 'crosshair' : ''
+}
+function pinPlace(lat, lon) {
+  setPin(false)
+  const venue = { name: 'Meeting pin', lat, lon, venueType: 'pin' }
+  candidates = [venue, ...candidates.filter((v) => v.venueType !== 'pin')].slice(0, 5)
+  update().then(() => {
+    const index = ranked.findIndex((r) => r.venue === venue)
+    if (index >= 0) choose(index)
+  })
+}
+$('pin').onclick = () => {
+  setPin(!pinned)
+  if (pinned && !$('desk').classList.contains('expanded')) $('map').scrollIntoView({ block: 'center' })
+}
+$('find').onclick = async () => {
+  const area = basemap.area()
+  const types = $('kind').value.split(',')
+  const centre = ranked[selected]?.venue ?? midpointFromCoordsMulti(points.map(approximate))
+  const version = revision
+  try {
+    const rich = !area && $('overpass').value.trim() ? endpoint('overpass') : null
+    if (
+      !area &&
+      !(await permission(
+        'Find nearby places?',
+        (rich || endpoint('streets')).host +
+          ' will see the search area around the suggested meeting point and your IP. Individual starts are omitted.',
+      ))
+    )
+      return
+    if (version !== revision) return
+    action.abort()
+    action = new AbortController()
+    const signal = action.signal
+    $('lookup').textContent = 'Looking for nearby places…'
+    const found = rich
+      ? await details(centre, types, rich, signal)
+      : await nearby(centre, types, area, signal)
+    signal.throwIfAborted()
+    if (!found.length) {
+      $('lookup').textContent = 'No matching places nearby. Try a different category or drag the meeting pin.'
+      return
+    }
+    const reviewed = await assessVenues(engine, found, {
+      participants: points.map(participant),
+      fairness: $('fairness').value,
+      signal,
+    })
+    signal.throwIfAborted()
+    candidates = reviewed.slice(0, 5).map((r) => r.venue)
+    await update(true)
+    if (version + 1 === revision) {
+      $('lookup').textContent =
+        found.length +
+        ' places found · ' +
+        (area ? 'saved map' : rich ? 'Overpass' : 'map data') +
+        '. Check real routes for road times.'
+      revealResults()
+    }
+  } catch (e) {
+    if (version === revision && e.name !== 'AbortError') $('lookup').textContent = e.message
+  }
+}
+$('kind').onchange = () => {
+  action?.abort()
+  $('lookup').textContent = 'Choose Find places to update the shortlist.'
+}
+async function routeConsent() {
+  const transport = points.map((p) => p.mode)
+  const useTransit = transport.includes('public_transit')
+  if (useTransit && !$('transit').value.trim())
+    throw Error(
+      'Add a timetable endpoint under Maps & offline for transit. Local transit times are estimates.',
+    )
+  const road = transport.some((m) => m !== 'public_transit') ? endpoint('valhalla') : null
+  const transit = useTransit ? endpoint('transit') : null
+  const hosts = [road, transit]
+    .filter(Boolean)
+    .map((u) => u.host)
+    .join(' and ')
+  if (
+    !(await permission(
+      'Calculate routes?',
+      hosts +
+        ' will receive the ' +
+        ($('coarse').checked ? 'approximate' : 'displayed') +
+        ' starts for each relevant mode, destinations and your IP.' +
+        (transit ? ' Timetable searches also send your meeting time if set.' : '') +
+        ' Make sure everyone agrees.',
+    ))
+  )
+    return
+  return liveEngine(road, transit, $('when').value)
+}
+$('roads').onclick = async () => {
+  const version = revision
+  try {
+    const live = await routeConsent()
+    if (!live || version !== revision) return
+    await update(true, live)
+    if (version + 1 === revision && routed) {
+      $('lookup').textContent =
+        'Checked real routes. Choose Directions for the steps. Travel areas are still estimates.'
+      revealResults()
+    }
+  } catch (e) {
+    $('lookup').textContent = e.message
+  }
+}
+$('directions').onclick = async () => {
+  const best = ranked[selected]
+  const version = revision
+  const steps = $('steps')
+  try {
+    const live = await routeConsent()
+    if (!live || version !== revision || best !== ranked[selected]) return
+
+    choose(selected)
+    routesRequest = new AbortController()
+    const request = routesRequest.signal
+    steps.textContent = 'Getting directions…'
+    for (const [i, p] of points.entries()) {
+      const route = await live.computeRoute(approximate(p), best.venue, p.mode, request)
+      request.throwIfAborted()
+      if (!i) steps.replaceChildren()
+      const fold = document.createElement('details'),
+        summary = document.createElement('summary')
+      summary.textContent =
+        p.label + ' · ' + modes[p.mode] + ' · ' + Math.ceil(route.durationMinutes) + ' min'
+      fold.append(summary)
+      const list = document.createElement('ol')
+      for (const leg of route.legs) {
+        const li = document.createElement('li')
+        li.textContent = leg.instruction
+        list.append(li)
+      }
+      fold.append(list)
+      steps.append(fold)
+      fold.open = !i
+      const path = route.geometry.coordinates.map(([lon, lat]) => ll({ lon, lat }))
+      if (path.length > 1) {
+        paths[i] = path
+        journeys.removeLayer(lines[i])
+        L.polyline(path, { color: colours[i], weight: 4, interactive: false }).addTo(journeys)
+      }
+    }
+    explain()
+  } catch (e) {
+    if (version === revision && e.name !== 'AbortError')
+      steps.textContent =
+        'Directions unavailable. ' +
+        (e.message.startsWith('Add a timetable') ? e.message : 'Try another travel mode or service.')
+  }
+}
+const group = collaboration({
+  current: () => ({ points, ranked, selected, votes, sharedHash, destinationId, custom }),
+  restore(plan, restored, places, ballots) {
+    privateMap()
+    sample = empty
+    points = restored
+    candidates = places
+    votes = ballots
+    $('fairness').value = plan.fairness
+    $('coarse').checked = true
+    return setView(true).then(() => {
+      const chosen = ranked.findIndex((r) => r.venue === places[plan.choice])
+      if (chosen >= 0) choose(chosen)
+    })
+  },
+  append(person, vote) {
+    points.push(person)
+    // Keep the area that the guest voted for when the new start shifts the centre.
+    if (vote?.venueType === 'centroid' && !candidates.length) candidates = [vote]
+    if (vote) votes.set(person, destinationId(vote))
+    renderPeople()
+    return update(true)
+  },
+  collapse,
+})
+$('invite-link').onclick = collapse
+$('confirm').onclick = () => {
+  collapse()
+  $('together').scrollIntoView()
+  $('when').focus({ preventScroll: true })
+}
+
 // A missing example should leave the other trips and the local planner usable.
 const responses = await Promise.allSettled(
   ids.map(async (id) => {
@@ -903,13 +1261,17 @@ trips.forEach((trip, i) => {
   }
   $('examples').append(card)
 })
-if (!restorePlan() && trips.length) changeTo(0)
-else if (!trips.length) {
-  sample = { venues: [], venueTypes: [] }
-  $('show').disabled = true
-  map.setView([51.45, -2.59], 12)
+if (!(await group.restore()) && !restorePlan()) {
+  sample = empty
   setView(true)
+  if (location.hash === '#live') {
+    $('planner').scrollIntoView()
+    $('arrival').textContent =
+      'Live routes are here. Add two travellers, then choose Find places or Check real routes.'
+    $('arrival').hidden = false
+  }
 }
+$('show').disabled = !trips.length
 if (trips.length !== ids.length + 4) {
   document.querySelector('#showcase h2').textContent = 'Sample journeys'
   document.querySelector('#showcase p').textContent =

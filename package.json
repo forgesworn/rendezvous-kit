@@ -38,14 +38,21 @@
     "typecheck": "tsc --noEmit",
     "bench": "vitest bench",
     "demo": "node scripts/preview.mjs",
-    "build:demo": "npm run build && node scripts/build-demo.mjs",
-    "pack:standalone": "node scripts/standalone.mjs"
+    "build:demo": "npm run build && node scripts/build-demo.mjs && node scripts/build-map.mjs && node scripts/offline.mjs",
+    "pack:standalone": "node scripts/standalone.mjs && npm pack ./map-kit --ignore-scripts --pack-destination artifacts",
+    "check:map": "node map-kit/test.mjs && node scripts/map-conformance.mjs && node scripts/build-map.mjs --check && node scripts/offline.mjs --check && node scripts/session.test.mjs && node scripts/flows.test.mjs",
+    "check:browser": "node scripts/browser.mjs && node scripts/journeys.mjs && node scripts/rooms.mjs && node scripts/inspect.mjs"
   },
   "dependencies": {
     "geohash-kit": "^1.8.0"
   },
   "devDependencies": {
     "@forgesworn/qr": "0.3.17",
+    "@mapbox/vector-tile": "2.0.4",
+    "esbuild": "0.27.4",
+    "maplibre-gl": "5.20.2",
+    "pbf": "4.0.1",
+    "pmtiles": "4.4.1",
     "typescript": "^6.0.2",
     "vitest": "^5.0.0"
   },

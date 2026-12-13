@@ -1,0 +1,36 @@
+{
+  "name": "@forgesworn/map-kit",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "description": "Local place search, offline areas, XYZ tiles and MapLibre styles for web and mobile",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/forgesworn/rendezvous-kit.git",
+    "directory": "map-kit"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "tiles.wasm",
+    "archive.js",
+    "rust/src",
+    "rust/Cargo.toml",
+    "mobile",
+    "vectors.json",
+    "FLOCK-LICENSE",
+    "archive.d.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./archive": {
+      "types": "./archive.d.ts",
+      "default": "./archive.js"
+    },
+    "./tiles.wasm": "./tiles.wasm"
+  }
+}

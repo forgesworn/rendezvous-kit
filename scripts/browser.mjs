@@ -37,6 +37,7 @@ try {
       }, value)
     await el('#planner:not([inert])').waitFor()
     assert.equal(await el('.example').count(), 12)
+    await el('#show').click()
     for (const id of await el('#scenario option').evaluateAll((els) => els.map((el) => el.value))) {
       await el('#scenario').selectOption(id)
       assert.ok((await el('#status').textContent()).includes('places within'))
@@ -64,6 +65,7 @@ try {
     assert.equal(await el('#tiles').getAttribute('aria-pressed'), 'false')
     await el('.weight').first().selectOption('2')
     await el('#people select').first().selectOption('cycle')
+    await el('#precision summary').click()
     await el('#cautious').check()
     await el('#personal summary').click()
     await el('#personal-point').fill('51.513198, -0.143076')
