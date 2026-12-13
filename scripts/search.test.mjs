@@ -191,3 +191,10 @@ console.log(
   outlineCount,
   'outlines',
 )
+
+const market = (await namedPlaces(cities, search, 'Market Place, Durham'))[0]
+assert.equal(market.name, 'Market Place')
+assert.equal(market.venueType, 'pedestrian_area')
+assert.ok(distanceFromCoords(market.lat, market.lon, 54.777, -1.576) < 400)
+assert.ok(data.filter((row) => row[1] === 'square' || row[1] === 'pedestrian_area').length > 1000)
+console.log('Named squares and pedestrian areas can be found locally')

@@ -25,7 +25,8 @@ The venue directory in map/venues.json.gz is a machine-readable extract of the s
 under ODbL 1.0. Each JSON row holds the name, category, latitude and longitude in hundred-thousandths
 of a degree. Optional additional fields contain entrance points in the same units with their type
 and an encoded outline. See docs/entrances.js for the decoder and server/README.md for the build.
-Entrance and boundary data © OpenStreetMap contributors under ODbL 1.0 via Geofabrik’s
+Named squares and pedestrian areas use the same row format. See server/squares.py for the build.
+Square, pedestrian area, entrance and boundary data © OpenStreetMap contributors under ODbL 1.0 via Geofabrik’s
 Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026.
 https://download.geofabrik.de/europe/great-britain.html
 https://download.geofabrik.de/europe/ireland-and-northern-ireland.html

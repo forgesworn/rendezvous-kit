@@ -1,3 +1,4 @@
+import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
 import { prepareDirectory, namedPlaces, streetQuery, streetResults } from './lookup.js'
@@ -193,7 +194,14 @@ export async function localMatches(text, near, hasLocality, allowDownload = fals
   const streets = numbered.length ? [] : streetResults(rows, options, pins ?? [])
   // A park or landmark can share its full name with a road elsewhere.
   // Keep exact venue hits ahead of unqualified roads and approximate pins.
-  const preferred = (venue) => options.number || (!options.metres && sameName(venue.name, text))
+  const distance = (pin) => distanceFromCoords(options.centre.lat, options.centre.lon, pin.lat, pin.lon)
+  const preferred = (venue) => {
+    if (options.number) return true
+    if (!options.metres) return sameName(venue.name, text)
+    // A square may be a mapped pedestrian area rather than a road.
+    if (!['square', 'pedestrian_area'].includes(venue.venueType)) return false
+    return sameName(venue.name, options.query) && (!streets.length || distance(venue) <= distance(streets[0]))
+  }
   return {
     items: [...numbered, ...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))],
     offer: !!options.number && !index,
