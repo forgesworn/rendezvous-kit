@@ -9,7 +9,7 @@ rendezvous-kit makes outbound HTTP requests to:
 
 The offline engine skips default venue requests. Callers may supply their own providers. The library has no telemetry.
 
-The separately hosted [planner](./docs/data.html) uses local estimates by default. It offers opt-in connections to map, address, route and venue providers and an optional user-configured room relay. Invitations contain a shared decryption key. Treat the entire link as sensitive. The organiser and participants share a capability, not an authenticated identity. Use an independent private channel to verify who is participating.
+The separately hosted [planner](./docs/data.html) uses local estimates by default. It offers opt-in requests to ForgeSworn-hosted map, postcode and route services, user-configured providers and an optional user-configured room relay. Invitations contain a shared decryption key. Treat the entire link as sensitive. The organiser and participants share a capability, not an authenticated identity. Use an independent private channel to verify who is participating.
 
 ## API Keys
 

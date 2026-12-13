@@ -1,0 +1,22 @@
+# Hosting the planner
+
+The first-party deployment keeps the application, map tiles, postcode packs, map extraction and routing on one HTTPS origin. No planning request requires an upstream map or geocoding service. Data imports are separate maintenance operations. Town search, examples, estimates, invitations and local archives still work without this server.
+
+## Data
+
+- Supply a local Valhalla graph and a matching service version on loopback port 18572. The deployed graph covers parts of Great Britain. Test the actual coverage with representative walking, cycling and driving cases when replacing it. Enable only local tiles. Disable request logging and upstream tile downloads. Keep the graph read-only and cap resources on the router.
+- Supply a Protomaps vector archive called `maps/islands.pmtiles`. The regional build uses the 11 December 2026 daily basemap, zooms 0 to 15 and the bounds in `map.json`. Run `go-pmtiles extract --bbox=-10.8,49.5,2.1,61.1 --maxzoom=15 INPUT.pmtiles OUTPUT.pmtiles`, then `go-pmtiles verify OUTPUT.pmtiles`. Install the verified replacement atomically and restart the tile reader. Keep map credits with the site. The [Protomaps guide](https://docs.protomaps.com/basemaps/downloads) describes available builds.
+- From the [GeoNames postal export](https://download.geonames.org/export/zip/) run `python3 server/postcodes.py GB_full.csv.zip postal`. Publish the area packs. The client sends only the one or two area letters to fetch a pack, then matches the full code on the device. Keep the GeoNames, Royal Mail and OpenStreetMap notices in `docs/credits.txt`.
+- Publish the contents of `docs/` under `site/`. This is the same build as Pages, including its town index. Keep `server/`, build inputs, logs and the routing graph outside the public directory.
+
+## Services
+
+The example systemd units expect Node 22 or later and go-pmtiles. Configure the working directory, archive, public map URL and approved Pages origin for your host. Copy `map.json` next to `site/` and `postal/`. Import `routes.caddy` inside the HTTPS site's route before any catch-all handler. Disable access logging for the site and upstream services. Validate Caddy before reloading it. Keep loopback ports 18570 to 18572 private. Configure the matching URLs in the planner and regenerate the offline manifest after edits.
+
+The gateway accepts small JSON requests for up to five travellers and five destinations. It rebuilds each request from validated fields. Isochrones accept 1–120 minutes. The local extractor reads only the regional archive and removes its temporary file. It accepts up to half a degree in each dimension. The in-memory per-IP budget expires after a minute and is swept every 30 seconds. No persistent sessions are required.
+
+## Checks
+
+Run `npm run check:map` for data, contract and geometry tests. With Playwright available, `node scripts/check-live.mjs` exercises postcode lookup and a Wirksworth to Cromford walking plan. Set `SITE_URL=https://forgesworn.github.io/rendezvous-kit/` to check cross-origin requests too. Confirm that only the application origin and the configured ForgeSworn host receive requests. Run `node scripts/inspect.mjs` with the same environment to exercise offline installation and deletion.
+
+When updating the map or graph, retain the previous verified copy until the browser check passes. Keep the existing local-only planner usable during maintenance.

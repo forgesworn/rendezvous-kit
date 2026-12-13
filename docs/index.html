@@ -2,6 +2,7 @@
 <html lang="en-GB">
   <head>
     <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>rendezvous-kit · Find a fair meeting point</title>
     <meta name="theme-color" content="#fbf8ef" />
@@ -188,9 +189,7 @@
               ><button id="expand" aria-label="Expand map" title="Full screen" aria-pressed="false">⛶</button>
             </div>
             <div id="credits" hidden>
-              <span id="provider-credit"
-                ><a href="https://openfreemap.org">OpenFreeMap</a> ·
-                <a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
+              <span id="provider-credit"><a href="https://openmaptiles.org">© OpenMapTiles</a> · </span
               ><a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
             <div class="key"><span>◆</span> <span id="map-title"></span></div>
@@ -223,14 +222,14 @@
                   <input
                     id="where"
                     type="search"
-                    placeholder="Town, postcode or address"
+                    placeholder="Town or UK postcode"
                     autocomplete="off"
                     maxlength="140"
                   /><button id="locate" aria-label="Use my location" title="Add my location">◎</button>
                 </div>
                 <div id="matches"></div>
                 <div class="links">
-                  <button id="online">Search online ↗</button><button id="manual">Coordinates</button>
+                  <button id="online">Look up postcode</button><button id="manual">Coordinates</button>
                 </div>
                 <div class="switch" id="advanced" hidden>
                   <input
@@ -278,7 +277,7 @@
                   </div>
                   <div class="links">
                     <button id="pin" aria-pressed="false">＋ Pin a place</button
-                    ><button id="roads">Check real routes</button>
+                    ><button id="roads">Check road reach & routes</button>
                   </div>
                   <div id="lookup" role="status"></div>
                 </div>
@@ -322,9 +321,12 @@
           <div id="comparison"></div>
         </section>
         <div class="caption-row">
-          <p id="map-note" role="status">Local map · Street maps and live searches are optional.</p>
+          <p id="map-note" role="status">
+            Local map · Optional ForgeSworn streets for Great Britain and Ireland. Road routing covers parts
+            of Britain.
+          </p>
           <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> ·
-          <a href="https://www.openstreetmap.org/fixthemap">Report a map error</a> ·
+          <a href="https://dl.forgesworn.dev/rendezvous/#planner">Open on ForgeSworn</a> ·
           <a href="https://www.geonames.org/">GeoNames</a>
         </div>
       </section>
@@ -401,7 +403,7 @@
                   <a id="calendar" download="rendezvous.ics">Add to calendar ↓</a
                   ><button id="send-meeting">Copy meeting link</button>
                 </div>
-                <a id="navigate" target="_blank" rel="noreferrer">Open destination in OpenStreetMap ↗</a>
+                <a id="navigate" href="#planner">Show on this map ↑</a>
               </div>
             </div>
             <output id="vote-total"></output>
@@ -499,34 +501,34 @@
       </div>
       <output id="stored" role="status"></output>
       <details>
-        <summary>Get this area from your server</summary>
+        <summary>Download this area</summary>
         <p>
-          Your Flock-compatible extractor receives the displayed map bounds. Zoom into a town before
-          requesting an archive.
+          Our map server receives the displayed bounds. Coverage includes Great Britain and Ireland. Zoom into
+          a town before requesting an archive.
         </p>
         <input
           type="url"
           id="extractor"
           aria-label="Map extractor URL"
-          placeholder="https://…/api/extract"
+          value="https://dl.forgesworn.dev/rendezvous/api/extract"
         /><button id="extract" class="wide">Fetch this area</button>
       </details>
       <details id="providers">
-        <summary>Live services</summary>
+        <summary>Map and routing services</summary>
         <p>
-          Each action names what will be shared. Use the public demos for occasional searches only. You can
-          set your own endpoints here for this session.
+          ForgeSworn hosts roads, street maps and postcode areas on Hetzner. Local town search and estimates
+          work without them. Change a service here to use your own for this tab.
         </p>
-        <label for="photon">Address lookup · Photon</label
-        ><input type="url" id="photon" value="https://photon.komoot.io/api/" />
+        <label for="photon">Optional address lookup · Photon</label
+        ><input type="url" id="photon" placeholder="Leave blank for UK postcode packs" />
         <label for="valhalla">Routing · Valhalla</label
-        ><input type="url" id="valhalla" value="https://valhalla1.openstreetmap.de" />
+        ><input type="url" id="valhalla" value="https://dl.forgesworn.dev/rendezvous/api" />
         <label for="overpass">Optional detailed venue source · Overpass</label
-        ><input type="url" id="overpass" placeholder="Default uses OpenFreeMap vector tiles" />
+        ><input type="url" id="overpass" placeholder="Leave blank for our venue tiles" />
         <label for="transit">Timetable · OpenTripPlanner GraphQL</label
         ><input type="url" id="transit" placeholder="Your OTP GTFS endpoint" />
-        <label for="streets">Map · OpenMapTiles TileJSON</label
-        ><input type="url" id="streets" value="https://tiles.openfreemap.org/planet" />
+        <label for="streets">Map · ForgeSworn or custom OpenMapTiles TileJSON</label
+        ><input type="url" id="streets" value="https://dl.forgesworn.dev/rendezvous/map.json" />
       </details>
       <p>
         External services can see your IP address.

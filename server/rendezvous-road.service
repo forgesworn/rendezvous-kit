@@ -1,0 +1,28 @@
+[Unit]
+Description=Rendezvous Kit route and offline map gateway
+After=network.target docker.service
+RequiresMountsFor=/opt/bulk
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/bulk/rendezvous
+Environment=ARCHIVE=/opt/bulk/rendezvous/maps/islands.pmtiles
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node /opt/bulk/rendezvous/server/planner.mjs
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+StandardOutput=null
+StandardError=null
+MemoryMax=650M
+CPUQuota=120%
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

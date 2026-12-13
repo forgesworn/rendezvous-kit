@@ -1,0 +1,101 @@
+// Loopback only. The HTTPS proxy supplies X-Real-IP and handles CORS.
+// Neither request bodies nor identifying headers are written to disk.
+import { createServer } from 'node:http'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { routeRequest, extractBox } from './limits.mjs'
+const run = promisify(execFile)
+const archive = process.env.ARCHIVE
+const sessions = new Map()
+let active = 0,
+  extracting = false
+const max = 100 * 1024 * 1024
+function admit(ip, cost) {
+  const now = Date.now()
+  let state = sessions.get(ip)
+  if (!state || state.until <= now) {
+    if (sessions.size >= 4096) return false
+    state = { remaining: 80, until: now + 60000 }
+    sessions.set(ip, state)
+  }
+  state.remaining -= cost
+  return state.remaining >= 0
+}
+setInterval(() => {
+  for (const [ip, limit] of sessions) if (limit.until <= Date.now()) sessions.delete(ip)
+}, 30000).unref()
+async function extract(bbox, signal) {
+  const dir = await mkdtemp(join(tmpdir(), 'map-'))
+  const path = join(dir, 'area.pmtiles')
+  try {
+    await run(
+      'go-pmtiles',
+      [
+        'extract',
+        '--quiet',
+        '--download-threads=1',
+        '--maxzoom=15',
+        '--bbox=' + bbox.join(','),
+        archive,
+        path,
+      ],
+      { timeout: 20000, signal },
+    )
+    if ((await stat(path)).size > max) throw Error('Too large')
+    return await readFile(path)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+const server = createServer(async (req, res) => {
+  const fail = (code) =>
+    res.writeHead(code, { 'content-type': 'application/json' }).end('{"error":"Unavailable"}')
+  res.setHeader('cache-control', 'no-store')
+  if (req.method !== 'POST' || !['/isochrone', '/route', '/sources_to_targets', '/extract'].includes(req.url))
+    return fail(404)
+  const area = req.url === '/extract'
+  if (active >= 6 || (area && extracting) || !admit(req.headers['x-real-ip'] || 'local', area ? 20 : 1))
+    return fail(429)
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') return fail(415)
+  active++
+  if (area) extracting = true
+  const ctl = new AbortController()
+  res.on('close', () => ctl.abort())
+  const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(24000)])
+  try {
+    let input = ''
+    for await (const chunk of req) {
+      input += chunk
+      if (input.length > 8192) return fail(413)
+    }
+    const data = JSON.parse(input)
+    if (area) {
+      const buf = await extract(extractBox(data), signal)
+      return res
+        .writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length })
+        .end(buf)
+    }
+    const body = JSON.stringify(routeRequest(req.url.slice(1), data))
+    const out = await fetch('http://127.0.0.1:18572' + req.url, {
+      method: 'POST',
+      body,
+      headers: { 'content-type': 'application/json' },
+      redirect: 'error',
+      signal,
+    })
+    if (!out.ok) return fail(422)
+    const bytes = Buffer.from(await out.arrayBuffer())
+    res.writeHead(200, { 'content-type': 'application/json' }).end(bytes)
+  } catch {
+    if (!res.headersSent) fail(400)
+  } finally {
+    active--
+    if (area) extracting = false
+  }
+})
+server.requestTimeout = 10000
+server.headersTimeout = 5000
+server.listen(18571, '127.0.0.1')

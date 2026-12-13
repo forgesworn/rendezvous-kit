@@ -1,0 +1,9 @@
+{
+  "tilejson": "3.0.0",
+  "name": "ForgeSworn streets",
+  "attribution": "© OpenStreetMap contributors · Protomaps",
+  "bounds": [-10.8,49.5,2.1,61.1],
+  "minzoom": 0,
+  "maxzoom": 15,
+  "tiles": ["https://dl.forgesworn.dev/rendezvous/tiles/islands/{z}/{x}/{y}.mvt"]
+}

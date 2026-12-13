@@ -1,0 +1,51 @@
+# Import inside the site route, ahead of the default response.
+handle_path /rendezvous/* {
+	header {
+		Access-Control-Allow-Origin "https://forgesworn.github.io"
+		Access-Control-Allow-Methods "GET, HEAD, OPTIONS, POST"
+		Access-Control-Allow-Headers "Content-Type, Range"
+		Access-Control-Expose-Headers "Content-Length, Content-Range, ETag"
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		Cache-Control no-store
+	}
+	route {
+		@preflight method OPTIONS
+		respond @preflight 204
+		handle_path /api/* {
+			request_body {
+				max_size 8KB
+			}
+			reverse_proxy 127.0.0.1:18571 {
+				header_up X-Real-IP {remote_host}
+				header_up -Cookie
+				header_up -Authorization
+			}
+		}
+		@tiles {
+			method GET HEAD
+			path_regexp rvtiles ^/tiles/islands/([0-9]|1[0-5])/[0-9]{1,5}/[0-9]{1,5}\.mvt$
+		}
+		handle @tiles {
+			rewrite * {path}
+			uri strip_prefix /tiles
+			reverse_proxy 127.0.0.1:18570 {
+				header_up -Cookie
+				header_up -Authorization
+			}
+		}
+		@postal path_regexp rvpostal ^/postal/[A-Z]{1,2}\.json\.gz$
+		handle @postal {
+			root * /opt/bulk/rendezvous
+			file_server
+		}
+		handle /map.json {
+			root * /opt/bulk/rendezvous
+			file_server
+		}
+		handle {
+			root * /opt/bulk/rendezvous/site
+			file_server
+		}
+	}
+}

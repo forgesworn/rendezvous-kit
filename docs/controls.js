@@ -1,4 +1,5 @@
 import { address, localSearch, permission, endpoint } from './maps.js'
+import { home, postcode } from './places.js'
 const $ = (id) => document.getElementById(id)
 /** Collapse or expand the map and a touch-draggable results sheet. */
 export function mapControls(map, fit) {
@@ -53,6 +54,9 @@ export function placeControls(add, isActive) {
     status = $('guidance')
   let pending,
     epoch = 0
+  const format = () =>
+    ($('online').textContent = $('photon').value.trim() ? 'Search address' : 'Look up postcode')
+  $('photon').addEventListener('input', format)
   const reset = () => {
     epoch++
     pending?.abort()
@@ -88,7 +92,9 @@ export function placeControls(add, isActive) {
     draw(rows)
     status.textContent = rows.length
       ? 'Local matches · Select a starting point.'
-      : 'No town match. Try an online search for an address or postcode.'
+      : postcode(q)
+        ? 'Choose Look up postcode. The full code stays on this device unless you set an address service.'
+        : 'No local match. Try a nearby town, a UK postcode or a map pin.'
   }
   field.onkeydown = (e) => {
     if (e.key === 'Enter') results.querySelector('button')?.click()
@@ -104,14 +110,24 @@ export function placeControls(add, isActive) {
     pending?.abort()
     pending = new AbortController()
     try {
+      const custom = $('photon').value.trim()
+      const area = postcode(q)
+      if (!custom && !area) {
+        status.textContent = 'Enter a full UK postcode, or add your own address service under Maps & offline.'
+        return
+      }
+      const detail = custom
+        ? endpoint('photon').host +
+          ' will receive “' +
+          q +
+          '” and your IP. Use a public landmark to keep your address private.'
+        : 'ForgeSworn on Hetzner (' +
+          new URL(home).host +
+          ') receives only the postcode area ' +
+          area +
+          ' and your IP. The full postcode is matched on this device.'
       if (
-        !(await permission(
-          'Search online?',
-          endpoint('photon').host +
-            ' will receive “' +
-            q +
-            '” and your IP. Use a public landmark to keep your address private.',
-        ))
+        !(await permission(custom ? 'Search your service?' : 'Get the ' + area + ' postcode area?', detail))
       )
         return
       if (key !== epoch) return
@@ -121,7 +137,7 @@ export function placeControls(add, isActive) {
       draw(rows)
       status.textContent = rows.length
         ? 'Check the town and postcode before choosing a match.'
-        : 'No matches. Try a nearby landmark.'
+        : 'No matches. Try a nearby town or a map pin.'
     } catch {
       if (key === epoch) status.textContent = 'Address search unavailable. Towns and map pins still work.'
     }

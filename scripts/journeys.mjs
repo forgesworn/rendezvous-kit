@@ -32,6 +32,8 @@ try {
     assert.equal(await el('custom').getAttribute('aria-pressed'), 'true')
     assert.equal(await page.locator('.traveller').count(), 0)
     await el('start').click()
+    await el('where').fill('Wirksworth, UK')
+    await page.locator('#matches button').filter({ hasText: 'Wirksworth' }).first().waitFor()
     await el('where').fill('Harrogate')
     await page.locator('#matches button').first().click()
     await el('locate').click()
@@ -157,6 +159,23 @@ try {
           },
         })
       }
+      if (path.endsWith('/isochrone')) {
+        const {
+          locations: [{ lat, lon }],
+          costing,
+          contours,
+        } = JSON.parse(data)
+        assert.equal(costing, 'pedestrian')
+        assert.equal(contours[0].time, 30)
+        const ring = [
+          [lon - 0.01, lat],
+          [lon, lat - 0.01],
+          [lon + 0.01, lat],
+          [lon, lat + 0.01],
+          [lon - 0.01, lat],
+        ]
+        return route.fulfill({ json: { features: [{ geometry: { type: 'Polygon', coordinates: [ring] } }] } })
+      }
       if (path.endsWith('sources_to_targets')) {
         tripTimes.push(JSON.parse(data))
         return route.fulfill({
@@ -201,7 +220,8 @@ try {
     assert.equal(tripTimes.length, 1)
     assert.equal(tripTimes[0].sources.length, 2)
     assert.match(await el('results').textContent(), /6 min/)
-    await allow('directions')
+    assert.equal(await page.locator('path.road-reach').count(), 2)
+    assert.match(await el('lookup').textContent(), /road reach/i)
     await page.waitForFunction(() => document.querySelectorAll('#steps details').length === 2)
     assert.match(await el('steps').textContent(), /Turn left/)
     if (width === 1280) {
@@ -220,6 +240,7 @@ try {
         document.querySelector('#status').textContent.includes('Straight-line'),
       )
       assert.equal(await el('steps').textContent(), '')
+      assert.equal(await page.locator('path.road-reach').count(), 0)
       await page.unroute('**/sources_to_targets')
       await page.route('**/sources_to_targets', (route) => route.fulfill({ status: 503 }))
       await allow('roads')

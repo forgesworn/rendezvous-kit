@@ -1,4 +1,5 @@
-import { mapStyle, createMapper, tileAt, matchCities } from './map/index.js'
+import { home, towns, postcode, fromPack } from './places.js'
+import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
 
 const $ = (id) => document.getElementById(id)
@@ -58,18 +59,25 @@ function loadRenderer() {
 }
 const vectors = () => import('./map/vector.js')
 // Serve a compact town list even on static hosts without transfer compression.
+async function unpack(res) {
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes))
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return new Response(stream).json()
+}
 const cities = read('./map/cities.json.gz')
-  .then(async (res) => {
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes))
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
-    return new Response(stream).json()
-  })
+  .then(unpack)
   .catch(() => [])
 export async function localSearch(query) {
-  return matchCities(await cities, query)
+  return towns(await cities, query)
 }
 export async function address(query, signal) {
+  if (!$('photon').value.trim()) {
+    const area = postcode(query)
+    if (!area) return []
+    const rows = await unpack(await read(home + 'postal/' + area + '.json.gz', { signal }))
+    return fromPack(rows, query)
+  }
   const url = endpoint('photon')
   url.searchParams.set('q', query)
   url.searchParams.set('limit', '6')
@@ -114,7 +122,11 @@ export async function nearby(point, types, area, signal) {
     template = tiles[0]
     if (new URL(template).origin !== source.origin) throw Error('Use a same-origin tile source.')
   }
-  const z = area ? Math.min(15, area.header.maxZoom) : 14,
+  const z = area
+      ? Math.min(15, area.header.maxZoom)
+      : endpoint('streets').href === home + 'map.json'
+        ? 15
+        : 14,
     n = 2 ** z
   const [cx, cy] = (await mapper).tileAt(point.lat, point.lon, z)
   const places = new Map()
@@ -281,12 +293,14 @@ export function installMap(map) {
         )
     }
     const url = source ? '' : endpoint('streets').href
+    const owned = url === home + 'map.json'
     const style = mapStyle(
-      source ? 'archive' : 'web',
+      source || owned ? 'archive' : 'web',
       night ? 'night' : 'day',
       new URL('map/glyphs/', location.href).href + '{fontstack}/{range}.pbf',
       url,
     )
+    if (owned) style.sources.base.url = url
     const { lng, lat } = map.getCenter()
     const view = new lib.Map({
       container: frame,
@@ -313,13 +327,15 @@ export function installMap(map) {
     $('desk').classList.add('has-vector')
     $('mode-label').textContent = source ? 'Offline streets' : 'Live streets'
     $('credits').hidden = false
-    $('provider-credit').hidden = !!source
+    $('provider-credit').hidden = !!source || owned
     streets(true)
     sync()
     note(
       source
         ? 'Local vector archive · Street and place coverage is limited to the saved area.'
-        : 'Street tiles from ' + new URL(url).host + ' · Turn Streets off to stop sharing the view.',
+        : owned
+          ? 'ForgeSworn streets · Great Britain and Ireland · Turn Streets off to stop sharing the view.'
+          : 'Street tiles from ' + new URL(url).host + ' · Turn Streets off to stop sharing the view.',
     )
     view.on('error', (e) => {
       if (view !== gl || String(e.error).includes('glyph')) return
@@ -346,7 +362,7 @@ export function installMap(map) {
         !(await permission(
           'Show live streets?',
           host +
-            ' will see your IP and the map areas you view, including when you add or move people. Turn Streets off to stop. For local maps use Maps & offline.',
+            ' will see your IP and the areas you view, including when you move people. Turn Streets off to stop. Use Maps & offline for saved areas.',
         ))
       )
         return
@@ -428,7 +444,16 @@ export function installMap(map) {
       b.getEast() > 180
     )
       throw Error('Zoom into a smaller area on one side of the date line.')
-    const res = await read(endpoint('extractor'), {
+    const url = endpoint('extractor')
+    if (
+      !(await permission(
+        'Download this area?',
+        url.host +
+          ' will receive the visible map bounds and your IP. The map can then be saved for use offline.',
+      ))
+    )
+      return message('Download cancelled.')
+    const res = await read(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], maxzoom: 15 }),
