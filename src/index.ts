@@ -1,6 +1,9 @@
 // Types
 export type {
   LatLon,
+  Participant,
+  VenueSearch,
+  TravelTimeRange,
   GeoJSONPolygon,
   GeoJSONLineString,
   TransportMode,
@@ -13,6 +16,7 @@ export type {
   RouteLeg,
   RouteGeometry,
   Venue,
+  PlanningOptions,
   RendezvousOptions,
   RendezvousSuggestion,
 } from './types.js'
@@ -25,6 +29,8 @@ export {
   intersectPolygons,
   intersectPolygonsAll,
   boundingBox,
+  containsPoint,
+  interiorPoint,
   centroid,
   polygonArea,
   circleToPolygon,
@@ -45,4 +51,6 @@ export { OsrmEngine } from './engines/osrm.js'
 export { searchVenues } from './venues.js'
 
 // Rendezvous
-export { findRendezvous } from './rendezvous.js'
+export { findRendezvous, rankVenues, computeFairnessScore } from './rendezvous.js'
+export { OfflineEngine } from './engines/offline.js'
+export { CachedEngine } from './engines/cached.js'

@@ -1,229 +1,271 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>rendezvous-kit — Interactive Demo</title>
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=1.21.0">
-</head>
-<body>
-  <header>
-    <div class="header-left">
-      <h1>rendezvous-kit</h1>
-      <p class="tagline">Fair meeting points for everyone</p>
-    </div>
-    <nav class="tabs">
-      <button class="tab" data-tab="showcase">Showcase</button>
-      <button class="tab active" data-tab="interactive">Interactive</button>
-    </nav>
-    <div class="header-right">
-      <span id="credit-balance" class="credit-badge hidden" title="Remaining routing credits (sats)"></span>
-      <a id="version-badge" class="version-badge" href="https://www.npmjs.com/package/rendezvous-kit" target="_blank" rel="noopener"></a>
-      <button id="theme-toggle" class="theme-toggle" title="Toggle light/dark mode">☀️</button>
-      <a href="https://www.npmjs.com/package/rendezvous-kit" target="_blank" rel="noopener">npm</a>
-      <a href="https://github.com/forgesworn/rendezvous-kit" target="_blank" rel="noopener">GitHub</a>
-    </div>
-  </header>
-
-  <main>
-    <div id="map"></div>
-    <aside id="panel">
-      <div id="sheet-handle" class="sheet-handle" aria-hidden="true">
-        <span class="sheet-handle-bar"></span>
-      </div>
-      <section id="showcase-panel" class="controls hidden">
-        <div class="control-group">
-          <label for="scenario-picker">Scenario</label>
-          <select id="scenario-picker">
-            <option value="bristol">Bristol Meetup</option>
-            <option value="london">London Spread</option>
-            <option value="edinburgh">Edinburgh Walk</option>
-            <option value="east-midlands">East Midlands Drive</option>
-            <option value="severn-estuary">Severn Estuary</option>
-            <option value="lake-district">Lake District Cycle</option>
-            <option value="thames-estuary">Thames Estuary</option>
-            <option value="manchester">Manchester Group</option>
-          </select>
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>rendezvous-kit · Find a fair meeting point</title>
+    <meta name="theme-color" content="#fbf8ef" />
+    <meta
+      name="description"
+      content="Find a fair meeting point by travel time. Explore eight trips around Britain, change how each person travels and compare meeting spots."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="rendezvous-kit · Meet in the middle." />
+    <meta
+      property="og:description"
+      content="Compare journeys, adjust travel limits and find a fair place to meet."
+    />
+    <meta property="og:image" content="https://forgesworn.github.io/rendezvous-kit/preview.jpg" />
+    <meta property="og:image:alt" content="An illustrated map with three travellers meeting for coffee" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="leaflet/leaflet.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#planner">Skip to planner</a>
+    <header class="wrap">
+      <a class="brand" href="#"><img src="mark.svg" alt="" width="37" height="37" />rendezvous-kit</a>
+      <nav><a href="#planner">Planner</a><a href="#showcase">Showcase</a><a href="#build">Developers</a></nav>
+      <a class="outline" href="https://github.com/forgesworn/rendezvous-kit">GitHub ↗</a>
+    </header>
+    <main>
+      <section class="intro wrap">
+        <div class="story">
+          <p class="overline"><span class="star">✳</span> A TypeScript library for maps</p>
+          <h1>Meet in<br />the <em>middle.</em></h1>
+          <p class="summary">
+            Find a place that works for everyone. Compare journeys by foot, bike or car and see who travels
+            furthest.
+          </p>
+          <div class="actions">
+            <a href="#planner" class="primary">Try the planner <span>↓</span></a>
+            <a href="#showcase" class="text-link">See examples ↗</a>
+          </div>
         </div>
-        <div class="control-group">
-          <span class="control-group-label">Transport</span>
-          <div id="mode-display" class="mode-badge"></div>
-        </div>
-        <div class="control-group">
-          <label for="fairness-picker">Fairness strategy</label>
-          <select id="fairness-picker">
-            <option value="min_max">min_max</option>
-            <option value="min_total">min_total</option>
-            <option value="min_variance">min_variance</option>
-          </select>
-          <span id="fairness-desc" class="control-hint">Minimise worst-case travel time</span>
+        <div class="art">
+          <svg
+            id="paper"
+            viewBox="0 0 700 540"
+            aria-label="An illustrated city map with three paths meeting at a café"
+            role="img"
+          >
+            <defs>
+              <clipPath id="fold">
+                <path d="M37 82 244 38 445 77 648 31 680 451 466 502 265 466 56 508Z" />
+              </clipPath>
+              <linearGradient id="valley">
+                <stop stop-color="#d1b190" stop-opacity="0" />
+                <stop offset="1" stop-color="#6c5541" stop-opacity=".2" />
+              </linearGradient>
+              <linearGradient id="raised">
+                <stop stop-color="#fff" stop-opacity=".4" />
+                <stop offset="1" stop-color="#fff" stop-opacity="0" />
+              </linearGradient>
+              <pattern id="blocks" width="126" height="108" patternUnits="userSpaceOnUse">
+                <rect width="126" height="108" fill="#fffdf7" />
+                <path
+                  fill="#e5e0d1"
+                  d="M3 4h40v25H3zM47 4h41v25H47zM92 4h30v25H92zM3 34h31v32H3zM38 34h50v32H38zM92 34h30v70H92zM3 72h42v32H3zM49 72h39v32H49z"
+                />
+                <path d="M0 0H126V108" stroke="#fffdf8" stroke-width="4" fill="none" />
+              </pattern>
+              <pattern id="trees" width="27" height="22" patternUnits="userSpaceOnUse">
+                <circle cx="8" cy="10" r="4.2" fill="#7eaa80" />
+                <circle cx="21" cy="21" r="3.2" fill="#77a278" />
+              </pattern>
+              <filter id="shadow" x="-60%" y="-30%" width="220%" height="200%">
+                <feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#5d3821" flood-opacity=".28" />
+              </filter>
+            </defs>
+            <g clip-path="url(#fold)">
+              <path d="M0 0H700V540H0Z" fill="#fffdf7" />
+              <path fill="url(#blocks)" transform="rotate(-19 300 300)" d="M-200 -110H900V690H-200Z" />
+              <path
+                fill="url(#blocks)"
+                transform="rotate(22 505 292)"
+                stroke="#fffdf7"
+                stroke-width="11"
+                d="M362 -170H805V627H432L350 412 388 288Z"
+              />
+              <path
+                fill="url(#blocks)"
+                transform="rotate(13 253 376)"
+                stroke="#fffdf7"
+                stroke-width="11"
+                d="M-90 361 148 387 356 298 395 620H-90Z"
+              />
+              <g fill="#aecda3" stroke="#fffdf6" stroke-width="6">
+                <path
+                  d="m60 157 101-35 27 76-94 34ZM446 62l92 36-40 94-88-37ZM502 409l75-67 78 32 2 109-133 35ZM163 413l92 22-18 90-94-26ZM299 191l36-12 14 37-37 13Z"
+                />
+              </g>
+              <path
+                fill="url(#trees)"
+                opacity=".55"
+                d="m60 157 101-35 27 76-94 34ZM446 62l92 36-40 94-88-37ZM502 409l75-67 78 32 2 109-133 35Z"
+              />
+              <g fill="none">
+                <path
+                  d="M8 287Q108 283 176 311T313 327Q403 306 450 212T715 253"
+                  stroke="#fffaf0"
+                  stroke-width="72"
+                />
+                <path
+                  d="M8 287Q108 283 176 311T313 327Q403 306 450 212T715 253"
+                  stroke="#8bcad1"
+                  stroke-width="54"
+                />
+                <path
+                  d="M8 287Q108 283 176 311T313 327Q403 306 450 212T715 253"
+                  stroke="#c4e6e6"
+                  stroke-width="2"
+                  stroke-dasharray="15 12"
+                />
+                <path
+                  d="M116 394 155 231M251 232l66 209M528 94 488 282M658 94 569 372"
+                  stroke="#c3bfb2"
+                  stroke-width="18"
+                />
+                <path
+                  d="M115 398 156 230M251 232l66 209M528 94 488 282M658 94 569 372M1 255 364 132M43 105 197 330M74 466 354 337 468 408 698 302M273 20l69 240 111 31 232 80"
+                  stroke="#fffdf7"
+                  stroke-width="12"
+                />
+              </g>
+              <path d="M37 82 244 38 265 466 56 508Z" fill="url(#valley)" />
+              <path d="M244 38 445 77 466 502 265 466Z" fill="url(#raised)" />
+              <path d="M244 38 445 77 466 502 265 466Z" fill="url(#valley)" />
+              <path d="M445 77 648 31 680 451 466 502Z" fill="url(#raised)" />
+              <path d="M244 38 265 466M445 77 466 502" stroke="white" opacity=".6" />
+              <g id="routes"></g>
+            </g>
+            <path
+              d="M37 82 244 38 445 77 648 31 680 451 466 502 265 466 56 508Z"
+              fill="none"
+              stroke="#fffdf4"
+              stroke-width="10"
+            />
+            <g transform="translate(345 266)" filter="url(#shadow)">
+              <path
+                d="M0 3C-10-7-39-34-39-58a39 39 0 0 1 78 0C39-34 10-7 0 3Z"
+                fill="#f45034"
+                stroke="#fff"
+                stroke-width="4"
+              />
+              <g stroke="white" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                <path
+                  d="M-16-60H10v9a10 10 0 0 1-10 10h-6a10 10 0 0 1-10-10ZM10-58h3a5 5 0 0 1 0 10h-3M-18-36h32M-9-67c-5-6 5-6 0-12M1-67c-5-6 5-6 0-12"
+                />
+              </g>
+            </g>
+          </svg>
+          <div id="riders"></div>
+          <p class="caption">Tap a traveller to change how they get there.</p>
         </div>
       </section>
-
-      <section id="interactive-panel" class="controls">
-        <div class="control-group">
-          <span class="control-group-label">Participants</span>
-          <div id="participant-list">
-            <span class="control-hint">Click the map to place 2–5 markers</span>
+      <section class="planner wrap" id="planner" inert aria-busy="true">
+        <div class="section-head">
+          <h2>Where shall we meet?</h2>
+          <div class="tabs">
+            <button id="show" aria-pressed="true">Showcase</button
+            ><button id="custom" aria-pressed="false">Your group</button>
           </div>
         </div>
-        <div class="control-group">
-          <span class="control-group-label">Transport</span>
-          <div class="mode-buttons">
-            <button class="mode-btn active" data-mode="drive">🚗 Drive</button>
-            <button class="mode-btn" data-mode="cycle">🚲 Cycle</button>
-            <button class="mode-btn" data-mode="walk">🚶 Walk</button>
+        <div class="desk">
+          <div class="map-frame">
+            <div id="map" aria-label="Map of starting points and candidate venues"></div>
+            <div class="layers">
+              <button id="extent" aria-label="Fit all points" title="Fit all points">⌖</button
+              ><button id="zones" aria-pressed="true">Travel areas</button
+              ><button id="tiles" aria-pressed="true">Streets</button>
+            </div>
+            <div class="key"><span>◆</span> <span id="map-title"></span></div>
           </div>
-        </div>
-        <div class="control-group">
-          <label for="time-slider">Time budget</label>
-          <div class="slider-row">
-            <input type="range" id="time-slider" min="5" max="60" value="15" step="1">
-            <span id="time-value">15 min</span>
-          </div>
-        </div>
-        <div class="control-group">
-          <span class="control-group-label">Venue types</span>
-          <div class="venue-groups">
-            <div class="venue-group">
-              <span class="venue-group-label">Food &amp; Drink</span>
-              <div class="venue-chips">
-                <button class="venue-chip active" data-venue="cafe">Cafe</button>
-                <button class="venue-chip active" data-venue="restaurant">Restaurant</button>
-                <button class="venue-chip active" data-venue="pub">Pub</button>
-                <button class="venue-chip" data-venue="bar">Bar</button>
-                <button class="venue-chip" data-venue="fast_food">Fast food</button>
+          <aside>
+            <div id="sample">
+              <label for="scenario">Sample journey</label>
+              <div class="switch">
+                <select id="scenario"></select
+                ><button id="back" aria-label="Previous scenario">←</button
+                ><button id="forward" aria-label="Next scenario">→</button>
               </div>
+              <p id="description"></p>
             </div>
-            <div class="venue-group">
-              <span class="venue-group-label">Outdoors</span>
-              <div class="venue-chips">
-                <button class="venue-chip" data-venue="park">Park</button>
-                <button class="venue-chip" data-venue="playground">Playground</button>
-                <button class="venue-chip" data-venue="garden">Garden</button>
+            <div id="group" hidden>
+              <div class="row"><b>Travellers</b><button id="clear">Start over</button></div>
+              <p>Tap the map to add people, or drag their pins. Set each journey’s time limit in minutes.</p>
+              <div id="people"></div>
+              <div class="switch">
+                <input
+                  id="coords"
+                  aria-label="Latitude, longitude or geohash"
+                  placeholder="lat, lon or geohash"
+                /><button id="add">Add</button>
               </div>
+              <label class="check"
+                ><input type="checkbox" id="coarse" /> Use approximate starts (up to 6 characters)</label
+              >
+              <p>
+                Local estimates use straight lines. Roads, service times and barriers can change actual
+                journeys.
+              </p>
             </div>
-            <div class="venue-group">
-              <span class="venue-group-label">Culture</span>
-              <div class="venue-chips">
-                <button class="venue-chip" data-venue="library">Library</button>
-                <button class="venue-chip" data-venue="theatre">Theatre</button>
-                <button class="venue-chip" data-venue="arts_centre">Arts centre</button>
-              </div>
-            </div>
-            <div class="venue-group">
-              <span class="venue-group-label">Activity</span>
-              <div class="venue-chips">
-                <button class="venue-chip" data-venue="sports_centre">Sports centre</button>
-                <button class="venue-chip" data-venue="fitness_centre">Fitness</button>
-                <button class="venue-chip" data-venue="escape_game">Escape game</button>
-                <button class="venue-chip" data-venue="swimming_pool">Pool</button>
-              </div>
-            </div>
-            <div class="venue-group">
-              <span class="venue-group-label">Other</span>
-              <div class="venue-chips">
-                <button class="venue-chip" data-venue="community_centre">Community centre</button>
-                <button class="venue-chip" data-venue="service_station">Service station</button>
-              </div>
-            </div>
-          </div>
+            <label for="fairness">What matters most?</label>
+            <select id="fairness">
+              <option value="min_max">Shortest longest journey</option>
+              <option value="min_total">Least total travel</option>
+              <option value="min_variance">Most equal journeys</option>
+            </select>
+            <p id="hint"></p>
+            <div id="status" role="status">Loading examples…</div>
+            <div id="results"></div>
+            <button id="adapt" class="wide">Edit these starting points →</button>
+          </aside>
         </div>
-        <div class="control-group">
-          <label for="interactive-fairness">Fairness strategy</label>
-          <select id="interactive-fairness">
-            <option value="min_max">min_max</option>
-            <option value="min_total">min_total</option>
-            <option value="min_variance">min_variance</option>
-          </select>
-          <span id="interactive-fairness-desc" class="control-hint">Minimise worst-case travel time</span>
+        <div class="caption-row">
+          <p>
+            Street tiles load from OpenStreetMap. Switch streets off to keep subsequent map changes local.
+          </p>
+          <a href="live.html">Live routing &amp; venue search ↗</a>
         </div>
-        <div class="control-group">
-          <span class="control-group-label">Strategy</span>
-          <div class="mode-buttons">
-            <button class="strategy-btn active" data-strategy="auto">Auto</button>
-            <button class="strategy-btn" data-strategy="hull">Hull</button>
-            <button class="strategy-btn" data-strategy="isochrone">Isochrone</button>
-          </div>
-        </div>
-        <label class="toggle-label" id="iso-toggle-wrap">
-          <input type="checkbox" id="show-isochrones" checked>
-          <span>Show isochrones</span>
-        </label>
-        <div class="action-bar">
-          <button id="btn-find" class="btn-find" disabled>Find rendezvous</button>
-          <button id="btn-clear" class="btn-clear">Clear all</button>
-        </div>
-        <div id="interactive-error" class="error-message hidden" role="alert"></div>
-        <div id="payment-panel" class="payment-panel hidden"></div>
       </section>
-
-      <section class="pipeline">
-        <h3>Pipeline</h3>
-        <div class="pipeline-steps">
-          <div class="step" id="step-hull">
-            <span class="step-icon">○</span>
-            <span class="step-label">Hull</span>
-            <span class="step-count"></span>
+      <section class="wrap" id="showcase">
+        <div class="section-head">
+          <h2>Eight ways to meet.</h2>
+          <p>Choose a trip to see the meeting places and compare travel times.</p>
+        </div>
+        <div id="examples"></div>
+      </section>
+      <section id="build">
+        <div class="wrap dev">
+          <div>
+            <p class="overline">For developers</p>
+            <h2>Build it into<br /><em>your map.</em></h2>
+            <p>
+              Start with local estimates. Add real journey times with Valhalla, OpenRouteService, GraphHopper
+              or an OSRM matrix.
+            </p>
+            <div class="actions">
+              <button class="primary" data-copy="npm i rendezvous-kit">npm i rendezvous-kit ⧉</button
+              ><a href="https://github.com/forgesworn/rendezvous-kit#api-reference">Read the docs ↗</a>
+            </div>
           </div>
-          <div class="step" id="step-isochrones">
-            <span class="step-icon">○</span>
-            <span class="step-label">Isochrones</span>
-            <span class="step-count"></span>
-          </div>
-          <div class="step" id="step-intersection">
-            <span class="step-icon">○</span>
-            <span class="step-label">Intersection</span>
-            <span class="step-count"></span>
-          </div>
-          <div class="step" id="step-venues">
-            <span class="step-icon">○</span>
-            <span class="step-label">Venues</span>
-            <span class="step-count"></span>
-          </div>
-          <div class="step" id="step-scored">
-            <span class="step-icon">○</span>
-            <span class="step-label">Scored</span>
+          <div class="code">
+            <div class="row">
+              <span>Offline starter · current group</span><button id="copy-code" disabled>Copy code ⧉</button>
+            </div>
+            <pre><code id="code"></code></pre>
           </div>
         </div>
       </section>
-
-      <section class="results">
-        <h3>Results</h3>
-        <div id="results-list"></div>
-      </section>
-    </aside>
-  </main>
-
-  <footer>
-    <details id="code-panel">
-      <summary>Show code</summary>
-      <pre><code id="code-content"></code></pre>
-    </details>
-  </footer>
-
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js"></script>
-  <script>
-    // Intercept fetch BEFORE ES modules load (modules capture globals at init)
-    // to read credit/free-tier headers from toll-booth responses
-    (function() {
-      var VALHALLA = 'https://routing.trotters.cc';
-      var orig = window.fetch;
-      window.fetch = function() {
-        return orig.apply(this, arguments).then(function(res) {
-          var url = typeof arguments[0] === 'string' ? arguments[0] : (arguments[0] && arguments[0].url) || '';
-          if (url.indexOf(VALHALLA) === 0) {
-            var credit = res.headers.get('X-Credit-Balance');
-            var free = res.headers.get('X-Free-Remaining');
-            if (credit !== null) window._creditUpdate && window._creditUpdate('sats', parseInt(credit, 10));
-            else if (free !== null) window._creditUpdate && window._creditUpdate('free', parseInt(free, 10));
-          }
-          return res;
-        });
-      };
-    })();
-  </script>
-  <script type="module" src="demo.js?v=1.21.0"></script>
-</body>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#"><img width="30" height="30" src="mark.svg" alt="" />rendezvous-kit</a
+      ><span>© 2026 The Crypto Donkey</span><a href="https://www.npmjs.com/package/rendezvous-kit">npm ↗</a
+      ><a href="https://forgesworn.github.io/geohash-kit/">geohash-kit ↗</a><a href="credits.txt">Credits</a>
+    </footer>
+    <script src="leaflet/leaflet.js"></script>
+    <script type="module" src="planner.js"></script>
+  </body>
 </html>

@@ -4,7 +4,7 @@
 
 **Find fair meeting points for N people — isochrone intersection, venue search, and fairness scoring.**
 
-**Needs:** Node.js 18+ or a browser. A routing engine over HTTP (self-hosted, or a hosted API with a key) and the Overpass API for venues. No money.
+**Needs:** Node.js 18+ or a browser. Local estimates work offline. Road routing and public venue searches use external services that may require keys or payment.
 
 [![npm](https://img.shields.io/npm/v/rendezvous-kit)](https://www.npmjs.com/package/rendezvous-kit)
 [![licence](https://img.shields.io/npm/l/rendezvous-kit)](https://github.com/forgesworn/rendezvous-kit/blob/main/LICENSE)
@@ -13,6 +13,8 @@
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/TheCryptoDonkey?logo=githubsponsors&color=ea4aaa&label=Sponsor)](https://github.com/sponsors/TheCryptoDonkey)
 
 **[Live Demo →](https://forgesworn.github.io/rendezvous-kit)**
+
+[![An illustrated map with three travellers meeting for coffee](https://raw.githubusercontent.com/forgesworn/rendezvous-kit/main/docs/preview.jpg)](https://forgesworn.github.io/rendezvous-kit/)
 
 ### How it works
 
@@ -56,8 +58,8 @@ Geographic midpoint tools find the centre of a triangle. **rendezvous-kit finds 
 | Travel-time aware | No — straight-line distance only | Yes | Yes |
 | Multi-person intersection | No | Yes (API key + billing) | Yes (self-hosted, free) |
 | Fairness weighting | No | No | Yes — 3 strategies |
-| Venue search included | No | No | Yes — via Overpass API |
-| Engine-agnostic | N/A | No — vendor lock-in | Yes — 4 engines |
+| Venue search included | No | No | Yes — custom sources or Overpass |
+| Engine-agnostic | N/A | No — vendor lock-in | Yes — 5 engines |
 | Works offline/self-hosted | N/A | No | Yes (with local Valhalla/OSRM) |
 
 rendezvous-kit is the only open-source library that combines isochrone intersection, venue discovery, and fairness scoring in a single pipeline.
@@ -68,7 +70,41 @@ rendezvous-kit is the only open-source library that combines isochrone intersect
 npm install rendezvous-kit
 ```
 
-## Quick Start
+## Plan locally
+
+```typescript
+import { CachedEngine, OfflineEngine, findRendezvous, rankVenues } from 'rendezvous-kit'
+import type { PlanningOptions } from 'rendezvous-kit'
+
+const engine = new CachedEngine(new OfflineEngine({ speedsKmh: { walk: 4 } }))
+const options: PlanningOptions = {
+  participants: [
+    { label: 'Ali', geohash: 'gcpvj0', mode: 'walk', maxTimeMinutes: 25 },
+    { label: 'Bo', lat: 51.5, lon: -0.11, mode: 'cycle', maxTimeMinutes: 15 },
+  ],
+  venueSearch: false,
+}
+
+const centres = await findRendezvous(engine, options)
+console.log(centres[0]?.venue, centres[0]?.travelTimeRanges)
+
+const venues = [{ name: 'Coffee', venueType: 'cafe', lat: 51.505, lon: -0.12 }]
+const ranked = await rankVenues(engine, venues, options)
+console.log(ranked[0]?.venue, ranked[0]?.travelTimes)
+engine.clear()
+```
+
+The [offline example](examples/offline.ts) makes no network requests. `OfflineEngine` uses
+great-circle distances and fixed speeds in km/h. The defaults are 5 walking, 15 cycling,
+50 driving and 30 for transit. It ignores roads, barriers, timetables and waiting times.
+
+A geohash shares an approximate start. Only its centre coordinates reach routing adapters.
+The suggestion includes `travelTimeRanges` for those participants. The range adds and
+subtracts the time to travel from the cell centre to its furthest corner at a nominal speed.
+It estimates location uncertainty. Actual road times can fall outside it. Budget checks
+and rankings use the centre estimate. An online engine can still learn that centre.
+
+## Plan with a routing service
 
 ```typescript
 import { findRendezvous } from 'rendezvous-kit'
@@ -95,16 +131,26 @@ for (const s of suggestions) {
 }
 ```
 
+## Controlling requests
+
+- Pass `venueSearch: false` or omit `venueTypes` to skip venue requests. An empty type list also skips lookup. A routing engine can still make network requests.
+- Set `venueTypes` and supply `venueSearch: async (region, types, signal) => venues` to use a local catalogue or your own service. The function receives a search polygon, which may enclose several disconnected areas. The planner checks every returned point against all original areas and their holes.
+- Set `overpassUrl` to use only that endpoint. Without a custom source or URL, online engines query public Overpass servers when types are requested. Offline engines skip that default.
+- Pass an `AbortController`'s `signal` to cancel. Custom adapters should honour the signal. `matrixBatchSize` limits origin–destination pairs per request, default 1,000. Each mode is routed separately.
+- Wrap an engine in `new CachedEngine(engine, { maxEntries: 32, ttlMs: 60000 })` for opt-in in-memory reuse. These defaults limit the number and age of reusable results. Call `clear()` to discard stored coordinates and results. Use separate instances for separate users.
+- `rankVenues` accepts an existing shortlist and uses only the matrix. `computeFairnessScore(times, strategy)` works on minutes without any engine.
+
 ## Engine Support
 
 | Engine | Isochrone | Route Matrix | Route | Auth |
 |--------|:---------:|:------------:|:-----:|------|
+| Offline | Circle | Yes | Straight line | None |
 | Valhalla | Yes | Yes | Yes | None (self-hosted) |
 | OpenRouteService | Yes | Yes | No | API key |
 | GraphHopper | Yes | Yes | No | API key (optional) |
 | OSRM | No | Yes | No | None (self-hosted) |
 
-OSRM does not support isochrone computation — use it only when you need a fast route matrix and are supplying your own intersection polygon.
+Use OSRM with `rankVenues` or `strategy: 'hull'`. OSRM, GraphHopper and OpenRouteService map `public_transit` to driving. Use an engine with transit support for timetable-based journeys.
 
 ## Fairness Strategies
 
@@ -112,7 +158,7 @@ OSRM does not support isochrone computation — use it only when you need a fast
 |----------|-----------|-------------|
 | `min_max` | Worst-case travel time | You want nobody to travel excessively |
 | `min_total` | Sum of all travel times | You want minimum total travel for the group |
-| `min_variance` | Variance in travel times | You want everyone to travel roughly equally |
+| `min_variance` | Population standard deviation in minutes | You want everyone to travel roughly equally |
 
 ## API Reference
 
@@ -120,6 +166,8 @@ OSRM does not support isochrone computation — use it only when you need a fast
 
 | Function | Description |
 |----------|-------------|
+| `rankVenues(engine, venues, options)` | Check budgets and rank a supplied shortlist |
+| `computeFairnessScore(times, strategy)` | Score an array of travel times in minutes |
 | `findRendezvous(engine, options)` | Run the full pipeline and return ranked suggestions |
 
 ### Geometry (`rendezvous-kit/geo`)
@@ -129,6 +177,8 @@ OSRM does not support isochrone computation — use it only when you need a fast
 | `intersectPolygons(polygons)` | Sutherland–Hodgman N-polygon intersection; returns largest component or `null` |
 | `intersectPolygonsAll(polygons)` | N-polygon intersection preserving all disconnected components; returns `GeoJSONPolygon[]` |
 | `boundingBox(polygon)` | Compute `BBox` (minLon, minLat, maxLon, maxLat) |
+| `containsPoint(polygon, point)` | Include exterior edges and exclude hole edges |
+| `interiorPoint(polygon)` | Find a point within a polygon, accounting for holes |
 | `centroid(polygon)` | Geometric centre as `{ lat, lon }` |
 | `polygonArea(polygon)` | Area in square metres |
 | `circleToPolygon(centre, radiusMetres, segments?)` | Approximate a circle as a GeoJSON Polygon (default 64 segments) |
@@ -138,6 +188,8 @@ OSRM does not support isochrone computation — use it only when you need a fast
 
 | Class | Import path | Constructor |
 |-------|-------------|-------------|
+| `OfflineEngine` | `rendezvous-kit/engines/offline` | `{ speedsKmh? }` |
+| `CachedEngine` | `rendezvous-kit/engines/cached` | `engine, { maxEntries?, ttlMs? }` |
 | `ValhallaEngine` | `rendezvous-kit/engines/valhalla` | `{ baseUrl }` |
 | `OpenRouteServiceEngine` | `rendezvous-kit/engines/openrouteservice` | `{ apiKey, baseUrl? }` |
 | `GraphHopperEngine` | `rendezvous-kit/engines/graphhopper` | `{ baseUrl, apiKey? }` |
@@ -147,7 +199,7 @@ OSRM does not support isochrone computation — use it only when you need a fast
 
 | Function | Description |
 |----------|-------------|
-| `searchVenues(polygon, venueTypes, overpassUrl?)` | Search Overpass API within polygon bounding box |
+| `searchVenues(polygon, venueTypes, overpassUrl?, resultLimit?, signal?)` | Query a bounding box, then test named nodes and way or relation centres against the polygon |
 
 ### Types
 
@@ -163,8 +215,10 @@ OSRM does not support isochrone computation — use it only when you need a fast
 | `MatrixEntry` | `{ originIndex, destinationIndex, durationMinutes, distanceKm }` |
 | `RouteMatrix` | `{ origins, destinations, entries }` |
 | `Venue` | `{ name, lat, lon, venueType, osmId? }` |
-| `RendezvousOptions` | `{ participants, mode, maxTimeMinutes, venueTypes, fairness?, limit?, strategy? }` |
-| `RendezvousSuggestion` | `{ venue, travelTimes, fairnessScore, metadata? }` |
+| `Participant` | Coordinates or a geohash, plus optional `label`, `mode` and `maxTimeMinutes` |
+| `PlanningOptions` | `{ participants, mode?, maxTimeMinutes?, venueTypes?, venueSearch?, overpassUrl?, signal?, matrixBatchSize?, fairness?, limit?, strategy? }` |
+| `RendezvousOptions` | Shared-default form with required `LatLon[]`, `mode`, `maxTimeMinutes` and `venueTypes` |
+| `RendezvousSuggestion` | `{ venue, travelTimes, travelTimeRanges?, fairnessScore, metadata? }` |
 | `RouteGeometry` | `{ origin, destination, mode, durationMinutes, distanceKm, geometry, legs? }` |
 | `RouteLeg` | `{ instruction, distanceKm, durationMinutes, type?, streetNames?, ... }` |
 | `GeoJSONLineString` | `{ type: 'LineString', coordinates: number[][] }` |
@@ -187,17 +241,13 @@ import { findRendezvous } from 'rendezvous-kit/rendezvous'               // same
 
 ## Pipeline
 
-`findRendezvous` runs six steps:
+`findRendezvous` accepts 2–100 people. Each needs a mode and a positive time limit of
+at most 1,440 minutes, individually or through the defaults. Individual values win.
 
-1. **Isochrones** — compute a reachability polygon for each participant
-2. **Intersection** — intersect all polygons using Sutherland–Hodgman (supports concave shapes and disconnected components)
-3. **Venue search** — query Overpass API within the intersection's bounding box
-4. **Route matrix** — compute travel times from every participant to every candidate venue
-5. **Filtering** — remove venues where any participant exceeds the time budget or is unreachable
-6. **Scoring** — apply the fairness strategy to produce a single score per venue
-7. **Ranking** — sort by score ascending and return the top `limit` suggestions
-
-If the isochrones do not overlap, `findRendezvous` returns an empty array. If no venues are found, it falls back to the geometric centroid of the intersection.
+1. With `auto`, use a buffered convex hull for nearby people with matching modes and time limits. Otherwise intersect individual reachability polygons. You can force either strategy.
+2. Look up matching venues if requested. Keep candidates inside the search area. If none are found, try a point inside the largest intersecting piece. With no overlap, return an empty array.
+3. Batch the route matrix by mode. Discard candidates with missing, unreachable or over-budget journeys. Zero-minute journeys remain valid.
+4. Rank by fairness score and return up to `limit` suggestions (default 5, clamped to 1–50).
 
 ## Implementing a Custom Engine
 
@@ -230,6 +280,14 @@ Runnable examples in [`examples/`](./examples/):
 - **[custom-engine.ts](./examples/custom-engine.ts)** — implement the RoutingEngine interface with a mock engine
 
 Run any example with `npx tsx examples/<name>.ts`.
+
+## Running the showcase
+
+Run `npm run demo` with Node.js 18 or newer and open http://127.0.0.1:48162/.
+The planner uses eight illustrative trips and a local estimator. Street tiles load from
+OpenStreetMap and can be switched off. The separate live route studio sends requests
+to the services it names. For library changes run `npm ci` and `npm run build:demo`.
+CI checks that the browser modules match the compiled sources and locked dependency.
 
 ## Guides
 
@@ -305,10 +363,10 @@ If the isochrones don't intersect, `findRendezvous` returns an empty array. Opti
 2. **Switch transport mode** — `'drive'` covers more ground than `'walk'`
 3. **Use the `hull` strategy** — for nearby participants, the library automatically uses
    a convex hull of participant positions as the search region instead of isochrones.
-   This always produces results because it searches the area *between* participants.
+   The final matrix must still satisfy every time limit.
 
 If the intersection exists but contains no matching venues, the library falls back to
-a synthetic "Meeting point" at the area-weighted centroid of the intersection.
+a synthetic "Meeting point" inside the largest intersecting piece.
 
 ## Switching Routing Engines
 
@@ -350,9 +408,7 @@ For self-hosting guides (Docker one-liners for Valhalla, OSRM, GraphHopper), see
 
 rendezvous-kit's pipeline combines two kinds of spatial operations:
 
-**Routing engine operations** (external): isochrone computation, route matrix, and
-route geometry. These call your chosen engine's HTTP API for real road-network
-calculations.
+Routing engines supply isochrones, matrices and optional route geometry. Online adapters call the chosen HTTP API. The offline adapter calculates local estimates.
 
 **Local geometry operations** (pure TypeScript, no dependencies): polygon intersection
 (Sutherland–Hodgman), area calculation (shoelace), centroid computation, bounding boxes,
@@ -382,10 +438,10 @@ Participants ──→ Engine.computeIsochrone() ──→ Polygon[]
 ## Troubleshooting
 
 **`findRendezvous` returns an empty array**
-The participants' isochrones don't overlap — they are too far apart for the given `maxTimeMinutes`. Try increasing the time budget or switching to a faster transport mode.
+There may be no overlap, or every candidate may have an unreachable or over-budget journey. Try increasing the time budget or switching to a faster transport mode.
 
-**No venues found (fallback to centroid)**
-The Overpass API found no matching venues within the intersection zone. This can happen in rural areas. The library returns a synthetic "Meeting point" at the area-weighted centroid as a fallback. Try broader `venueTypes` or a larger `maxTimeMinutes`.
+**No venues found**
+The chosen venue source returned no places in the shared area. This can happen in rural areas. The library returns a synthetic "Meeting point" within the shared area as a fallback. Try broader `venueTypes` or a larger `maxTimeMinutes`.
 
 **`RangeError: findRendezvous requires at least 2 participants`**
 You must pass at least 2 participants. Single-origin use cases don't need a meeting-point library — query the routing engine directly.

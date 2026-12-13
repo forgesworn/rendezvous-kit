@@ -7,6 +7,16 @@ One runtime dependency: geohash-kit. Zero third-party dependencies. ESM-only.
 Repository: https://github.com/forgesworn/rendezvous-kit
 Licence: MIT
 
+## Planning with local or network data
+
+Use new OfflineEngine({ speedsKmh: { walk: 4 } }) for straight-line estimates. Defaults in km/h are walk 5, cycle 15, drive 50 and public_transit 30. No public venue requests by default. CachedEngine(engine, { maxEntries: 32, ttlMs: 60000 }) is a bounded per-instance memory cache. Call clear() to forget results.
+
+findRendezvous and rankVenues accept PlanningOptions. Set mode and maxTimeMinutes globally or individually for each participant. The existing RendezvousOptions type keeps required global defaults, venueTypes and exact coordinates. A Participant can instead supply a geohash. Only its centre is sent to routing adapters. Optional travelTimeRanges estimate uncertainty at nominal speeds. Routing and budget checks use the centre.
+
+Pass venueSearch: false or no venue types for no venue lookup. With types, pass a venueSearch(region, types, signal) callback or a single overpassUrl to avoid default public servers. Returned candidates are checked against the actual search areas, excluding holes. Pass signal for cancellation. matrixBatchSize defaults to 1000 origin–destination pairs per request. Requests are grouped by transport mode.
+
+Use rankVenues(engine, venues, options) to skip venue search and isochrones. computeFairnessScore(times, strategy) calculates the maximum, sum or population standard deviation in minutes. Missing and unreachable matrix times exclude a venue, zero remains valid.
+
 ## Install
 
 ```
@@ -143,31 +153,82 @@ interface RouteGeometry {
   legs?: RouteLeg[]
 }
 
-/** Options for rendezvous calculation. */
-interface RendezvousOptions {
-  participants: LatLon[]       // at least 2 required
+/** Location disclosed for planning, with optional individual travel constraints. */
+type Participant = (LatLon | { geohash: string; label?: string }) & {
+  mode?: TransportMode
+  maxTimeMinutes?: number
+}
+
+/** A caller-owned venue source. Results are checked against the actual search area. */
+type VenueSearch = (region: GeoJSONPolygon, types: VenueType[], signal?: AbortSignal) => Promise<Venue[]>
+
+/** Estimated range from uncertainty in a disclosed geohash, in minutes. */
+interface TravelTimeRange {
+  minMinutes: number
+  maxMinutes: number
+}
+
+/** Search and ranking options for individual or shared travel constraints. */
+interface PlanningOptions {
+  participants: Participant[]
+  mode?: TransportMode
+  maxTimeMinutes?: number
+  venueTypes?: VenueType[]
+  /** Disable venue requests or supply a custom source. */
+  venueSearch?: false | VenueSearch
+  /** Use only this Overpass endpoint. */
+  overpassUrl?: string
+  /** Maximum origin–destination pairs per matrix request. */
+  matrixBatchSize?: number
+  signal?: AbortSignal
+  fairness?: FairnessStrategy
+  limit?: number
+  /** Pipeline strategy. 'auto' picks hull or isochrone based on participant spread. */
+  strategy?: 'auto' | 'hull' | 'isochrone'
+}
+
+/**
+ * Shared defaults and exact starts. Retains the original required fields
+ * for callers that read them. Use PlanningOptions for more flexible inputs.
+ */
+interface RendezvousOptions extends PlanningOptions {
+  participants: LatLon[]
   mode: TransportMode
-  maxTimeMinutes: number       // isochrone time limit
+  maxTimeMinutes: number
   venueTypes: VenueType[]
-  fairness?: FairnessStrategy  // default: 'min_max'
-  limit?: number               // max suggestions to return, default: 5
-  strategy?: 'auto' | 'hull' | 'isochrone'  // pipeline strategy, default: 'auto'
 }
 
 /** A ranked rendezvous suggestion. */
 interface RendezvousSuggestion {
   venue: Venue
-  travelTimes: Record<string, number>  // keyed by participant label or 'participant_N'
-  fairnessScore: number                // lower is better
-  metadata?: { strategy: 'hull' | 'isochrone' }  // which pipeline was used
+  travelTimes: Record<string, number>
+  fairnessScore: number
+  /** Straight-line estimates for participants who supplied a geohash. */
+  travelTimeRanges?: Record<string, TravelTimeRange>
+  /** Which pipeline strategy was used. */
+  metadata?: { strategy: 'hull' | 'isochrone' }
 }
 
-/** Engine-agnostic routing interface. Implement this to add a custom engine. */
+/**
+ * Engine-agnostic routing interface.
+ * Implementations wrap specific routing APIs (Valhalla, OpenRouteService, etc.).
+ */
 interface RoutingEngine {
+  /** Human-readable engine name (e.g., "OpenRouteService", "Valhalla"). */
   readonly name: string
-  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number): Promise<Isochrone>
-  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode): Promise<RouteMatrix>
-  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode): Promise<RouteGeometry>
+  /** Offline engines disable public venue lookup by default. */
+  readonly offline?: boolean
+  /** Nominal speeds used to estimate travel time uncertainty. */
+  readonly speedsKmh?: Readonly<Record<TransportMode, number>>
+
+  /** Compute an isochrone polygon from an origin. */
+  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number, signal?: AbortSignal): Promise<Isochrone>
+
+  /** Compute a travel time/distance matrix between origins and destinations. */
+  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode, signal?: AbortSignal): Promise<RouteMatrix>
+
+  /** Compute a route between two points, returning the polyline and optional turn-by-turn legs. */
+  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry>
 }
 
 /** Bounding box (from rendezvous-kit/geo). */
@@ -188,17 +249,19 @@ interface BBox {
 Run the full rendezvous pipeline and return ranked venue suggestions.
 
 **Algorithm:**
+For nearby participants with equal constraints auto may use a buffered hull and skip steps 1 and 2.
+
 1. Compute an isochrone polygon for each participant
 2. Intersect all isochrone polygons (Sutherland–Hodgman)
-3. Search for venues within the intersection bounding box (Overpass API)
+3. Optionally look up venues and test against the original polygons, including holes
 4. Compute a route matrix from all participants to all candidate venues
 5. Score each venue by the selected fairness strategy
 6. Sort ascending by score and return the top `limit` results
 
-Returns an empty array if the isochrones do not overlap. Falls back to the geometric centroid if no venues are found in the intersection.
+Returns an empty array if the isochrones do not overlap. Falls back to the interior of the largest piece if no venues are found in the intersection.
 
 ```typescript
-findRendezvous(engine: RoutingEngine, options: RendezvousOptions): Promise<RendezvousSuggestion[]>
+findRendezvous(engine: RoutingEngine, options: PlanningOptions): Promise<RendezvousSuggestion[]>
 
 // Throws RangeError if participants.length < 2
 ```
@@ -306,6 +369,10 @@ boundingBox(polygon: GeoJSONPolygon): BBox
 boundingBox(poly)
 // { minLon: -0.15, minLat: 51.50, maxLon: -0.10, maxLat: 51.52 }
 ```
+
+### containsPoint(polygon, point) and interiorPoint(polygon)
+
+Test for membership including exterior edges and excluding hole edges, or get a usable point inside the polygon. Points are { lat, lon }.
 
 ### centroid(polygon)
 
@@ -429,13 +496,15 @@ const matrix = await engine.computeRouteMatrix(origins, destinations, 'drive')
 
 ### searchVenues(polygon, venueTypes, overpassUrl?)
 
-Search for venues within a polygon using the [Overpass API](https://overpass-api.de/). Queries the bounding box of the polygon. Named nodes only.
+Search for venues within a polygon using the [Overpass API](https://overpass-api.de/). Queries the bounding box of the polygon. Filter named nodes and way or relation centres against the polygon, including holes.
 
 ```typescript
 searchVenues(
   polygon: GeoJSONPolygon,
   venueTypes: VenueType[],
-  overpassUrl?: string,  // defaults to 'https://overpass-api.de/api/interpreter'
+  overpassUrl?: string,
+  resultLimit?: number,
+  signal?: AbortSignal,
 ): Promise<Venue[]>
 ```
 

@@ -1,5 +1,6 @@
+import { containsPoint } from './geo.js'
 import type { GeoJSONPolygon, Venue, VenueType } from './types.js'
-import { safeJson, truncateBody, validateHttpUrl } from './validate.js'
+import { requestSignal, safeJson, validateHttpUrl } from './validate.js'
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -51,10 +52,14 @@ export async function searchVenues(
   venueTypes: VenueType[],
   overpassUrl?: string,
   resultLimit = 200,
+  signal?: AbortSignal,
 ): Promise<Venue[]> {
   if (overpassUrl !== undefined) {
     validateHttpUrl(overpassUrl, 'searchVenues overpassUrl')
   }
+  signal?.throwIfAborted()
+  if (venueTypes.length === 0) return []
+  if (!Number.isFinite(resultLimit)) throw new RangeError('Invalid result limit')
   const clampedLimit = Math.max(1, Math.min(1000, Math.round(resultLimit)))
   if (venueTypes.length > 20) {
     throw new RangeError(`Too many venue types: ${venueTypes.length} (max 20)`)
@@ -65,7 +70,7 @@ export async function searchVenues(
 
   const tagQueries = venueTypes
     .map(vt => {
-      if (VENUE_TAG_MAP[vt]) return VENUE_TAG_MAP[vt]
+      if (Object.hasOwn(VENUE_TAG_MAP,vt)) return VENUE_TAG_MAP[vt]
       if (!SAFE_TAG_VALUE.test(vt)) {
         throw new TypeError(`Invalid venue type: "${vt}" — must be a known type or match ${SAFE_TAG_VALUE}`)
       }
@@ -93,7 +98,7 @@ export async function searchVenues(
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body,
-        signal: AbortSignal.timeout(30_000),
+        signal: requestSignal(30_000, signal),
       })
 
       if (response.ok) {
@@ -123,12 +128,13 @@ export async function searchVenues(
               osmId: `${el.type}/${el.id}`,
             }
           })
-          .filter((v): v is NonNullable<typeof v> => v !== null)
+          .filter((v): v is NonNullable<typeof v> => v !== null && Number.isFinite(v.lat) && Number.isFinite(v.lon) && containsPoint(polygon, v))
       }
 
       // 429 or 5xx — try next endpoint
       lastError = new Error(`Overpass API error ${response.status}`)
     } catch (err) {
+      signal?.throwIfAborted()
       lastError = err instanceof Error ? err : new Error(String(err))
     }
   }
@@ -138,7 +144,7 @@ export async function searchVenues(
 
 function inferVenueType(tags: Record<string, string>, requested: VenueType[]): VenueType {
   for (const vt of requested) {
-    const mapping = VENUE_TAG_MAP[vt]
+    const mapping = Object.hasOwn(VENUE_TAG_MAP, vt) ? VENUE_TAG_MAP[vt] : 'amenity=' + vt
     if (mapping) {
       const [key, value] = mapping.split('=')
       if (tags[key] === value) return vt

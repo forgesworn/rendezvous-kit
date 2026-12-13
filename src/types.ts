@@ -147,16 +147,49 @@ export interface RouteGeometry {
   legs?: RouteLeg[]
 }
 
-/** Options for rendezvous calculation. */
-export interface RendezvousOptions {
-  participants: LatLon[]
-  mode: TransportMode
-  maxTimeMinutes: number
-  venueTypes: VenueType[]
+/** Location disclosed for planning, with optional individual travel constraints. */
+export type Participant = (LatLon | { geohash: string; label?: string }) & {
+  mode?: TransportMode
+  maxTimeMinutes?: number
+}
+
+/** A caller-owned venue source. Results are checked against the actual search area. */
+export type VenueSearch = (region: GeoJSONPolygon, types: VenueType[], signal?: AbortSignal) => Promise<Venue[]>
+
+/** Estimated range from uncertainty in a disclosed geohash, in minutes. */
+export interface TravelTimeRange {
+  minMinutes: number
+  maxMinutes: number
+}
+
+/** Search and ranking options for individual or shared travel constraints. */
+export interface PlanningOptions {
+  participants: Participant[]
+  mode?: TransportMode
+  maxTimeMinutes?: number
+  venueTypes?: VenueType[]
+  /** Disable venue requests or supply a custom source. */
+  venueSearch?: false | VenueSearch
+  /** Use only this Overpass endpoint. */
+  overpassUrl?: string
+  /** Maximum origin–destination pairs per matrix request. */
+  matrixBatchSize?: number
+  signal?: AbortSignal
   fairness?: FairnessStrategy
   limit?: number
   /** Pipeline strategy. 'auto' picks hull or isochrone based on participant spread. */
   strategy?: 'auto' | 'hull' | 'isochrone'
+}
+
+/**
+ * Shared defaults and exact starts. Retains the original required fields
+ * for callers that read them. Use PlanningOptions for more flexible inputs.
+ */
+export interface RendezvousOptions extends PlanningOptions {
+  participants: LatLon[]
+  mode: TransportMode
+  maxTimeMinutes: number
+  venueTypes: VenueType[]
 }
 
 /** A ranked rendezvous suggestion. */
@@ -164,6 +197,8 @@ export interface RendezvousSuggestion {
   venue: Venue
   travelTimes: Record<string, number>
   fairnessScore: number
+  /** Straight-line estimates for participants who supplied a geohash. */
+  travelTimeRanges?: Record<string, TravelTimeRange>
   /** Which pipeline strategy was used. */
   metadata?: { strategy: 'hull' | 'isochrone' }
 }
@@ -175,13 +210,17 @@ export interface RendezvousSuggestion {
 export interface RoutingEngine {
   /** Human-readable engine name (e.g., "OpenRouteService", "Valhalla"). */
   readonly name: string
+  /** Offline engines disable public venue lookup by default. */
+  readonly offline?: boolean
+  /** Nominal speeds used to estimate travel time uncertainty. */
+  readonly speedsKmh?: Readonly<Record<TransportMode, number>>
 
   /** Compute an isochrone polygon from an origin. */
-  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number): Promise<Isochrone>
+  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number, signal?: AbortSignal): Promise<Isochrone>
 
   /** Compute a travel time/distance matrix between origins and destinations. */
-  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode): Promise<RouteMatrix>
+  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode, signal?: AbortSignal): Promise<RouteMatrix>
 
   /** Compute a route between two points, returning the polyline and optional turn-by-turn legs. */
-  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode): Promise<RouteGeometry>
+  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry>
 }

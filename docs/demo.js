@@ -1,17 +1,29 @@
-// demo.js — rendezvous-kit interactive demo
+// Live routing, venue discovery and the recorded trip player.
 // Uses global maplibregl from CDN script tag
 
-import { ValhallaEngine, ValhallaError, intersectPolygonsAll, searchVenues }
-  from 'https://esm.sh/rendezvous-kit@1.21.1'
+import {
+  ValhallaEngine,
+  ValhallaError,
+  intersectPolygonsAll,
+  searchVenues,
+  computeSearchHull,
+  chooseStrategy,
+  findRendezvous,
+  computeFairnessScore as computeFairness,
+} from './lib/index.js'
 
 // QR code library — loaded dynamically to avoid CJS→ESM breakage at module init
 let _QRCode = null
-const _qrReady = import('https://esm.sh/qrcode@1.5.4')
-  .then(mod => { _QRCode = mod.default || mod })
-  .catch(e => console.warn('QR library failed to load:', e))
+const loadQR = () =>
+  import('https://esm.sh/qrcode@1.5.4')
+    .then((mod) => {
+      _QRCode = mod.default || mod
+    })
+    .catch((e) => console.warn('QR library failed to load:', e))
 
-const COLOURS = ['#ff44ff', '#00e5ff', '#00ff88', '#ffaa00', '#aa55ff']
-const INTERSECTION_COLOUR = '#4488ff'
+const COLOURS = ['#856bef', '#1dade9', '#33be92', '#de881c', '#e86b94']
+const INTERSECTION_COLOUR = '#fa6544'
+let activeSearch, activeRoutes
 
 let map
 let currentScenario = null
@@ -23,29 +35,29 @@ let animationId = 0 // incremented on each load to cancel stale animations
 
 // --- Interactive mode state ---
 let interactiveMode = false
-let interactiveParticipants = []  // { lat, lon, label, marker }
-let interactiveEngine = null      // ValhallaEngine instance
-let interactiveResults = null     // results from last interactive run
+let interactiveParticipants = [] // { lat, lon, label, marker }
+let interactiveEngine = null // ValhallaEngine instance
+let interactiveResults = null // results from last interactive run
 let selectedMode = 'drive'
 let selectedTime = 15
 let selectedStrategy = 'auto' // 'auto' | 'hull' | 'isochrone'
-let routeLayers = []              // track route layers for cleanup: { layerId, handlers: { click, mouseenter, mouseleave } }
-let routePopup = null             // active route popup
-let currentRoutes = new Map()     // participantIndex → RouteGeometry (for directions display)
-let routeGeneration = 0           // incremented on each venue selection to discard stale route results
-let paymentPollTimer = null       // setInterval ID
+let routeLayers = [] // track route layers for cleanup: { layerId, handlers: { click, mouseenter, mouseleave } }
+let routePopup = null // active route popup
+let currentRoutes = new Map() // participantIndex → RouteGeometry (for directions display)
+let routeGeneration = 0 // incremented on each venue selection to discard stale route results
+let paymentPollTimer = null // setInterval ID
 const PARTICIPANT_LABELS = ['A', 'B', 'C', 'D', 'E']
 const VALHALLA_URL = 'https://routing.trotters.cc'
 const OVERPASS_URL = 'https://overpass.trotters.cc/api/interpreter'
 const L402_STORAGE_KEY = 'rendezvous-l402'
 
 // --- Bottom sheet state (mobile) ---
-const SHEET_PEEK = 72     // px from bottom
-const SHEET_HALF = 0.5    // fraction of viewport
-const SHEET_FULL = 0.9    // fraction of viewport
-let sheetState = 'half'   // 'peek' | 'half' | 'full'
-let sheetEl = null        // set in init()
-let isMobile = false      // updated on resize
+const SHEET_PEEK = 68 // px from bottom
+const SHEET_HALF = 0.5 // fraction of viewport
+const SHEET_FULL = 0.9 // fraction of viewport
+let sheetState = 'half' // 'peek' | 'half' | 'full'
+let sheetEl = null // set in init()
+let isMobile = false // updated on resize
 
 // --- Manoeuvre type → SVG icon map ---
 // Valhalla type values: https://valhalla.github.io/valhalla/api/turn-by-turn/api-reference/
@@ -111,14 +123,25 @@ function renderBadges(leg) {
 }
 
 const THEME_KEY = 'rendezvous-theme'
-const DARK_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
-const LIGHT_STYLE = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json'
+const DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark'
+const LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/positron'
 
 // --- Credit balance tracking ---
-// The fetch interceptor lives in index.html (classic script, runs before modules).
-// It calls window._creditUpdate when it sees X-Credit-Balance or X-Free-Remaining.
+// Watch credit headers only for this studio's configured routing service.
+const nativeFetch = window.fetch.bind(window)
+window.fetch = async (input, init) => {
+  const response = await nativeFetch(input, init)
+  const url = typeof input === 'string' ? input : input?.url
+  if (url?.startsWith(VALHALLA_URL + '/')) {
+    const credit = response.headers.get('X-Credit-Balance')
+    const free = response.headers.get('X-Free-Remaining')
+    if (credit !== null) updateCredit('sats', parseInt(credit, 10))
+    else if (free !== null) updateCredit('free', parseInt(free, 10))
+  }
+  return response
+}
 
-window._creditUpdate = function (type, remaining) {
+function updateCredit(type, remaining) {
   const el = document.getElementById('credit-balance')
   if (!el) return
   if (type === 'sats') {
@@ -130,16 +153,6 @@ window._creditUpdate = function (type, remaining) {
   }
 }
 
-// --- Version badge (fetched from npm, always in sync) ---
-
-fetch('https://registry.npmjs.org/rendezvous-kit/latest')
-  .then(r => r.json())
-  .then(d => {
-    const el = document.getElementById('version-badge')
-    if (el && d.version) el.textContent = `v${d.version}`
-  })
-  .catch(() => {}) // silent — badge stays empty if offline
-
 // --- Helpers ---
 
 function esc(str) {
@@ -148,23 +161,6 @@ function esc(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-}
-
-// --- Fairness scoring (mirrors rendezvous.ts logic) ---
-
-function computeFairness(times, strategy) {
-  switch (strategy) {
-    case 'min_max':
-      return Math.max(...times)
-    case 'min_total':
-      return times.reduce((a, b) => a + b, 0)
-    case 'min_variance': {
-      const mean = times.reduce((a, b) => a + b, 0) / times.length
-      return Math.sqrt(times.reduce((sum, t) => sum + (t - mean) ** 2, 0) / times.length)
-    }
-    default:
-      return Math.max(...times)
-  }
 }
 
 const FAIRNESS_DESCRIPTIONS = {
@@ -199,13 +195,15 @@ function createEngine() {
     try {
       const { macaroon, preimage } = JSON.parse(stored)
       headers['Authorization'] = `L402 ${macaroon}:${preimage}`
-    } catch (_) { /* ignore corrupt storage */ }
+    } catch (_) {
+      /* ignore corrupt storage */
+    }
   }
   return new ValhallaEngine({ baseUrl: VALHALLA_URL, headers })
 }
 
 function init() {
-  const savedTheme = localStorage.getItem(THEME_KEY)
+  const savedTheme = localStorage.getItem(THEME_KEY) || 'light'
   const mapStyle = savedTheme === 'light' ? LIGHT_STYLE : DARK_STYLE
 
   map = new maplibregl.Map({
@@ -214,11 +212,12 @@ function init() {
     center: [-2.59, 51.45],
     zoom: 12,
   })
-  window._map = map  // Expose for demo recording
+  window._map = map // Expose for demo recording
 
   map.on('load', () => {
     switchMode(true)
-    // Centre on user's location if available
+  })
+  document.getElementById('here').onclick = () => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -226,11 +225,11 @@ function init() {
             map.flyTo({ center: [pos.coords.longitude, pos.coords.latitude], zoom: 13, duration: 1200 })
           }
         },
-        () => {}, // silently ignore denial
-        { timeout: 5000 }
+        () => showError('Location unavailable. Choose your starting points on the map.'),
+        { timeout: 5000 },
       )
     }
-  })
+  }
 
   // Map click — interactive mode adds markers, showcase mode clears selection
   map.on('click', (e) => {
@@ -272,9 +271,9 @@ function init() {
   })
 
   // Tab switching
-  document.querySelectorAll('.tab').forEach(tab => {
+  document.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'))
+      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'))
       tab.classList.add('active')
       switchMode(tab.dataset.tab === 'interactive')
     })
@@ -283,26 +282,29 @@ function init() {
   // --- Interactive controls ---
 
   // Mode buttons
-  document.querySelectorAll('.mode-btn').forEach(btn => {
+  document.querySelectorAll('.mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'))
+      document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'))
       btn.classList.add('active')
+      invalidateSearch()
       selectedMode = btn.dataset.mode
     })
   })
 
   // Strategy buttons
-  document.querySelectorAll('.strategy-btn').forEach(btn => {
+  document.querySelectorAll('.strategy-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.strategy-btn').forEach(b => b.classList.remove('active'))
+      document.querySelectorAll('.strategy-btn').forEach((b) => b.classList.remove('active'))
       btn.classList.add('active')
+      invalidateSearch()
       selectedStrategy = btn.dataset.strategy
     })
   })
 
   // Venue type chips
-  document.querySelectorAll('.venue-chip').forEach(chip => {
+  document.querySelectorAll('.venue-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
+      invalidateSearch()
       chip.classList.toggle('active')
     })
   })
@@ -311,6 +313,7 @@ function init() {
   const slider = document.getElementById('time-slider')
   const timeValue = document.getElementById('time-value')
   slider.addEventListener('input', () => {
+    invalidateSearch()
     selectedTime = parseInt(slider.value, 10)
     timeValue.textContent = `${selectedTime} min`
   })
@@ -339,8 +342,10 @@ function init() {
 // --- Theme ---
 
 function initTheme() {
-  const saved = localStorage.getItem(THEME_KEY)
-  if (saved === 'light') applyTheme('light')
+  if (localStorage.getItem(THEME_KEY) !== 'dark') {
+    document.documentElement.dataset.theme = 'light'
+    document.getElementById('theme-toggle').textContent = '◐'
+  }
 }
 
 function toggleTheme() {
@@ -351,8 +356,10 @@ function toggleTheme() {
 }
 
 function applyTheme(theme) {
+  activeSearch?.abort()
+  resetFindButton()
   document.documentElement.dataset.theme = theme === 'light' ? 'light' : ''
-  document.getElementById('theme-toggle').textContent = theme === 'light' ? '🌙' : '☀️'
+  document.getElementById('theme-toggle').textContent = theme === 'light' ? '◐' : '◑'
 
   // Switch map base style
   if (map) {
@@ -363,22 +370,24 @@ function applyTheme(theme) {
     // Cancel running animations and clear ALL markers before setStyle
     // (setStyle removes layers/sources but NOT marker DOM elements)
     animationId++
-    participantMarkers.forEach(pm => pm.marker.remove())
+    participantMarkers.forEach((pm) => pm.marker.remove())
     participantMarkers = []
-    venueMarkers.forEach(vm => vm.marker.remove())
+    venueMarkers.forEach((vm) => vm.marker.remove())
     venueMarkers = []
     // Also clear interactive participant markers (stored separately)
-    interactiveParticipants.forEach(p => { if (p.marker) p.marker.remove() })
+    if (currentScenario) interactiveParticipants.forEach((p) => p.marker.remove())
     selectedParticipant = null
     clearRouteLayers()
     resetPipeline()
 
     const savedScenario = currentScenario
+    const generation = animationId
 
     map.setStyle(style)
 
     // Wait for the new style to be fully loaded before re-adding layers
     function waitAndRender() {
+      if (generation !== animationId) return
       if (!map.isStyleLoaded()) {
         requestAnimationFrame(waitAndRender)
         return
@@ -422,6 +431,7 @@ function reRenderScenario(expectedId) {
       // Old marker was already removed in applyTheme
       p.marker = marker
       marker.on('dragend', () => {
+        invalidateSearch()
         const lngLat = marker.getLngLat()
         p.lat = lngLat.lat
         p.lon = lngLat.lng
@@ -443,13 +453,7 @@ function reRenderScenario(expectedId) {
 
   // Intersection
   if (s.intersection) {
-    const allIntersection = s.intersection.filter(p => polygonArea(p) > 0.0001)
-    const largestArea = allIntersection.length > 0
-      ? Math.max(...allIntersection.map(polygonArea))
-      : 0
-    const intersection = largestArea > 0
-      ? allIntersection.filter(p => polygonArea(p) >= largestArea * 0.1)
-      : allIntersection
+    const intersection = s.intersection
     addIntersection(intersection)
     markStep('intersection', intersection.length > 1 ? intersection.length : undefined)
   }
@@ -468,7 +472,9 @@ function reRenderScenario(expectedId) {
 // --- Mode switching ---
 
 function switchMode(isInteractive) {
-  ++animationId  // Cancel any in-flight showcase animation
+  activeSearch?.abort()
+  resetFindButton()
+  ++animationId // Cancel any in-flight showcase animation
   interactiveMode = isInteractive
 
   const showcasePanel = document.getElementById('showcase-panel')
@@ -503,7 +509,23 @@ function switchMode(isInteractive) {
 
 // --- Interactive participant management ---
 
+// A changed start or budget invalidates both pending and displayed results.
+function invalidateSearch() {
+  if (!interactiveMode || !activeSearch) return
+  activeSearch.abort()
+  activeSearch = undefined
+  ++animationId
+  clearMap()
+  clearRouteLayers()
+  resetPipeline()
+  resetFindButton()
+  currentScenario = null
+  interactiveResults = null
+  document.getElementById('code-content').textContent = ''
+}
+
 function addInteractiveParticipant(lat, lon) {
+  invalidateSearch()
   const index = interactiveParticipants.length
   const label = PARTICIPANT_LABELS[index]
   const colour = COLOURS[index % COLOURS.length]
@@ -526,15 +548,14 @@ function addInteractiveParticipant(lat, lon) {
     e.stopPropagation()
   })
 
-  const marker = new maplibregl.Marker({ element: el, draggable: true })
-    .setLngLat([lon, lat])
-    .addTo(map)
+  const marker = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([lon, lat]).addTo(map)
 
   const participant = { lat, lon, label, marker }
   interactiveParticipants.push(participant)
 
   // Update coordinates on drag end
   marker.on('dragend', () => {
+    invalidateSearch()
     const lngLat = marker.getLngLat()
     participant.lat = lngLat.lat
     participant.lon = lngLat.lng
@@ -544,10 +565,11 @@ function addInteractiveParticipant(lat, lon) {
   updateFindButton()
   hideError()
   // Drop sheet to peek so map is maximised for placing markers
-  if (isMobile) setSheetState('peek')
+  if (isMobile) setSheetState(interactiveParticipants.length < 2 ? 'peek' : 'half')
 }
 
 function removeParticipant(index) {
+  invalidateSearch()
   // Remove the marker from the map
   interactiveParticipants[index].marker.remove()
   interactiveParticipants.splice(index, 1)
@@ -578,17 +600,19 @@ function updateParticipantList() {
     return
   }
 
-  container.innerHTML = interactiveParticipants.map((p, i) => {
-    const colour = COLOURS[i % COLOURS.length]
-    return `<span class="participant-chip">
+  container.innerHTML = interactiveParticipants
+    .map((p, i) => {
+      const colour = COLOURS[i % COLOURS.length]
+      return `<span class="participant-chip">
       <span class="chip-dot" style="background:${colour}"></span>
       ${esc(p.label)}
       <button class="chip-remove" data-index="${i}">\u00d7</button>
     </span>`
-  }).join('')
+    })
+    .join('')
 
   // Wire remove buttons
-  container.querySelectorAll('.chip-remove').forEach(btn => {
+  container.querySelectorAll('.chip-remove').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
       removeParticipant(parseInt(btn.dataset.index, 10))
@@ -602,8 +626,10 @@ function updateFindButton() {
 }
 
 function clearInteractive() {
+  ++animationId
+  activeSearch?.abort()
   // Remove participant markers
-  interactiveParticipants.forEach(p => p.marker.remove())
+  interactiveParticipants.forEach((p) => p.marker.remove())
   interactiveParticipants = []
 
   // Cancel any payment polling
@@ -633,7 +659,7 @@ function clearInteractive() {
 
 function getSelectedVenueTypes() {
   const chips = document.querySelectorAll('.venue-chip.active')
-  return Array.from(chips).map(chip => chip.dataset.venue)
+  return Array.from(chips).map((chip) => chip.dataset.venue)
 }
 
 function resetFindButton() {
@@ -655,72 +681,6 @@ function hideError() {
 }
 
 // --- Live interactive pipeline ---
-
-function polygonArea(polygon) {
-  // Shoelace formula for polygon area (absolute value)
-  const ring = polygon.coordinates[0]
-  if (!ring || ring.length < 4) return 0
-  let area = 0
-  for (let i = 0; i < ring.length - 1; i++) {
-    area += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1]
-  }
-  return Math.abs(area) / 2
-}
-
-function pointInPolygon(lon, lat, polygon) {
-  // Ray-casting algorithm
-  const ring = polygon.coordinates[0]
-  let inside = false
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], yi = ring[i][1]
-    const xj = ring[j][0], yj = ring[j][1]
-    if (((yi > lat) !== (yj > lat)) &&
-        (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)) {
-      inside = !inside
-    }
-  }
-  return inside
-}
-
-function pointInAnyPolygon(lon, lat, polygons) {
-  return polygons.some(p => pointInPolygon(lon, lat, p))
-}
-
-function envelopePolygon(polygons) {
-  // Merge all polygon coordinates into a single bounding polygon
-  // Used for venue search area when intersection is valid
-  if (polygons.length === 1) return polygons[0]
-
-  // Use convex hull of all intersection polygons
-  const allCoords = []
-  for (const p of polygons) {
-    for (const ring of p.coordinates) {
-      for (const coord of ring) {
-        allCoords.push(coord)
-      }
-    }
-  }
-
-  // Simple bounding box as polygon
-  let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity
-  for (const [lon, lat] of allCoords) {
-    if (lon < minLon) minLon = lon
-    if (lat < minLat) minLat = lat
-    if (lon > maxLon) maxLon = lon
-    if (lat > maxLat) maxLat = lat
-  }
-
-  return {
-    type: 'Polygon',
-    coordinates: [[
-      [minLon, minLat],
-      [maxLon, minLat],
-      [maxLon, maxLat],
-      [minLon, maxLat],
-      [minLon, minLat],
-    ]]
-  }
-}
 
 async function runInteractive() {
   // Validate
@@ -781,6 +741,7 @@ async function runInteractive() {
     p.marker = marker
 
     marker.on('dragend', () => {
+      invalidateSearch()
       const lngLat = marker.getLngLat()
       p.lat = lngLat.lat
       p.lon = lngLat.lng
@@ -788,246 +749,87 @@ async function runInteractive() {
   })
 
   const showIso = document.getElementById('show-isochrones')?.checked ?? true
-  const strategy = selectedStrategy === 'auto'
-    ? hullChooseStrategy(interactiveParticipants, selectedMode, selectedTime)
-    : selectedStrategy
-
+  activeSearch?.abort()
+  activeSearch = new AbortController()
+  const { signal } = activeSearch
+  const participants = interactiveParticipants.map(({ lat, lon, label }) => ({ lat, lon, label }))
+  const mode = selectedMode,
+    maxTimeMinutes = selectedTime
+  const strategy =
+    selectedStrategy === 'auto' ? chooseStrategy(participants, mode, maxTimeMinutes) : selectedStrategy
+  const isochrones = []
+  let intersection = []
+  const adapter = {
+    name: interactiveEngine.name,
+    async computeIsochrone(origin, mode, time, signal) {
+      const iso = await interactiveEngine.computeIsochrone(origin, mode, time, signal)
+      signal.throwIfAborted()
+      const i = participants.findIndex(
+        (p, i) => p.lat === origin.lat && p.lon === origin.lon && !isochrones[i],
+      )
+      if (i >= 0) {
+        isochrones[i] = iso.polygon
+        if (showIso) addIsochrone(i, iso.polygon)
+        markStep('isochrones', isochrones.filter(Boolean).length, participants.length)
+      }
+      return iso
+    },
+    computeRouteMatrix: interactiveEngine.computeRouteMatrix.bind(interactiveEngine),
+  }
   try {
     if (strategy === 'hull') {
-      // === Hull fast-path ===
-
-      // 1. Draw hull immediately
-      const hull = computeSearchHullDemo(interactiveParticipants, selectedMode, selectedTime)
-      addHullOutline(hull)
+      addHullOutline(computeSearchHull(participants, mode, maxTimeMinutes))
       markStep('hull', 1, 1)
-
-      // 2. Search venues in hull bounding box
-      const hullPoly = { type: 'Polygon', coordinates: [[...hull, hull[0]]] }
-      const rawVenues = await searchVenues(hullPoly, venueTypes, OVERPASS_URL)
-
-      if (rawVenues.length === 0) {
-        showError('No venues found in the search area. Try different venue types or a larger time budget.')
-        resetFindButton()
-        return
-      }
-
-      if (animationId !== thisAnimation) return
-
-      // 3. Route matrix
-      if (rawVenues.length > 50) rawVenues.length = 50
-      const origins = interactiveParticipants.map(p => ({ lat: p.lat, lon: p.lon, label: p.label }))
-      const destinations = rawVenues.map(v => ({ lat: v.lat, lon: v.lon }))
-      const matrix = await interactiveEngine.computeRouteMatrix(origins, destinations, selectedMode)
-
-      if (animationId !== thisAnimation) return
-
-      // 4. Score and filter
-      const allScored = rawVenues.map((v, vi) => {
-        const travelTimes = {}
-        for (let oi = 0; oi < origins.length; oi++) {
-          const entry = matrix.entries.find(e => e.originIndex === oi && e.destinationIndex === vi)
-          const minutes = entry ? Math.round(entry.durationMinutes * 10) / 10 : -1
-          travelTimes[origins[oi].label] = minutes
-        }
-        return { name: v.name, lat: v.lat, lon: v.lon, venueType: v.venueType, travelTimes }
-      })
-      const scoredVenues = allScored.filter(v => {
-        const times = Object.values(v.travelTimes)
-        return times.every(t => t > 0 && t <= selectedTime)
-      })
-
-      if (scoredVenues.length === 0) {
-        showError('All venues are beyond the time budget. Try increasing it.')
-        resetFindButton()
-        return
-      }
-
-      scoredVenues.sort((a, b) => {
-        const timesA = Object.values(a.travelTimes)
-        const timesB = Object.values(b.travelTimes)
-        return Math.max(...timesA) - Math.max(...timesB)
-      })
-      const topVenues = scoredVenues.slice(0, 5)
-
-      // Display results
-      currentScenario = {
-        participants: origins,
-        isochrones: [], // No isochrones computed yet
-        intersection: [],
-        venues: topVenues,
-        mode: selectedMode,
-        maxTimeMinutes: selectedTime,
-        venueTypes,
-      }
-      interactiveResults = currentScenario
-
-      addVenueMarkers(topVenues)
-      markStep('venues', topVenues.length)
-      displayResults()
-      markStep('scored')
-      if (isMobile) setSheetState('full')
-      fitToScenario(currentScenario)
-      updateInteractiveCodePanel()
-
-      // 5. Background isochrone reveal (if toggle is on)
-      if (showIso) {
-        const isoPromises = interactiveParticipants.map((p) =>
-          interactiveEngine.computeIsochrone(
-            { lat: p.lat, lon: p.lon },
-            selectedMode,
-            selectedTime,
-          )
-        )
-
-        try {
-          const isochrones = await Promise.all(isoPromises)
-          if (animationId !== thisAnimation) return
-
-          // Stagger reveal
-          for (let i = 0; i < isochrones.length; i++) {
-            await delay(250)
-            if (animationId !== thisAnimation) return
-            addIsochrone(i, isochrones[i].polygon)
-            markStep('isochrones', i + 1, isochrones.length)
-          }
-
-          // Update scenario with isochrones for later use
-          currentScenario.isochrones = isochrones.map(iso => iso.polygon)
-
-          // Fade out hull after last isochrone
-          await delay(300)
-          if (animationId !== thisAnimation) return
-          fadeOutHull()
-        } catch (isoErr) {
-          // Isochrones are display-only — don't fail the whole pipeline
-          console.warn('Background isochrone fetch failed:', isoErr)
-        }
-      }
-
-    } else {
-      // === Existing isochrone pipeline ===
-
-      // Step 1: Compute isochrones (parallel for speed)
-      let isoCompleted = 0
-      const isoPromises = interactiveParticipants.map((p, i) =>
-        interactiveEngine.computeIsochrone(
-          { lat: p.lat, lon: p.lon },
-          selectedMode,
-          selectedTime
-        ).then(iso => {
-          isoCompleted++
-          addIsochrone(i, iso.polygon)
-          markStep('isochrones', isoCompleted, interactiveParticipants.length)
-          return iso.polygon
-        })
-      )
-      const isochrones = await Promise.all(isoPromises)
-
-      if (animationId !== thisAnimation) return
-
-      // Step 2: Intersect polygons
-      const rawIntersection = intersectPolygonsAll(isochrones)
-      // Filter out degenerate polygon fragments (slivers from clipping)
-      const allIntersection = rawIntersection.filter(p => polygonArea(p) > 0.0001)
-      if (allIntersection.length === 0) {
-        showError('No common reachable area found. Try increasing the time budget or moving participants closer together.')
-        resetFindButton()
-        return
-      }
-      // Only keep substantial intersection polygons (>= 10% of the largest area).
-      // Thin slivers along road corridors confuse the map and produce misleading venues.
-      const largestArea = Math.max(...allIntersection.map(polygonArea))
-      const intersection = allIntersection.filter(p => polygonArea(p) >= largestArea * 0.1)
-      addIntersection(intersection)
-      markStep('intersection', intersection.length > 1 ? intersection.length : undefined)
-
-      if (animationId !== thisAnimation) return
-
-      // Step 3: Search venues within the bounding box, then filter to those inside the intersection
-      const searchArea = envelopePolygon(intersection)
-      const rawVenues = await searchVenues(searchArea, venueTypes, OVERPASS_URL)
-      const venues = rawVenues.filter(v => pointInAnyPolygon(v.lon, v.lat, intersection))
-
-      if (venues.length === 0) {
-        showError('No venues found in the overlap area. Try different venue types or a larger time budget.')
-        resetFindButton()
-        return
-      }
-      markStep('venues')
-
-      if (animationId !== thisAnimation) return
-
-      // Step 4: Compute route matrix for travel times
-      // Cap venues to avoid exceeding Valhalla's max locations limit (2500).
-      // We only keep the top 5 after scoring, so 50 candidates is more than enough.
-      if (venues.length > 50) venues.length = 50
-      const origins = interactiveParticipants.map(p => ({ lat: p.lat, lon: p.lon, label: p.label }))
-      const destinations = venues.map(v => ({ lat: v.lat, lon: v.lon }))
-      const matrix = await interactiveEngine.computeRouteMatrix(origins, destinations, selectedMode)
-
-      if (animationId !== thisAnimation) return
-
-      // Step 5: Score venues
-      const scoredVenues = venues.map((v, vi) => {
-        const travelTimes = {}
-        for (let oi = 0; oi < origins.length; oi++) {
-          const entry = matrix.entries.find(e => e.originIndex === oi && e.destinationIndex === vi)
-          const minutes = entry ? Math.round(entry.durationMinutes * 10) / 10 : -1
-          travelTimes[origins[oi].label] = minutes
-        }
-        return {
-          name: v.name,
-          lat: v.lat,
-          lon: v.lon,
-          venueType: v.venueType,
-          travelTimes,
-        }
-      }).filter(v => {
-        // Filter out venues with unreachable or zero travel times
-        const times = Object.values(v.travelTimes)
-        return times.every(t => t > 0)
-      })
-
-      if (scoredVenues.length === 0) {
-        showError('All venues have unreachable routes. Try a larger time budget.')
-        resetFindButton()
-        return
-      }
-
-      // Sort by current fairness strategy and keep top 5
-      scoredVenues.sort((a, b) => {
-        const timesA = Object.values(a.travelTimes)
-        const timesB = Object.values(b.travelTimes)
-        return Math.max(...timesA) - Math.max(...timesB)
-      })
-      const topVenues = scoredVenues.slice(0, 5)
-
-      // Build scenario-compatible object for displayResults
-      currentScenario = {
-        participants: origins,
-        isochrones,
-        intersection,
-        venues: topVenues,
-        mode: selectedMode,
-        maxTimeMinutes: selectedTime,
-        venueTypes,
-      }
-      interactiveResults = currentScenario
-
-      addVenueMarkers(topVenues)
-      markStep('venues', topVenues.length)
-      displayResults()
-      markStep('scored')
-      if (isMobile) setSheetState('full')
-
-      // Fit map
-      fitToScenario(currentScenario)
-
-      // Update code panel
-      updateInteractiveCodePanel()
     }
-
+    const results = await findRendezvous(adapter, {
+      participants,
+      mode,
+      maxTimeMinutes,
+      venueTypes,
+      strategy,
+      signal,
+      fairness: currentFairness,
+      limit: 50,
+      async venueSearch(region, types, signal) {
+        if (strategy === 'isochrone') {
+          intersection = intersectPolygonsAll(isochrones)
+          addIntersection(intersection)
+          markStep('intersection', intersection.length)
+        }
+        const venues = await searchVenues(region, types, OVERPASS_URL, 200, signal)
+        signal.throwIfAborted()
+        markStep('venues', venues.length)
+        return venues.slice(0, 50)
+      },
+    })
+    if (animationId !== thisAnimation || signal.aborted) return
+    if (!results.length) {
+      showError('No shared destination within this limit. Try more time or a different transport mode.')
+      return
+    }
+    const venues = results.map(({ venue, travelTimes }) => ({ ...venue, travelTimes }))
+    currentScenario = { participants, isochrones, intersection, venues, mode, maxTimeMinutes, venueTypes }
+    interactiveResults = currentScenario
+    addVenueMarkers(venues)
+    displayResults()
+    markStep('scored', venues.length)
+    if (isMobile) {
+      setSheetState('full')
+      document.getElementById('results-list').scrollIntoView({ block: 'nearest' })
+    }
+    fitToScenario(currentScenario)
+    updateInteractiveCodePanel()
+    if (showIso && strategy === 'hull') {
+      const overlays = await Promise.allSettled(
+        participants.map((p) => adapter.computeIsochrone(p, mode, maxTimeMinutes, signal)),
+      )
+      if (signal.aborted) return
+      if (overlays.every((area) => area.status === 'fulfilled')) fadeOutHull()
+      else showError('Some travel areas could not be drawn. Ranked journeys are still available.')
+    }
   } catch (err) {
+    if (signal.aborted) return
+    activeSearch.abort()
     if (err instanceof ValhallaError && err.status === 402) {
       handlePaymentRequired(err)
       return
@@ -1087,7 +889,7 @@ function showPaymentUI(bolt11, macaroon, paymentHash, paymentUrl, amountSats) {
 
   // Render QR asynchronously after panel is shown
   const renderQR = async () => {
-    await _qrReady
+    if (!_QRCode) await loadQR()
     const container = panel.querySelector('.qr-placeholder')
     if (!container) return
 
@@ -1115,22 +917,25 @@ function showPaymentUI(bolt11, macaroon, paymentHash, paymentUrl, amountSats) {
 
   // Copy button
   panel.querySelector('.copy-btn').addEventListener('click', () => {
-    navigator.clipboard.writeText(bolt11).then(() => {
-      panel.querySelector('.copy-btn').textContent = 'Copied!'
-      setTimeout(() => {
-        const copyBtn = panel.querySelector('.copy-btn')
-        if (copyBtn) copyBtn.textContent = 'Copy invoice'
-      }, 2000)
-    }).catch(() => {
-      // Fallback: select text
-      const ta = document.createElement('textarea')
-      ta.value = bolt11
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-      panel.querySelector('.copy-btn').textContent = 'Copied!'
-    })
+    navigator.clipboard
+      .writeText(bolt11)
+      .then(() => {
+        panel.querySelector('.copy-btn').textContent = 'Copied!'
+        setTimeout(() => {
+          const copyBtn = panel.querySelector('.copy-btn')
+          if (copyBtn) copyBtn.textContent = 'Copy invoice'
+        }, 2000)
+      })
+      .catch(() => {
+        // Fallback: select text
+        const ta = document.createElement('textarea')
+        ta.value = bolt11
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+        panel.querySelector('.copy-btn').textContent = 'Copied!'
+      })
   })
 
   // Cancel button
@@ -1164,10 +969,13 @@ function pollForPayment(paymentHash, paymentUrl, macaroon) {
         paymentPollTimer = null
 
         // Store L402 token (preimage for Lightning, token_suffix for Cashu)
-        localStorage.setItem(L402_STORAGE_KEY, JSON.stringify({
-          macaroon,
-          preimage: tokenSuffix,
-        }))
+        localStorage.setItem(
+          L402_STORAGE_KEY,
+          JSON.stringify({
+            macaroon,
+            preimage: tokenSuffix,
+          }),
+        )
 
         // Create authenticated engine
         interactiveEngine = createEngine()
@@ -1209,118 +1017,56 @@ function initSheet() {
   if (!handle || !sheetEl) return
 
   checkMobile()
-  const mq = window.matchMedia('(max-width: 768px)')
-  mq.addEventListener('change', () => checkMobile())
-
-  let startY = 0
-  let startTranslate = 0
-  let dragging = false
-
-  handle.addEventListener('touchstart', (e) => {
+  window.addEventListener('resize', checkMobile)
+  let startY, height, dragged
+  handle.onpointerdown = (e) => {
     if (!isMobile) return
-    dragging = true
-    startY = e.touches[0].clientY
-    startTranslate = getCurrentTranslateY()
-    sheetEl.style.transition = 'none'
-  }, { passive: true })
-
-  handle.addEventListener('touchmove', (e) => {
-    if (!dragging || !isMobile) return
-    e.preventDefault()
-    const dy = e.touches[0].clientY - startY
-    const newY = Math.max(0, startTranslate + dy)
-    sheetEl.style.transform = `translateY(${newY}px)`
-  }, { passive: false })
-
-  handle.addEventListener('touchend', () => {
-    if (!dragging || !isMobile) return
-    dragging = false
-    sheetEl.style.transition = ''
-    snapSheet()
-  })
-
-  // Also handle mouse for testing in desktop devtools
-  handle.addEventListener('mousedown', (e) => {
-    if (!isMobile) return
-    dragging = true
+    handle.setPointerCapture(e.pointerId)
     startY = e.clientY
-    startTranslate = getCurrentTranslateY()
+    height = sheetEl.offsetHeight
+    dragged = false
     sheetEl.style.transition = 'none'
-
-    const onMove = (e) => {
-      if (!dragging) return
-      const dy = e.clientY - startY
-      const newY = Math.max(0, startTranslate + dy)
-      sheetEl.style.transform = `translateY(${newY}px)`
-    }
-
-    const onUp = () => {
-      dragging = false
-      sheetEl.style.transition = ''
-      snapSheet()
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-    }
-
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-  })
+  }
+  handle.onpointermove = (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return
+    const dy = startY - e.clientY
+    if (Math.abs(dy) > 4) dragged = true
+    sheetEl.style.height = Math.max(SHEET_PEEK, height + dy) + 'px'
+  }
+  handle.onlostpointercapture = () => {
+    sheetEl.style.transition = ''
+    if (!dragged) return
+    const states = ['peek', 'half', 'full']
+    const distance = (state) => Math.abs(sheetHeight(state) - sheetEl.offsetHeight)
+    setSheetState(states.sort((a, b) => distance(a) - distance(b))[0])
+  }
+  handle.onclick = (e) => {
+    if (!e.detail || !dragged) setSheetState(sheetState === 'full' ? 'half' : 'full')
+  }
 }
 
 function checkMobile() {
   isMobile = window.innerWidth <= 768
-  if (isMobile) {
-    setSheetState(sheetState)
-  } else {
-    // Desktop: clear any transforms
-    if (sheetEl) sheetEl.style.transform = ''
-  }
+  if (isMobile) setSheetState(sheetState)
+  else sheetEl.style.height = ''
 }
 
-function getCurrentTranslateY() {
-  if (!sheetEl) return 0
-  const transform = getComputedStyle(sheetEl).transform
-  if (transform === 'none') return 0
-  const matrix = new DOMMatrix(transform)
-  return matrix.m42
-}
-
-function getSheetTranslateY(state) {
-  const vh = window.innerHeight
-  switch (state) {
-    case 'peek': return vh - SHEET_PEEK
-    case 'half': return vh * (1 - SHEET_HALF)
-    case 'full': return vh * (1 - SHEET_FULL)
-    default: return vh * (1 - SHEET_HALF)
-  }
-}
-
-function snapSheet() {
-  const currentY = getCurrentTranslateY()
-  const peekY = getSheetTranslateY('peek')
-  const halfY = getSheetTranslateY('half')
-  const fullY = getSheetTranslateY('full')
-
-  // Find nearest snap point
-  const distances = [
-    { state: 'full', dist: Math.abs(currentY - fullY) },
-    { state: 'half', dist: Math.abs(currentY - halfY) },
-    { state: 'peek', dist: Math.abs(currentY - peekY) },
-  ]
-  distances.sort((a, b) => a.dist - b.dist)
-  setSheetState(distances[0].state)
+function sheetHeight(state) {
+  if (state === 'peek') return SHEET_PEEK
+  return sheetEl.parentElement.clientHeight * (state === 'half' ? SHEET_HALF : SHEET_FULL)
 }
 
 function setSheetState(state) {
   if (!isMobile || !sheetEl) return
   sheetState = state
-  const y = getSheetTranslateY(state)
-  sheetEl.style.transform = `translateY(${y}px)`
+  sheetEl.style.height = sheetHeight(state) + 'px'
+  document.getElementById('sheet-handle').setAttribute('aria-expanded', String(state === 'full'))
 }
 
 // --- Route display ---
 
 function clearRouteLayers() {
+  activeRoutes?.abort()
   // Close any route popup
   if (routePopup) {
     routePopup.remove()
@@ -1349,123 +1095,7 @@ function clearRouteLayers() {
 }
 
 // --- Hull visualisation ---
-// TODO: import from rendezvous-kit once published with hull support
-
-const HULL_COLOUR = '#4fc3f7'
-
-// Approximate speeds for hull buffer calculation (km/h)
-const HULL_SPEED_KMH = { drive: 50, cycle: 15, walk: 5, public_transit: 30 }
-const HULL_EARTH_RADIUS_KM = 6371.0088
-
-function hullConvexHull(points) {
-  if (points.length === 0) return []
-  const seen = new Set()
-  const unique = []
-  for (const p of points) {
-    const key = `${p[0]},${p[1]}`
-    if (!seen.has(key)) { seen.add(key); unique.push(p) }
-  }
-  if (unique.length < 3) return unique
-  unique.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  function cross(o, a, b) {
-    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-  }
-  const lower = []
-  for (const p of unique) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop()
-    lower.push(p)
-  }
-  const upper = []
-  for (let i = unique.length - 1; i >= 0; i--) {
-    const p = unique[i]
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop()
-    upper.push(p)
-  }
-  lower.pop(); upper.pop()
-  return [...lower, ...upper]
-}
-
-function hullBuffer(hull, distanceKm) {
-  if (hull.length === 0 || distanceKm === 0) return hull.map(p => [...p])
-  let cx = 0, cy = 0
-  for (const [x, y] of hull) { cx += x; cy += y }
-  cx /= hull.length; cy /= hull.length
-  const degToRad = Math.PI / 180
-  return hull.map(([x, y]) => {
-    const dx = x - cx, dy = y - cy
-    const dist = Math.hypot(dx, dy)
-    if (dist === 0) return [x, y]
-    const latRad = cy * degToRad
-    const kmPerDegLon = (Math.PI / 180) * HULL_EARTH_RADIUS_KM * Math.cos(latRad)
-    const kmPerDegLat = (Math.PI / 180) * HULL_EARTH_RADIUS_KM
-    const bearing = Math.atan2(dx * kmPerDegLon, dy * kmPerDegLat)
-    const offsetLon = (distanceKm * Math.sin(bearing)) / kmPerDegLon
-    const offsetLat = (distanceKm * Math.cos(bearing)) / kmPerDegLat
-    return [x + offsetLon, y + offsetLat]
-  })
-}
-
-function computeSearchHullDemo(participants, mode, maxTimeMinutes) {
-  const points = participants.map(p => [p.lon, p.lat])
-  const hull = hullConvexHull(points)
-  // Buffer should be a small margin, not the full travel radius
-  const hullDiameter = hullMaxPairwiseDist(hull.length >= 2 ? hull : points)
-  const travelRadius = (HULL_SPEED_KMH[mode] || 50) * (maxTimeMinutes / 60)
-  const bufferKm = Math.min(hullDiameter * 0.3, travelRadius * 0.3)
-  return hullBuffer(hull, bufferKm)
-}
-
-function hullMaxPairwiseDist(points) {
-  let maxDist = 0
-  const degToRad = Math.PI / 180
-  for (let i = 0; i < points.length; i++) {
-    for (let j = i + 1; j < points.length; j++) {
-      const dLon = (points[j][0] - points[i][0]) * degToRad
-      const dLat = (points[j][1] - points[i][1]) * degToRad
-      const lat1 = points[i][1] * degToRad
-      const lat2 = points[j][1] * degToRad
-      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2
-      const d = 2 * HULL_EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-      if (d > maxDist) maxDist = d
-    }
-  }
-  return maxDist
-}
-
-function hullChooseStrategy(participants, mode, maxTimeMinutes) {
-  const points = participants.map(p => [p.lon, p.lat])
-  const hull = hullConvexHull(points)
-  if (hull.length < 3) {
-    // Degenerate: use max pairwise distance vs travel radius
-    let maxDist = 0
-    for (let i = 0; i < participants.length; i++) {
-      for (let j = i + 1; j < participants.length; j++) {
-        const dLat = (participants[j].lat - participants[i].lat) * Math.PI / 180
-        const dLon = (participants[j].lon - participants[i].lon) * Math.PI / 180
-        const a = Math.sin(dLat/2)**2 + Math.cos(participants[i].lat * Math.PI / 180) * Math.cos(participants[j].lat * Math.PI / 180) * Math.sin(dLon/2)**2
-        const d = 2 * HULL_EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(1-a))
-        if (d > maxDist) maxDist = d
-      }
-    }
-    const radiusKm = (HULL_SPEED_KMH[mode] || 50) * (maxTimeMinutes / 60)
-    return maxDist < radiusKm ? 'hull' : 'isochrone'
-  }
-  // Approximate hull area using shoelace (in degrees², good enough for comparison)
-  let area = 0
-  for (let i = 0; i < hull.length; i++) {
-    const j = (i + 1) % hull.length
-    area += hull[i][0] * hull[j][1] - hull[j][0] * hull[i][1]
-  }
-  area = Math.abs(area) / 2
-  // Convert to approximate km² using latitude-corrected degrees
-  const avgLat = hull.reduce((s, p) => s + p[1], 0) / hull.length
-  const kmPerDegLon = (Math.PI / 180) * HULL_EARTH_RADIUS_KM * Math.cos(avgLat * Math.PI / 180)
-  const kmPerDegLat = (Math.PI / 180) * HULL_EARTH_RADIUS_KM
-  const areaKm2 = area * kmPerDegLon * kmPerDegLat
-  const radiusKm = (HULL_SPEED_KMH[mode] || 50) * (maxTimeMinutes / 60)
-  const maxAreaKm2 = Math.PI * radiusKm * radiusKm
-  return areaKm2 < maxAreaKm2 * 0.5 ? 'hull' : 'isochrone'
-}
+const HULL_COLOUR = '#de5b32'
 
 function addHullOutline(hull) {
   const coordinates = [...hull, hull[0]]
@@ -1497,9 +1127,14 @@ function addHullOutline(hull) {
 }
 
 function fadeOutHull() {
+  const generation = animationId
   if (!map.getLayer('demo-hull-fill')) return
   let opacity = 0.06
   const interval = setInterval(() => {
+    if (generation !== animationId) {
+      clearInterval(interval)
+      return
+    }
     opacity -= 0.002
     if (opacity <= 0) {
       clearInterval(interval)
@@ -1557,8 +1192,8 @@ function addRouteLayer(participantIndex, route) {
     e.originalEvent.stopPropagation()
 
     const label = interactiveMode
-      ? interactiveParticipants[participantIndex]?.label ?? PARTICIPANT_LABELS[participantIndex]
-      : currentScenario?.participants[participantIndex]?.label ?? PARTICIPANT_LABELS[participantIndex]
+      ? (interactiveParticipants[participantIndex]?.label ?? PARTICIPANT_LABELS[participantIndex])
+      : (currentScenario?.participants[participantIndex]?.label ?? PARTICIPANT_LABELS[participantIndex])
 
     const mins = route.durationMinutes.toFixed(1)
     const km = route.distanceKm.toFixed(1)
@@ -1566,14 +1201,21 @@ function addRouteLayer(participantIndex, route) {
     let legsHtml = ''
     if (route.legs && route.legs.length > 0) {
       let cumKm = 0
-      legsHtml = '<ol class="route-popup-legs">' + route.legs.map((leg, i) => {
-        cumKm += leg.distanceKm
-        const icon = getManoeuvreIcon(leg.type)
-        const instruction = (leg.verbalInstruction && leg.verbalInstruction.length > leg.instruction.length)
-          ? leg.verbalInstruction : leg.instruction
-        const badges = renderBadges(leg)
-        const streets = leg.streetNames ? `<div class="popup-streets">${esc(leg.streetNames.join(' / '))}</div>` : ''
-        return `<li class="route-popup-step">
+      legsHtml =
+        '<ol class="route-popup-legs">' +
+        route.legs
+          .map((leg, i) => {
+            cumKm += leg.distanceKm
+            const icon = getManoeuvreIcon(leg.type)
+            const instruction =
+              leg.verbalInstruction && leg.verbalInstruction.length > leg.instruction.length
+                ? leg.verbalInstruction
+                : leg.instruction
+            const badges = renderBadges(leg)
+            const streets = leg.streetNames
+              ? `<div class="popup-streets">${esc(leg.streetNames.join(' / '))}</div>`
+              : ''
+            return `<li class="route-popup-step">
           <span class="popup-icon">${icon}</span>
           <div class="popup-step-content">
             <div class="popup-instruction">${esc(instruction)}</div>
@@ -1582,7 +1224,9 @@ function addRouteLayer(participantIndex, route) {
             <div class="popup-meta">${leg.distanceKm.toFixed(2)} km · ${leg.durationMinutes.toFixed(1)} min — ${cumKm.toFixed(1)} of ${km} km</div>
           </div>
         </li>`
-      }).join('') + '</ol>'
+          })
+          .join('') +
+        '</ol>'
     }
 
     const html = `<div class="route-popup">
@@ -1619,28 +1263,35 @@ function addRouteLayer(participantIndex, route) {
   map.on('mouseenter', layerId, mouseenterHandler)
   map.on('mouseleave', layerId, mouseleaveHandler)
 
-  routeLayers.push({ layerId, handlers: { click: clickHandler, mouseenter: mouseenterHandler, mouseleave: mouseleaveHandler } })
+  routeLayers.push({
+    layerId,
+    handlers: { click: clickHandler, mouseenter: mouseenterHandler, mouseleave: mouseleaveHandler },
+  })
 }
 
 async function showRoutesForVenue(venue) {
   clearRouteLayers()
   const thisRoute = ++routeGeneration
+  activeRoutes = new AbortController()
 
   if (interactiveMode && interactiveEngine) {
     // Live route computation
     let firstPaymentErr = null
     const promises = interactiveParticipants.map((p, i) =>
-      interactiveEngine.computeRoute(
-        { lat: p.lat, lon: p.lon },
-        { lat: venue.lat, lon: venue.lon },
-        selectedMode
-      ).then(route => ({ index: i, route }))
-        .catch(err => {
+      interactiveEngine
+        .computeRoute(
+          { lat: p.lat, lon: p.lon },
+          { lat: venue.lat, lon: venue.lon },
+          selectedMode,
+          activeRoutes.signal,
+        )
+        .then((route) => ({ index: i, route }))
+        .catch((err) => {
           if (err instanceof ValhallaError && err.status === 402 && !firstPaymentErr) {
             firstPaymentErr = err
           }
           return null
-        })
+        }),
     )
 
     const results = await Promise.all(promises)
@@ -1684,7 +1335,12 @@ async function loadScenario(name) {
       `<div class="result-card"><div class="result-info">Failed to load scenario: ${esc(name)}</div></div>`
     return
   }
-  currentScenario = await res.json()
+  const data = await res.json()
+  if (thisAnimation !== animationId) return
+  data.venues = data.venues.filter((v) =>
+    Object.values(v.travelTimes).every((t) => Number.isFinite(t) && t >= 0 && t <= data.maxTimeMinutes),
+  )
+  currentScenario = data
 
   // Update transport mode display
   const modeIcons = { drive: '🚗', cycle: '🚲', walk: '🚶', public_transit: '🚌' }
@@ -1702,23 +1358,21 @@ async function loadScenario(name) {
 
 function clearMap() {
   // Remove markers
-  participantMarkers.forEach(pm => pm.marker.remove())
+  participantMarkers.forEach((pm) => pm.marker.remove())
   participantMarkers = []
   selectedParticipant = null
-  venueMarkers.forEach(vm => vm.marker.remove())
+  venueMarkers.forEach((vm) => vm.marker.remove())
   venueMarkers = []
 
   // Remove demo layers and sources
   const style = map.getStyle()
   if (!style) return
 
-  style.layers
-    .filter(l => l.id.startsWith('demo-'))
-    .forEach(l => map.removeLayer(l.id))
+  style.layers.filter((l) => l.id.startsWith('demo-')).forEach((l) => map.removeLayer(l.id))
 
   Object.keys(style.sources)
-    .filter(s => s.startsWith('demo-'))
-    .forEach(s => map.removeSource(s))
+    .filter((s) => s.startsWith('demo-'))
+    .forEach((s) => map.removeSource(s))
 }
 
 function addIsochrone(index, polygon) {
@@ -1779,16 +1433,14 @@ function addParticipantMarkers(participants) {
       selectParticipant(i)
     })
 
-    const marker = new maplibregl.Marker({ element: el })
-      .setLngLat([p.lon, p.lat])
-      .addTo(map)
+    const marker = new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map)
 
     participantMarkers.push({ marker, index: i })
   })
 }
 
 function addVenueMarkers(venues) {
-  venues.forEach(v => {
+  venues.forEach((v, index) => {
     const el = document.createElement('div')
     el.className = 'marker-venue'
     el.title = v.name
@@ -1807,51 +1459,30 @@ function addVenueMarkers(venues) {
     // Click marker → highlight result card in sidebar
     el.addEventListener('click', (e) => {
       e.stopPropagation()
-      selectVenue(v.name)
+      selectVenue(index)
     })
 
-    const marker = new maplibregl.Marker({ element: el })
-      .setLngLat([v.lon, v.lat])
-      .addTo(map)
+    const marker = new maplibregl.Marker({ element: el }).setLngLat([v.lon, v.lat]).addTo(map)
 
     venueMarkers.push({ marker, venue: v })
   })
 }
 
-function updateVenueRanks() {
-  if (!currentScenario?.venues) return
-  const scored = currentScenario.venues
-    .map(v => ({
-      name: v.name,
-      score: computeFairness(Object.values(v.travelTimes), currentFairness),
-    }))
-    .sort((a, b) => a.score - b.score)
-
-  const rankByName = new Map(scored.map((v, i) => [v.name, i + 1]))
-
-  for (const { marker, venue } of venueMarkers) {
-    const rank = rankByName.get(venue.name) ?? 99
-    const el = marker.getElement()
-    el.dataset.rank = String(rank)
-    el.querySelector('.venue-num').textContent = String(rank)
-  }
-}
-
 // --- Selection: map ↔ sidebar linking ---
 
-function selectVenue(name) {
+function selectVenue(index) {
   clearParticipantHighlight()
 
   // Highlight the result card in the sidebar
-  document.querySelectorAll('.result-card').forEach(card => {
-    card.classList.toggle('selected', card.dataset.venue === name)
+  document.querySelectorAll('.result-card').forEach((card) => {
+    card.classList.toggle('selected', Number(card.dataset.venue) === index)
   })
 
   // Highlight the marker on the map and fly to it
   let matchedVenue = null
   for (const { marker, venue } of venueMarkers) {
     const el = marker.getElement()
-    const match = venue.name === name
+    const match = venue === currentScenario.venues[index]
     el.classList.toggle('selected', match)
     if (match) {
       map.flyTo({ center: marker.getLngLat(), zoom: Math.max(map.getZoom(), 13), duration: 600 })
@@ -1861,6 +1492,7 @@ function selectVenue(name) {
 
   // Show routes to this venue
   if (matchedVenue) {
+    if (isMobile) setSheetState('half')
     showRoutesForVenue(matchedVenue)
   }
 }
@@ -1907,24 +1539,26 @@ function clearParticipantHighlight() {
     const id = `demo-iso-${i}`
     try {
       map.setPaintProperty(`${id}-fill`, 'fill-opacity', 0.12)
-    } catch (_) { /* layer may not exist yet during animation */ }
+    } catch (_) {
+      /* layer may not exist yet during animation */
+    }
   }
 }
 
 function clearSelection() {
-  document.querySelectorAll('.result-card.selected').forEach(c => c.classList.remove('selected'))
+  document.querySelectorAll('.result-card.selected').forEach((c) => c.classList.remove('selected'))
   for (const { marker } of venueMarkers) {
     marker.getElement().classList.remove('selected')
   }
   clearParticipantHighlight()
   clearRouteLayers()
-  document.querySelectorAll('.directions-section').forEach(el => el.remove())
+  document.querySelectorAll('.directions-section').forEach((el) => el.remove())
 }
 
 // --- Pipeline animation ---
 
 function resetPipeline() {
-  document.querySelectorAll('.step').forEach(step => {
+  document.querySelectorAll('.step').forEach((step) => {
     step.classList.remove('done')
     step.querySelector('.step-icon').textContent = '○'
     const count = step.querySelector('.step-count')
@@ -1944,7 +1578,7 @@ function markStep(name, count, total) {
 }
 
 function delay(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms))
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 async function animatePipeline(expectedId) {
@@ -1965,15 +1599,8 @@ async function animatePipeline(expectedId) {
   await delay(300)
   if (animationId !== expectedId) return
 
-  // Intersection — apply the same relative-area filter as interactive mode
-  // to discard degenerate slivers that show up as white lines
-  const allIntersection = s.intersection.filter(p => polygonArea(p) > 0.0001)
-  const largestArea = allIntersection.length > 0
-    ? Math.max(...allIntersection.map(polygonArea))
-    : 0
-  const intersection = largestArea > 0
-    ? allIntersection.filter(p => polygonArea(p) >= largestArea * 0.1)
-    : allIntersection
+  // Show every connected component.
+  const intersection = s.intersection
   addIntersection(intersection)
   markStep('intersection', intersection.length > 1 ? intersection.length : undefined)
   await delay(300)
@@ -2016,20 +1643,20 @@ function highlightClass(times, name, strategy) {
 
 function scoreLabel(strategy) {
   switch (strategy) {
-    case 'min_max': return 'Worst'
-    case 'min_total': return 'Total'
-    case 'min_variance': return 'Spread'
-    default: return 'Score'
+    case 'min_max':
+      return 'Worst'
+    case 'min_total':
+      return 'Total'
+    case 'min_variance':
+      return 'Spread'
+    default:
+      return 'Score'
   }
-}
-
-function scoreUnit(strategy) {
-  return strategy === 'min_variance' ? '' : ' min'
 }
 
 function renderDirections() {
   // Remove any existing directions sections
-  document.querySelectorAll('.directions-section').forEach(el => el.remove())
+  document.querySelectorAll('.directions-section').forEach((el) => el.remove())
 
   if (currentRoutes.size === 0) return
 
@@ -2038,9 +1665,7 @@ function renderDirections() {
   if (!selectedCard) return
 
   // Build directions HTML
-  const participants = interactiveMode
-    ? interactiveParticipants
-    : (currentScenario?.participants ?? [])
+  const participants = interactiveMode ? interactiveParticipants : (currentScenario?.participants ?? [])
 
   // Enrich result-times spans with ride distance from computed routes
   const timeSpans = selectedCard.querySelectorAll('.result-times span')
@@ -2099,16 +1724,17 @@ function renderDirections() {
         const icon = getManoeuvreIcon(leg.type)
 
         // Instruction: prefer verbalInstruction if available and longer
-        const instructionText = (leg.verbalInstruction && leg.verbalInstruction.length > leg.instruction.length)
-          ? leg.verbalInstruction
-          : leg.instruction
+        const instructionText =
+          leg.verbalInstruction && leg.verbalInstruction.length > leg.instruction.length
+            ? leg.verbalInstruction
+            : leg.instruction
 
         // Street names (only show if not already present in the instruction)
         let streetsHtml = ''
         const names = leg.streetNames ?? leg.beginStreetNames
         if (names && names.length > 0) {
           const joined = names.join(' / ')
-          if (!instructionText.includes(joined) && !names.every(n => instructionText.includes(n))) {
+          if (!instructionText.includes(joined) && !names.every((n) => instructionText.includes(n))) {
             streetsHtml = `<div class="step-streets">${esc(joined)}</div>`
           }
         }
@@ -2163,48 +1789,67 @@ function displayResults() {
   const s = currentScenario
   if (!s || !s.venues) return
   const scored = s.venues
-    .map(v => ({
+    .map((v, index) => ({
       ...v,
+      index,
       score: computeFairness(Object.values(v.travelTimes), currentFairness),
     }))
     .sort((a, b) => a.score - b.score)
 
   const label = scoreLabel(currentFairness)
-  const unit = scoreUnit(currentFairness)
+  const unit = ' min'
 
   const list = document.getElementById('results-list')
-  list.innerHTML = scored.map((v, i) => `
-    <div class="result-card" data-venue="${esc(v.name)}">
+  list.innerHTML = !scored.length
+    ? '<p>No venues within this time limit.</p>'
+    : scored
+        .map(
+          (v, i) => `
+    <div class="result-card" role="button" tabindex="0" data-venue="${v.index}">
       <div class="result-rank">${i + 1}</div>
       <div class="result-info">
         <div class="result-name">${esc(v.name)}</div>
         <div class="result-times">
-          ${Object.entries(v.travelTimes).map(([name, t]) =>
-            `<span class="${highlightClass(v.travelTimes, name, currentFairness)}">${esc(name)}: ${t}min</span>`
-          ).join(' ')}
+          ${Object.entries(v.travelTimes)
+            .map(
+              ([name, t]) =>
+                `<span class="${highlightClass(v.travelTimes, name, currentFairness)}">${esc(name)}: ${t}min</span>`,
+            )
+            .join(' ')}
         </div>
         <div class="result-score">${label}: ${v.score.toFixed(1)}${unit}</div>
       </div>
     </div>
-  `).join('')
+  `,
+        )
+        .join('')
 
   // Click result card → highlight marker on map and fly to it
-  list.querySelectorAll('.result-card[data-venue]').forEach(card => {
-    card.addEventListener('click', () => {
-      const name = card.dataset.venue
-      selectVenue(name)
+  list.querySelectorAll('.result-card[data-venue]').forEach((card) => {
+    card.addEventListener('click', () => selectVenue(Number(card.dataset.venue)))
+    card.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault()
+        card.click()
+      }
     })
   })
 
-  updateVenueRanks()
+  // Venue names can repeat. Use the original index to link each card to its pin.
+  scored.forEach(({ index }, rank) => {
+    const el = venueMarkers[index]?.marker.getElement()
+    if (!el) return
+    el.dataset.rank = String(rank + 1)
+    el.querySelector('.venue-num').textContent = String(rank + 1)
+  })
 }
 
 // --- Fit map bounds ---
 
 function fitToScenario(s) {
   const bounds = new maplibregl.LngLatBounds()
-  s.participants.forEach(p => bounds.extend([p.lon, p.lat]))
-  s.venues.forEach(v => bounds.extend([v.lon, v.lat]))
+  s.participants.forEach((p) => bounds.extend([p.lon, p.lat]))
+  s.venues.forEach((v) => bounds.extend([v.lon, v.lat]))
 
   // Also include isochrone extents for a good view
   for (const iso of s.isochrones) {
@@ -2227,12 +1872,12 @@ function fitToScenario(s) {
 
 function updateCodePanel(s) {
   const participantLines = s.participants
-    .map(p => `    { lat: ${p.lat}, lon: ${p.lon}, label: '${p.label}' },`)
+    .map((p) => `    { lat: ${p.lat}, lon: ${p.lon}, label: '${p.label}' },`)
     .join('\n')
 
   const code = `import { findRendezvous, ValhallaEngine } from 'rendezvous-kit'
 
-const engine = new ValhallaEngine('https://valhalla.example.com')
+const engine = new ValhallaEngine({ baseUrl: 'https://valhalla.example.com' })
 
 const results = await findRendezvous(engine, {
   participants: [
@@ -2255,17 +1900,20 @@ function updateInteractiveCodePanel() {
 
   const s = interactiveResults
   const participantLines = interactiveParticipants
-    .map(p => `    { lat: ${p.lat.toFixed(5)}, lon: ${p.lon.toFixed(5)}, label: '${p.label}' },`)
+    .map((p) => `    { lat: ${p.lat.toFixed(5)}, lon: ${p.lon.toFixed(5)}, label: '${p.label}' },`)
     .join('\n')
 
   const code = `import { findRendezvous, ValhallaEngine } from 'rendezvous-kit'
 
-const engine = new ValhallaEngine('${VALHALLA_URL}')
+const engine = new ValhallaEngine({ baseUrl: '${VALHALLA_URL}' })
 
 const results = await findRendezvous(engine, {
   participants: [
 ${participantLines}
   ],
+  overpassUrl: '${OVERPASS_URL}',
+  strategy: '${selectedStrategy}',
+  limit: 50,
   mode: '${selectedMode}',
   maxTimeMinutes: ${selectedTime},
   venueTypes: ${JSON.stringify(getSelectedVenueTypes())},

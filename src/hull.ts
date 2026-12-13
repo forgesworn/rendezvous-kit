@@ -1,5 +1,5 @@
 import { convexHull } from 'geohash-kit/coverage'
-import { polygonArea } from './geo.js'
+import { circleToPolygon, polygonArea } from './geo.js'
 import type { LatLon, TransportMode, GeoJSONPolygon } from './types.js'
 
 /** Approximate average speeds by transport mode (km/h). */
@@ -74,12 +74,13 @@ export function chooseStrategy(
   participants: LatLon[],
   mode: TransportMode,
   maxTimeMinutes: number,
+  speedsKmh: Readonly<Record<TransportMode, number>> = SPEED_KMH,
 ): 'hull' | 'isochrone' {
   const points: [number, number][] = participants.map(p => [p.lon, p.lat])
   const hull = convexHull(points)
 
   // Max theoretical travel radius
-  const speedKmH = SPEED_KMH[mode]
+  const speedKmH = speedsKmh[mode]
   const radiusKm = speedKmH * (maxTimeMinutes / 60)
 
   // For degenerate hulls (< 3 points), compare max pairwise distance to travel radius
@@ -109,6 +110,7 @@ export function computeSearchHull(
   participants: LatLon[],
   mode: TransportMode,
   maxTimeMinutes: number,
+  speedsKmh: Readonly<Record<TransportMode, number>> = SPEED_KMH,
 ): [number, number][] {
   const points: [number, number][] = participants.map(p => [p.lon, p.lat])
   const hull = convexHull(points)
@@ -116,7 +118,11 @@ export function computeSearchHull(
   // Buffer should be a small margin beyond the hull, not the full travel radius.
   // The meeting point is inside the hull; the buffer catches nearby venues just outside.
   const hullDiameterKm = maxPairwiseDistanceKm(hull.length >= 2 ? hull : points)
-  const travelRadiusKm = SPEED_KMH[mode] * (maxTimeMinutes / 60)
-  const bufferKm = Math.min(hullDiameterKm * 0.3, travelRadiusKm * 0.3)
-  return bufferHull(hull, bufferKm)
+  const travelRadiusKm = speedsKmh[mode] * (maxTimeMinutes / 60)
+  // Radially extending two endpoints makes a longer line. Take the hull
+  // of small discs so coincident and collinear positions have area too.
+  const bufferKm = Math.min(hullDiameterKm || travelRadiusKm, travelRadiusKm) * 0.3
+  const outline = hull.flatMap(point =>
+    circleToPolygon(point, bufferKm * 1000, 32).coordinates[0].slice(0,-1) as [number, number][])
+  return convexHull(outline)
 }

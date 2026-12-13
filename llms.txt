@@ -2,9 +2,9 @@
 
 > TypeScript library for finding fair meeting points for N people — isochrone intersection, venue search, and fairness scoring.
 
-Needs: Node.js 18+ or a browser. A routing engine over HTTP (self-hosted, or a hosted API with a key) and the Overpass API for venues. No money.
+Needs: Node.js 18+ or a browser. Local estimates work offline. Road routing and public venue searches use external services that may require keys or payment.
 
-One runtime dependency: geohash-kit. Zero third-party dependencies. ESM-only. Five subpath exports.
+One runtime dependency: geohash-kit. Zero third-party dependencies. ESM-only.
 
 Repository: https://github.com/forgesworn/rendezvous-kit
 
@@ -15,6 +15,16 @@ Repository: https://github.com/forgesworn/rendezvous-kit
 - [Project source](https://github.com/forgesworn/rendezvous-kit): Canonical source repository, documentation and release information.
 - [geohash-kit](https://github.com/forgesworn/geohash-kit): Geohash encoding, neighbours and spatial coverage.
 - [rendezvous-mcp](https://github.com/forgesworn/rendezvous-mcp): Expose meeting-point discovery to MCP clients.
+
+## Planning with local or network data
+
+Use new OfflineEngine({ speedsKmh: { walk: 4 } }) for straight-line estimates. Defaults in km/h are walk 5, cycle 15, drive 50 and public_transit 30. No public venue requests by default. CachedEngine(engine, { maxEntries: 32, ttlMs: 60000 }) is a bounded per-instance memory cache. Call clear() to forget results.
+
+findRendezvous and rankVenues accept PlanningOptions. Set mode and maxTimeMinutes globally or individually for each participant. The existing RendezvousOptions type keeps required global defaults, venueTypes and exact coordinates. A Participant can instead supply a geohash. Only its centre is sent to routing adapters. Optional travelTimeRanges estimate uncertainty at nominal speeds. Routing and budget checks use the centre.
+
+Pass venueSearch: false or no venue types for no venue lookup. With types, pass a venueSearch(region, types, signal) callback or a single overpassUrl to avoid default public servers. Returned candidates are checked against the actual search areas, excluding holes. Pass signal for cancellation. matrixBatchSize defaults to 1000 origin–destination pairs per request. Requests are grouped by transport mode.
+
+Use rankVenues(engine, venues, options) to skip venue search and isochrones. computeFairnessScore(times, strategy) calculates the maximum, sum or population standard deviation in minutes. Missing and unreachable matrix times exclude a venue, zero remains valid.
 
 ## Install
 
@@ -36,10 +46,18 @@ Pure-TypeScript polygon geometry.
 - intersectPolygons(polygons: GeoJSONPolygon[]) → GeoJSONPolygon | null — largest intersection component
 - intersectPolygonsAll(polygons: GeoJSONPolygon[]) → GeoJSONPolygon[] — all intersection components
 - boundingBox(polygon: GeoJSONPolygon) → BBox
+- containsPoint(polygon, point) → boolean
+- interiorPoint(polygon) → { lat, lon }
 - centroid(polygon: GeoJSONPolygon) → { lat, lon }
 - polygonArea(polygon: GeoJSONPolygon) → number (square metres)
 - circleToPolygon(centre: [lon, lat], radiusMetres, segments?) → GeoJSONPolygon
 - getDestinationPoint(start: [lon, lat], distanceMetres, bearingDeg) → [lon, lat]
+
+### rendezvous-kit/engines/offline
+- new OfflineEngine({ speedsKmh? })
+
+### rendezvous-kit/engines/cached
+- new CachedEngine(engine, { maxEntries?, ttlMs? })
 
 ### rendezvous-kit/engines/valhalla
 - new ValhallaEngine({ baseUrl: string })
@@ -54,7 +72,7 @@ Pure-TypeScript polygon geometry.
 - new OsrmEngine({ baseUrl: string })  — matrix only, no isochrone
 
 ### rendezvous-kit/venues
-- searchVenues(polygon: GeoJSONPolygon, venueTypes: VenueType[], overpassUrl?: string) → Promise<Venue[]>
+- searchVenues(polygon: GeoJSONPolygon, venueTypes: VenueType[], overpassUrl?: string, resultLimit?: number, signal?: AbortSignal) → Promise<Venue[]>
 
 ## Key Types
 
@@ -64,7 +82,7 @@ Pure-TypeScript polygon geometry.
 - FairnessStrategy: 'min_max' | 'min_total' | 'min_variance'
 - VenueType: 'park' | 'cafe' | 'restaurant' | 'service_station' | 'library' | 'pub' | 'playground' | 'community_centre' | 'bar' | 'fast_food' | 'garden' | 'theatre' | 'arts_centre' | 'fitness_centre' | 'sports_centre' | 'escape_game' | 'swimming_pool' | string
 - RendezvousOptions: { participants, mode, maxTimeMinutes, venueTypes, fairness?, limit?, strategy? }
-- RendezvousSuggestion: { venue, travelTimes: Record<string, number>, fairnessScore, metadata? }
+- RendezvousSuggestion: { venue, travelTimes: Record<string, number>, travelTimeRanges?, fairnessScore, metadata? }
 - RoutingEngine: interface { name, computeIsochrone, computeRouteMatrix, computeRoute }
 - RouteGeometry: { origin, destination, mode, durationMinutes, distanceKm, geometry: GeoJSONLineString, legs?: RouteLeg[] }
 - RouteLeg: { instruction, distanceKm, durationMinutes, type?, streetNames?, verbalInstruction?, ... }

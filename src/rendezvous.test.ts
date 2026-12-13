@@ -101,6 +101,8 @@ describe('findRendezvous', () => {
       ],
       mode: 'drive',
       maxTimeMinutes: 30,
+      // Both mock venues lie inside the supplied isochrone, outside the narrow hull.
+      strategy: 'isochrone',
       venueTypes: ['cafe'],
       fairness: 'min_max',
     })
@@ -134,6 +136,8 @@ describe('findRendezvous', () => {
       ],
       mode: 'drive',
       maxTimeMinutes: 30,
+      // Both mock venues lie inside the supplied isochrone, outside the narrow hull.
+      strategy: 'isochrone',
       venueTypes: ['cafe'],
       fairness: 'min_max',
     })
@@ -171,6 +175,7 @@ describe('findRendezvous', () => {
     const { searchVenues } = await import('./venues.js')
     const mockSearch = vi.mocked(searchVenues)
     mockSearch.mockResolvedValueOnce([
+      { name: 'Gap Cafe', lat: 51.45, lon: -2.4, venueType: 'cafe' },
       { name: 'Island Cafe', lat: 51.35, lon: -2.60, venueType: 'cafe', osmId: 'node/789' },
     ])
 
@@ -224,28 +229,19 @@ describe('findRendezvous', () => {
 
     expect(result).toHaveLength(1)
     expect(result[0].venue.name).toBe('Island Cafe')
+    expect(vi.mocked(engine.computeRouteMatrix).mock.calls[0][1]).toHaveLength(1)
   })
 
-  it('uses area-weighted centroid across components when no venues found', async () => {
+  it('keeps the fallback inside the reachable area when the centre lies in a hole', async () => {
     const { searchVenues } = await import('./venues.js')
-    const mockSearch = vi.mocked(searchVenues)
-    mockSearch.mockResolvedValueOnce([])
-
-    // Two non-adjacent rectangles acting as isochrone intersection components
-    const rectA: GeoJSONPolygon = {
-      type: 'Polygon',
-      coordinates: [[[-3.0, 51.0], [-2.5, 51.0], [-2.5, 51.2], [-3.0, 51.2], [-3.0, 51.0]]],
-    }
-    const rectB: GeoJSONPolygon = {
-      type: 'Polygon',
-      coordinates: [[[-2.3, 51.0], [-2.0, 51.0], [-2.0, 51.2], [-2.3, 51.2], [-2.3, 51.0]]],
-    }
-
+    vi.mocked(searchVenues).mockResolvedValueOnce([])
     const engine = createMockEngine()
-    // Both participants get the same broad isochrone that covers both rects
     const broadIso: GeoJSONPolygon = {
       type: 'Polygon',
-      coordinates: [[[-3.1, 50.9], [-1.9, 50.9], [-1.9, 51.3], [-3.1, 51.3], [-3.1, 50.9]]],
+      coordinates: [
+        [[-3.1, 50.9], [-1.9, 50.9], [-1.9, 51.3], [-3.1, 51.3], [-3.1, 50.9]],
+        [[-2.6, 51.0], [-2.6, 51.2], [-2.4, 51.2], [-2.4, 51.0], [-2.6, 51.0]],
+      ],
     }
     vi.mocked(engine.computeIsochrone)
       .mockResolvedValueOnce({ origin: { lat: 51.1, lon: -2.8 }, mode: 'drive', timeMinutes: 30, polygon: broadIso })
@@ -273,7 +269,8 @@ describe('findRendezvous', () => {
     // Should get centroid fallback
     expect(result).toHaveLength(1)
     expect(result[0].venue.name).toBe('Meeting point')
-    // Centroid should be within the overall extent of the broad isochrone intersection
+    const {lat, lon} = result[0].venue
+    expect(lon < -2.6 || lon > -2.4 || lat < 51 || lat > 51.2).toBe(true)
     expect(result[0].venue.lat).toBeGreaterThan(50.9)
     expect(result[0].venue.lat).toBeLessThan(51.3)
     expect(result[0].venue.lon).toBeGreaterThan(-3.1)

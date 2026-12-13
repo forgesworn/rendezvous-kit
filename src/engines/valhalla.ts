@@ -2,7 +2,7 @@ import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
   TransportMode, LatLon, GeoJSONPolygon, RouteLeg,
 } from '../types.js'
-import { validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
+import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
 
 /**
  * Error thrown by ValhallaEngine when the server returns a non-200 response.
@@ -89,7 +89,8 @@ export class ValhallaEngine implements RoutingEngine {
   async computeIsochrone(
     origin: LatLon,
     mode: TransportMode,
-    timeMinutes: number
+    timeMinutes: number,
+    signal?: AbortSignal,
   ): Promise<Isochrone> {
     const body = {
       locations: [{ lat: origin.lat, lon: origin.lon }],
@@ -102,7 +103,7 @@ export class ValhallaEngine implements RoutingEngine {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
 
     if (!res.ok) {
@@ -129,7 +130,8 @@ export class ValhallaEngine implements RoutingEngine {
   async computeRouteMatrix(
     origins: LatLon[],
     destinations: LatLon[],
-    mode: TransportMode
+    mode: TransportMode,
+    signal?: AbortSignal,
   ): Promise<RouteMatrix> {
     const body = {
       sources: origins.map((c) => ({ lat: c.lat, lon: c.lon })),
@@ -141,7 +143,7 @@ export class ValhallaEngine implements RoutingEngine {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
 
     if (!res.ok) {
@@ -156,13 +158,13 @@ export class ValhallaEngine implements RoutingEngine {
     const entries: MatrixEntry[] = []
     for (let oi = 0; oi < origins.length; oi++) {
       for (let di = 0; di < destinations.length; di++) {
-        const cell = data.sources_to_targets[oi][di]
+        const cell = data.sources_to_targets?.[oi]?.[di]
         entries.push({
           originIndex: oi,
           destinationIndex: di,
-          durationMinutes: cell.time < 0 ? -1 : cell.time / 60,
+          durationMinutes: normaliseMetric(cell?.time, 60),
           // Valhalla returns distance in km (unlike ORS which returns metres)
-          distanceKm: cell.distance < 0 ? -1 : cell.distance,
+          distanceKm: normaliseMetric(cell?.distance, 1),
         })
       }
     }
@@ -173,7 +175,8 @@ export class ValhallaEngine implements RoutingEngine {
   async computeRoute(
     origin: LatLon,
     destination: LatLon,
-    mode: TransportMode
+    mode: TransportMode,
+    signal?: AbortSignal,
   ): Promise<RouteGeometry> {
     const body = {
       locations: [
@@ -190,7 +193,7 @@ export class ValhallaEngine implements RoutingEngine {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.extraHeaders },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: requestSignal(this.timeoutMs, signal),
     })
 
     if (!res.ok) {

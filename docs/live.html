@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="mark.svg" />
+    <title>rendezvous-kit — Live route studio</title>
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css" />
+    <link rel="stylesheet" href="live.css" />
+  </head>
+  <body>
+    <header>
+      <div class="header-left">
+        <h1>
+          <a href="./"><img width="30" height="30" alt="" src="mark.svg" />rendezvous-kit</a>
+        </h1>
+        <p class="tagline">Live route studio</p>
+      </div>
+      <nav class="tabs">
+        <button class="tab" data-tab="showcase">Showcase</button>
+        <button class="tab active" data-tab="interactive">Live routes</button>
+      </nav>
+      <div class="header-right">
+        <span id="credit-balance" class="credit-badge hidden" title="Remaining routing credits (sats)"></span>
+        <a
+          id="version-badge"
+          class="version-badge"
+          href="https://www.npmjs.com/package/rendezvous-kit"
+          target="_blank"
+          rel="noopener"
+        ></a>
+        <button id="theme-toggle" class="theme-toggle" title="Toggle light/dark mode">☀️</button>
+        <a href="https://www.npmjs.com/package/rendezvous-kit" target="_blank" rel="noopener">npm</a>
+        <a href="https://github.com/forgesworn/rendezvous-kit" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </header>
+
+    <main>
+      <div id="map"></div>
+      <aside id="panel">
+        <button id="sheet-handle" class="sheet-handle" aria-label="Expand or collapse route controls">
+          <span class="sheet-handle-bar"></span>
+        </button>
+        <section id="showcase-panel" class="controls hidden">
+          <div class="control-group">
+            <label for="scenario-picker">Scenario</label>
+            <select id="scenario-picker">
+              <option value="bristol">Bristol Meetup</option>
+              <option value="london">London Spread</option>
+              <option value="edinburgh">Edinburgh Walk</option>
+              <option value="east-midlands">East Midlands Drive</option>
+              <option value="severn-estuary">Severn Estuary</option>
+              <option value="lake-district">Lake District Cycle</option>
+              <option value="thames-estuary">Thames Estuary</option>
+              <option value="manchester">Manchester Group</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <span class="control-group-label">Transport</span>
+            <div id="mode-display" class="mode-badge"></div>
+          </div>
+          <div class="control-group">
+            <label for="fairness-picker">Fairness strategy</label>
+            <select id="fairness-picker">
+              <option value="min_max">min_max</option>
+              <option value="min_total">min_total</option>
+              <option value="min_variance">min_variance</option>
+            </select>
+            <span id="fairness-desc" class="control-hint">Minimise worst-case travel time</span>
+          </div>
+        </section>
+
+        <section id="interactive-panel" class="controls">
+          <p class="disclosure">
+            Find sends starting points to the routing service and the search area to Overpass.
+            Routing credits may apply. <a href="./#planner">Estimate locally instead ↗</a>
+          </p>
+          <button id="here" class="btn-clear">Centre on my location</button>
+          <div class="control-group">
+            <span class="control-group-label">Participants</span>
+            <div id="participant-list">
+              <span class="control-hint">Click the map to place 2–5 markers</span>
+            </div>
+          </div>
+          <div class="control-group">
+            <span class="control-group-label">Transport</span>
+            <div class="mode-buttons">
+              <button class="mode-btn active" data-mode="drive">🚗 Drive</button>
+              <button class="mode-btn" data-mode="cycle">🚲 Cycle</button>
+              <button class="mode-btn" data-mode="walk">🚶 Walk</button>
+            </div>
+          </div>
+          <div class="control-group">
+            <label for="time-slider">Time budget</label>
+            <div class="slider-row">
+              <input type="range" id="time-slider" min="5" max="60" value="15" step="1" />
+              <span id="time-value">15 min</span>
+            </div>
+          </div>
+          <div class="control-group">
+            <span class="control-group-label">Venue types</span>
+            <div class="venue-groups">
+              <div class="venue-group">
+                <span class="venue-group-label">Food &amp; Drink</span>
+                <div class="venue-chips">
+                  <button class="venue-chip active" data-venue="cafe">Cafe</button>
+                  <button class="venue-chip active" data-venue="restaurant">Restaurant</button>
+                  <button class="venue-chip active" data-venue="pub">Pub</button>
+                  <button class="venue-chip" data-venue="bar">Bar</button>
+                  <button class="venue-chip" data-venue="fast_food">Fast food</button>
+                </div>
+              </div>
+              <div class="venue-group">
+                <span class="venue-group-label">Outdoors</span>
+                <div class="venue-chips">
+                  <button class="venue-chip" data-venue="park">Park</button>
+                  <button class="venue-chip" data-venue="playground">Playground</button>
+                  <button class="venue-chip" data-venue="garden">Garden</button>
+                </div>
+              </div>
+              <div class="venue-group">
+                <span class="venue-group-label">Culture</span>
+                <div class="venue-chips">
+                  <button class="venue-chip" data-venue="library">Library</button>
+                  <button class="venue-chip" data-venue="theatre">Theatre</button>
+                  <button class="venue-chip" data-venue="arts_centre">Arts centre</button>
+                </div>
+              </div>
+              <div class="venue-group">
+                <span class="venue-group-label">Activity</span>
+                <div class="venue-chips">
+                  <button class="venue-chip" data-venue="sports_centre">Sports centre</button>
+                  <button class="venue-chip" data-venue="fitness_centre">Fitness</button>
+                  <button class="venue-chip" data-venue="escape_game">Escape game</button>
+                  <button class="venue-chip" data-venue="swimming_pool">Pool</button>
+                </div>
+              </div>
+              <div class="venue-group">
+                <span class="venue-group-label">Other</span>
+                <div class="venue-chips">
+                  <button class="venue-chip" data-venue="community_centre">Community centre</button>
+                  <button class="venue-chip" data-venue="service_station">Service station</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="control-group">
+            <label for="interactive-fairness">Fairness strategy</label>
+            <select id="interactive-fairness">
+              <option value="min_max">min_max</option>
+              <option value="min_total">min_total</option>
+              <option value="min_variance">min_variance</option>
+            </select>
+            <span id="interactive-fairness-desc" class="control-hint">Minimise worst-case travel time</span>
+          </div>
+          <div class="control-group">
+            <span class="control-group-label">Strategy</span>
+            <div class="mode-buttons">
+              <button class="strategy-btn active" data-strategy="auto">Auto</button>
+              <button class="strategy-btn" data-strategy="hull">Hull</button>
+              <button class="strategy-btn" data-strategy="isochrone">Isochrone</button>
+            </div>
+          </div>
+          <label class="toggle-label" id="iso-toggle-wrap">
+            <input type="checkbox" id="show-isochrones" checked />
+            <span>Show isochrones</span>
+          </label>
+          <div class="action-bar">
+            <button id="btn-find" class="btn-find" disabled>Find rendezvous</button>
+            <button id="btn-clear" class="btn-clear">Clear all</button>
+          </div>
+          <div id="interactive-error" class="error-message hidden" role="alert"></div>
+          <div id="payment-panel" class="payment-panel hidden"></div>
+        </section>
+
+        <section class="pipeline">
+          <h3>Pipeline</h3>
+          <div class="pipeline-steps">
+            <div class="step" id="step-hull">
+              <span class="step-icon">○</span>
+              <span class="step-label">Hull</span>
+              <span class="step-count"></span>
+            </div>
+            <div class="step" id="step-isochrones">
+              <span class="step-icon">○</span>
+              <span class="step-label">Isochrones</span>
+              <span class="step-count"></span>
+            </div>
+            <div class="step" id="step-intersection">
+              <span class="step-icon">○</span>
+              <span class="step-label">Intersection</span>
+              <span class="step-count"></span>
+            </div>
+            <div class="step" id="step-venues">
+              <span class="step-icon">○</span>
+              <span class="step-label">Venues</span>
+              <span class="step-count"></span>
+            </div>
+            <div class="step" id="step-scored">
+              <span class="step-icon">○</span>
+              <span class="step-label">Scored</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="results">
+          <h3>Results</h3>
+          <div id="results-list"></div>
+        </section>
+      </aside>
+    </main>
+
+    <footer>
+      <details id="code-panel">
+        <summary>Show code</summary>
+        <pre><code id="code-content"></code></pre>
+      </details>
+    </footer>
+
+    <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js"></script>
+    <script type="module" src="demo.js"></script>
+  </body>
+</html>
