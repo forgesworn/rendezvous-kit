@@ -49,6 +49,45 @@ for (const q of [
   assert.ok(first, q)
   assert.deepEqual(first, (await namedPlaces(towns, venues, q))[0], q)
 }
+// A station often carries just its town or neighbourhood name in the map.
+for (const [query, name] of [
+  ['Leeds Station, Leeds', 'Leeds'],
+  ['Leeds railway station', 'Leeds'],
+  ['Leeds TRAIN Station', 'Leeds'],
+  ['Manchester Piccadilly Station, Manchester', 'Manchester Piccadilly'],
+  ['Bristol Temple Meads Station, Bristol', 'Bristol Temple Meads'],
+]) {
+  const [first] = await namedPlaces(towns, local, query)
+  assert.equal(first?.name, name, query)
+  assert.equal(first.venueType, 'station')
+  assert.deepEqual(first, (await namedPlaces(towns, venues, query))[0])
+}
+assert.ok(!(await namedPlaces(towns, local, 'Leeds Station, Edinburgh')).some((r) => r.name === 'Leeds'))
+const stations = await openDirectory(
+  new TextEncoder().encode(
+    JSON.stringify([
+      ...Array.from({ length: 8 }, () => ['Harbour', 'cafe', 5100100, -10000]),
+      ['Harbour', 'bus_station', 5100101, -10000],
+      ['Harbour', 'railway_station', 5100102, -10000],
+      ['Civic Station', 'museum', 5100103, -10000],
+      ['Civic', 'station', 5100104, -10000],
+      ['West', 'station', 5100105, -10000],
+      ['Harbour Street', 'station', 5100106, -10000],
+    ]),
+  ),
+)
+assert.deepEqual(
+  stations({ query: 'Harbour Station' }).map((p) => p.venueType),
+  ['railway_station'],
+)
+assert.deepEqual(
+  stations({ query: 'Harbour Bus Station' }).map((p) => p.venueType),
+  ['bus_station'],
+)
+assert.equal(stations({ query: 'Civic Station' })[0].venueType, 'museum')
+assert.deepEqual(stations({ query: 'Harb Station' }), [])
+assert.deepEqual(stations({ query: 'West Bus Station' }), [])
+assert.deepEqual(stations({ query: 'West Station Road' }), [])
 console.log(
   fastCases.length + ' example streets, museum entrances and public squares agree with the full directories',
 )

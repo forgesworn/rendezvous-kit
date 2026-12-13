@@ -1,9 +1,29 @@
 import { unpackRegion } from './regions.js'
-import { createNameIndex } from './map/names.js'
+import { createNameIndex, foldName } from './map/names.js'
 import { streetKey, streetSearch } from './map/streets.js'
 import { accessPoints } from './entrances.js'
 import { withinRadius } from './shortlist.js'
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
+
+// Map data often uses a bare locality as the station name. Look up that
+// exact name in the existing index, filtering by type before the result cap.
+const rail = new Set(['station', 'railway_station', 'train_station'])
+function stationMatches(find, query, rank) {
+  if (!/station[.\s]*$/i.test(query)) return []
+  const words = foldName(query).split(' ')
+  if (words.pop() !== 'station') return []
+  const mode = words.at(-1)
+  const bus = mode === 'bus' || mode === 'coach'
+  if (bus || mode === 'train' || mode === 'railway' || mode === 'rail') words.pop()
+  const base = words.join(' ')
+  if (base.length < 2) return []
+  return find(base, {
+    rank(row) {
+      if (bus ? row[1] !== 'bus_station' : !rail.has(row[1])) return Infinity
+      return foldName(row[0]) === base ? rank(row) : Infinity
+    },
+  })
+}
 
 // Decode once off the UI thread. The same data supports name and radius searches.
 export async function openDirectory(buffer, kind = 'venues') {
@@ -63,9 +83,18 @@ export async function openDirectory(buffer, kind = 'venues') {
           return metres && distance > metres ? Infinity : distance
         }
       : ([, type]) => (['attraction', 'museum', 'station'].includes(type) ? 0 : 1)
-    return find(query, { rank }).map((i) => {
+    const hits = find(query, { rank })
+    const stations = stationMatches(find, query, rank).filter((i) => !hits.includes(i))
+    if (stations.length) {
+      // Keep literal matches first and retain other partial names below the stations.
+      const key = foldName(query)
+      const index = hits.findIndex((i) => foldName(rows[i][0]) !== key)
+      hits.splice(index < 0 ? hits.length : index, 0, ...stations)
+    }
+    return hits.slice(0, 6).map((i) => {
       const [name, venueType, y, x, entries, outline] = rows[i]
       const point = { name, venueType, lat: y / 1e5, lon: x / 1e5 }
+      if (stations.includes(i)) point.stationMatch = true
       const access = accessPoints(point, entries)
       if (access) {
         point.access = access
