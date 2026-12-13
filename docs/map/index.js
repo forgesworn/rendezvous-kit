@@ -93,6 +93,39 @@ export function routeAt(path, t) {
   }
   return path.at(-1)
 }
+/** Snapshot an unwrapped latitude-first track once for O(log n) playback seeks. */
+export function prepareRoute(path) {
+  if (!path.length) throw RangeError('Empty track')
+  const lengths = new Float64Array(path.length)
+  const xy = new Float64Array(path.length * 2)
+  for (let i = 0; i < path.length; i++) {
+    const [y, x] = path[i]
+    if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(y) > 90) throw RangeError('Invalid track')
+    xy[i * 2] = y
+    xy[i * 2 + 1] = x
+    if (i)
+      lengths[i] = lengths[i - 1] + Math.hypot(y - xy[i * 2 - 2], (x - xy[i * 2 - 1]) * Math.cos(y * rad))
+  }
+  const last = lengths.length - 1
+  if (!Number.isFinite(lengths[last])) throw RangeError('Track too long')
+  return (t) => {
+    if (!Number.isFinite(t)) throw RangeError('Invalid fraction')
+    if (t <= 0 || !lengths[last]) return [xy[0], xy[1]]
+    if (t >= 1) return [xy[last * 2], xy[last * 2 + 1]]
+    const d = t * lengths[last]
+    if (!d) return [xy[0], xy[1]]
+    let lo = 1,
+      hi = last
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2)
+      if (lengths[mid] < d) lo = mid + 1
+      else hi = mid
+    }
+    const a = 2 * (lo - 1)
+    const f = (d - lengths[lo - 1]) / (lengths[lo] - lengths[lo - 1])
+    return [xy[a] + (xy[a + 2] - xy[a]) * f, xy[a + 1] + (xy[a + 3] - xy[a + 1]) * f]
+  }
+}
 const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
 const names = new WeakMap()
 /** Search population-ordered [name,country,lat,lon] tuples without a network. */
@@ -105,16 +138,19 @@ export function matchCities(rows, query) {
       rows.map(([name]) => fold(name)),
     )
   const index = names.get(rows),
-    hits = []
+    exact = [],
+    prefix = []
   for (let i = 0; i < rows.length; i++) {
-    if (index[i] === q || (index[i].startsWith(q) && hits.length < 6)) {
+    if (index[i] === q || (index[i].startsWith(q) && prefix.length < 6)) {
       const [name, country, lat, lon] = rows[i]
       const item = { name: name + ', ' + country, lat, lon }
-      if (index[i] === q) hits.unshift(item)
-      else hits.push(item)
+      if (index[i] === q) {
+        exact.push(item)
+        if (exact.length === 6) break
+      } else prefix.push(item)
     }
   }
-  return hits.slice(0, 6)
+  return exact.concat(prefix).slice(0, 6)
 }
 /** MapLibre style for Protomaps local archives or OpenMapTiles web sources. */
 export function mapStyle(

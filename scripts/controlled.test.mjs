@@ -59,3 +59,12 @@ assert.ok(!policy.includes("'unsafe-inline'"))
 for (const m of h.matchAll(/<script[^>]+src="([^"]+)"/gi))
   assert.equal(new URL(m[1], 'https://planner.test/').origin, 'https://planner.test')
 console.log('First-party script policy passed')
+assert.equal(towns(rows, 'London')[0].name, 'London, GB')
+assert.equal(towns(rows, 'Manchester')[0].name, 'Manchester, GB')
+assert.equal(towns(rows, 'London, CA')[0].name, 'London, CA')
+assert.ok(
+  towns(rows, 'Newport, UK')
+    .filter((p) => p.name === 'Newport, GB')
+    .every((p) => p.hint),
+)
+assert.equal(routeRequest('route', route).directions_type, 'instructions')

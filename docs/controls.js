@@ -16,7 +16,13 @@ export function mapControls(map, fit) {
   }
   $('expand').onclick = () => expand(!desk.classList.contains('expanded'))
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !document.querySelector('dialog[open]')) expand(false)
+    if (
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      desk.classList.contains('expanded') &&
+      !document.querySelector('dialog[open]')
+    )
+      expand(false)
   })
   function height(px) {
     const next = Math.min(innerHeight * 0.81, Math.max(58, px))
@@ -57,18 +63,35 @@ export function placeControls(add, isActive) {
   const format = () =>
     ($('online').textContent = $('photon').value.trim() ? 'Search address' : 'Look up postcode')
   $('photon').addEventListener('input', format)
+  let highlighted = -1
+  function clearOptions() {
+    highlighted = -1
+    results.replaceChildren()
+    field.setAttribute('aria-expanded', 'false')
+    field.removeAttribute('aria-activedescendant')
+  }
   const reset = () => {
     epoch++
     pending?.abort()
     field.value = ''
-    results.replaceChildren()
+    clearOptions()
     status.textContent = 'Search a town offline or tap the map. Add up to five people.'
   }
   const draw = (rows) => {
-    results.replaceChildren()
-    for (const point of rows) {
+    clearOptions()
+    field.setAttribute('aria-expanded', String(rows.length > 0))
+    for (const [index, point] of rows.entries()) {
       const b = document.createElement('button')
+      b.id = 'town-' + index
+      b.setAttribute('role', 'option')
+      b.setAttribute('aria-selected', 'false')
+      b.tabIndex = -1
       b.textContent = point.name
+      if (point.hint) {
+        const hint = document.createElement('small')
+        hint.textContent = point.hint
+        b.append(hint)
+      }
       b.onclick = () => {
         if (isActive()) {
           reset()
@@ -97,7 +120,31 @@ export function placeControls(add, isActive) {
         : 'No local match. Try a nearby town, a UK postcode or a map pin.'
   }
   field.onkeydown = (e) => {
-    if (e.key === 'Enter') results.querySelector('button')?.click()
+    if (e.isComposing) return
+    const items = [...results.children]
+    if (e.key === 'Escape' && (field.value || items.length)) {
+      e.preventDefault()
+      reset()
+      return
+    }
+    if (!items.length) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      items[Math.max(0, highlighted)].click()
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const dir = e.key === 'ArrowDown' ? 1 : -1
+      highlighted =
+        highlighted < 0
+          ? dir === 1
+            ? 0
+            : items.length - 1
+          : (highlighted + dir + items.length) % items.length
+      field.setAttribute('aria-activedescendant', items[highlighted].id)
+      items.forEach((b, i) => b.setAttribute('aria-selected', String(i === highlighted)))
+      items[highlighted].scrollIntoView({ block: 'nearest' })
+    }
   }
   $('online').onclick = async () => {
     const q = field.value.trim()
@@ -167,4 +214,44 @@ export function placeControls(add, isActive) {
   }
   $('more').onclick = () => field.focus()
   return reset
+}
+
+/** Keep the map in view while jumping between the three parts of the planning sheet. */
+export function sections(map) {
+  const sheet = $('sheet'),
+    desk = $('desk'),
+    jump = $('jump')
+  const sections = { starts: 'group-tools', places: 'discover', trips: 'destination' }
+  function mark(key) {
+    for (const k of Object.keys(sections)) $('jump-' + k).setAttribute('aria-pressed', String(key === k))
+  }
+  function align(key, element = $(sections[key])) {
+    if (jump.hidden) return
+    if (desk.classList.contains('expanded') && $('handle').getAttribute('aria-expanded') === 'false')
+      $('handle').click()
+    const top = element.getBoundingClientRect().top - jump.getBoundingClientRect().bottom
+    if (key === 'starts') sheet.scrollTop = 0
+    else sheet.scrollTop += top - 10
+    mark(key)
+    if (!desk.classList.contains('expanded')) desk.scrollIntoView({ block: 'nearest' })
+  }
+  for (const key of Object.keys(sections)) $('jump-' + key).onclick = () => align(key)
+  sheet.addEventListener('scroll', () => {
+    if (jump.hidden) return
+    const top = jump.getBoundingClientRect().bottom + 30
+    const atEnd = sheet.scrollHeight - sheet.clientHeight - sheet.scrollTop < 2
+    mark(
+      !$('destination').hidden &&
+        (atEnd ||
+          $('destination').getBoundingClientRect().top <= top + Math.min(100, sheet.clientHeight * 0.25))
+        ? 'trips'
+        : !$('discover').hidden && $('discover').getBoundingClientRect().top <= top
+          ? 'places'
+          : 'starts',
+    )
+  })
+  map.on('dragend', () => {
+    if (!jump.hidden && !$('discover').hidden) $('search-view').hidden = false
+  })
+  return align
 }

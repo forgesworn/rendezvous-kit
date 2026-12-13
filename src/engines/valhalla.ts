@@ -184,7 +184,7 @@ export class ValhallaEngine implements RoutingEngine {
         { lat: destination.lat, lon: destination.lon },
       ],
       costing: COSTING[mode],
-      directions_type: 'maneuvers',
+      directions_type: 'instructions',
       language: 'en-US',
       directions_options: { units: 'km' },
     }

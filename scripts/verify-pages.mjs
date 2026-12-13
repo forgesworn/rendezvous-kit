@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 const { name } = JSON.parse(readFileSync('package.json'))
-const base = 'https://forgesworn.github.io/' + name + '/'
+const base = process.env.SITE_URL || 'https://forgesworn.github.io/' + name + '/'
 const files = execFileSync('git', ['ls-files', '-z', 'docs/'], { encoding: 'utf8' })
   .split('\0')
   .filter(Boolean)

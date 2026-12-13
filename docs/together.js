@@ -51,7 +51,6 @@ export function collaboration({ current, restore, append }) {
     chosen,
     confirmed,
     ics,
-    meetingMarker,
     sequence = 0
   const relay = mailbox(
     () => host || guest,
@@ -89,7 +88,6 @@ export function collaboration({ current, restore, append }) {
   }
   function reset() {
     relay.stop()
-    meetingMarker?.remove()
     sequence++
     host = guest = chosen = null
     $('when').value = $('incoming').value = ''
@@ -267,16 +265,12 @@ export function collaboration({ current, restore, append }) {
             rev: 1,
           })
           if (!when) throw Error()
-          await restore({ fairness: 'min_max' }, [], [], new Map())
-          window._map.setView([place[1], place[2]], 15)
-          const title = document.createElement('span')
-          title.textContent = place[0]
-          meetingMarker = L.circleMarker([place[1], place[2]], { radius: 10, color: '#de422a' })
-            .bindTooltip(title, { permanent: true })
-            .addTo(window._map)
+          const d = new Date(when)
+          $('when').value = new Date(when - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+          await restore({ fairness: 'min_max', meeting: unpack(place) }, [], [], new Map())
           arrival.textContent = 'Confirmed · ' + publish(place, when)
           const go = document.createElement('button')
-          go.textContent = 'Calendar & directions ↓'
+          go.textContent = 'Add to calendar ↓'
           go.onclick = () => $('decision').scrollIntoView({ block: 'center' })
           arrival.append(go)
         } else {

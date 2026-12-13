@@ -26,7 +26,9 @@ try {
     if (r.failure()?.errorText !== 'net::ERR_ABORTED')
       console.log('failed', new URL(r.url()).host, r.failure()?.errorText)
   })
+  const turns = []
   page.on('response', (r) => {
+    if (r.url().endsWith('/api/route') && r.request().method() === 'POST') turns.push(r.json())
     if (!r.ok() || r.url().includes('/api/'))
       console.log(r.status(), new URL(r.url()).host, new URL(r.url()).pathname.slice(0, 40))
   })
@@ -62,7 +64,9 @@ try {
   await allow('find')
   // Consent dialogs resolve asynchronously. Wait for the new result, since
   // the previous message can still be visible after the click returns.
-  await el('lookup').filter({ hasText: /places found · map data/ }).waitFor()
+  await el('lookup')
+    .filter({ hasText: /places found · map data/ })
+    .waitFor()
   console.log('Venues', await page.locator('.result-name b').allTextContents())
   await allow('roads')
   await el('lookup').filter({ hasText: 'Road reach · Valhalla' }).waitFor()
@@ -70,6 +74,23 @@ try {
   console.log(roadStatus, (await el('results').textContent()).slice(0, 140))
   assert.equal(await page.locator('path.road-reach').count(), 2)
   await page.locator('#steps details').nth(1).waitFor({ state: 'attached' })
+  const trips = await Promise.all(turns)
+  assert.equal(trips.length, 2)
+  for (const { trip } of trips) {
+    const manoeuvres = trip.legs[0].maneuvers
+    assert.ok(
+      manoeuvres.length && manoeuvres.every((m) => m.instruction?.trim()),
+      'Valhalla must supply written directions',
+    )
+  }
+  const instructions = await page
+    .locator('#steps li button')
+    .evaluateAll((els) => els.map((el) => el.firstChild?.textContent))
+  assert.ok(
+    instructions.length >= 2 && instructions.every((t) => /[a-z]{3,}/i.test(t)),
+    'Expected written turn instructions',
+  )
+  console.log(instructions.length, 'mapped turns with written instructions')
   await allow('tiles')
   await page.waitForFunction(() => document.getElementById('basemap').dataset.ready)
   await el('desk').evaluate((e) => e.scrollIntoView({ block: 'center' }))

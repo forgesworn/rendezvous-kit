@@ -1,6 +1,7 @@
 import { installMap, nearby, endpoint, permission } from './maps.js'
-import { mapControls, placeControls } from './controls.js'
-import { routeAt } from './map/index.js'
+import { departures, recordMatrix, routeSteps } from './trips.js'
+import { mapControls, placeControls, sections } from './controls.js'
+import { prepareRoute } from './map/index.js'
 import { midpointFromCoordsMulti } from './lib/geohash/core.js'
 import { liveEngine, details, showDestination } from './services.js'
 import { collaboration } from './together.js'
@@ -13,7 +14,6 @@ import {
   rankVenues,
   assessVenues,
   findRendezvous,
-  computeFairnessScore,
   compareJourneys,
   intersectPolygonsAll,
 } from './lib/index.js'
@@ -102,15 +102,50 @@ for (const [i, rider] of riders.entries()) {
   render()
 }
 
-const map = L.map('map', { scrollWheelZoom: false, zoomControl: false, zoomAnimation: false, zoomSnap: 0.25 })
+const map = L.map('map', {
+  maxZoom: 20,
+  minZoom: 1,
+  scrollWheelZoom: false,
+  zoomControl: false,
+  zoomAnimation: false,
+  zoomSnap: 0.25,
+})
 window._map = map
 L.control.zoom({ position: 'topright' }).addTo(map)
 map.setView([24, 4], 1.5, { animate: false })
 const basemap = installMap(map)
 const collapse = mapControls(map, fit)
+const jumpTo = sections(map)
 const clearSearch = placeControls(add, () => custom)
 const markers = L.layerGroup().addTo(map)
 const journeys = L.layerGroup().addTo(map)
+const highlight = L.layerGroup().addTo(map)
+function clearHighlight() {
+  highlight.clearLayers()
+  $('steps').querySelector('[aria-current]')?.removeAttribute('aria-current')
+}
+function focusRoute(path, colour, button) {
+  clearHighlight()
+  button.setAttribute('aria-current', 'step')
+  L.polyline(path, { color: 'white', weight: 11, interactive: false }).addTo(highlight)
+  L.polyline(path, { color: colour, weight: 7, className: 'turn-highlight', interactive: false }).addTo(
+    highlight,
+  )
+  L.circleMarker(path[0], {
+    radius: 7,
+    color: 'white',
+    fillColor: colour,
+    fillOpacity: 1,
+    interactive: false,
+  }).addTo(highlight)
+  map.fitBounds(path, {
+    paddingTopLeft: [40, 85],
+    paddingBottomRight: [40, 100],
+    maxZoom: 18,
+    animate: false,
+  })
+  if (!$('desk').classList.contains('expanded')) $('desk').scrollIntoView({ block: 'start' })
+}
 const zones = L.layerGroup().addTo(map)
 const layerToggles = { zones }
 for (const [id, layer] of Object.entries(layerToggles)) {
@@ -119,6 +154,7 @@ for (const [id, layer] of Object.entries(layerToggles)) {
     $(id).setAttribute('aria-pressed', enabled)
     if (enabled) layer.addTo(map)
     else map.removeLayer(layer)
+    if (roadReach) fit(enabled)
   }
 }
 let candidates = [],
@@ -130,6 +166,17 @@ let candidates = [],
   savedGroup = null,
   routesRequest,
   votes = new Map()
+let meeting = null
+function recipient(place) {
+  meeting = place
+  document.body.classList.toggle('recipient', !!meeting)
+  $('arrive-by').readOnly = !!meeting
+  $('when').readOnly = !!meeting
+  $('clear').textContent = meeting ? 'New group' : 'Reset'
+  $('jump-starts').textContent = meeting ? 'My start' : 'Starts'
+}
+let checked = null
+const shapes = new Map()
 const lines = []
 const destinationId = (v) =>
   v.venueType === 'centroid' ? 'centre|' + sharedHash(v) : [v.lat, v.lon, v.name].join('|')
@@ -167,15 +214,33 @@ const meridian = () => (points.length ? approximate(points[0]).lon : 0)
 const ll = (p) => [p.lat, unwrapLongitude(p.lon, meridian())]
 const geometry = (p) => ({ type: 'Feature', properties: {}, geometry: p })
 const toggle = (id, on) => $(id).setAttribute('aria-pressed', String(on))
-function fit() {
+function fit(reach = false) {
+  clearHighlight()
   const locations = [...points.map(approximate), ...ranked.map((r) => r.venue)]
+  if (paths.some(Boolean) && reach !== true) {
+    const extent = L.latLngBounds(locations.map(ll))
+    for (const path of paths) if (path) for (const point of path) extent.extend(point)
+    map.fitBounds(extent, {
+      paddingTopLeft: [52, 84],
+      paddingBottomRight: [52, 114],
+      maxZoom: 16,
+      animate: false,
+    })
+    return
+  }
   if (roadReach && map.hasLayer(zones)) {
     const extent = L.latLngBounds(locations.map(ll))
     for (const ring of roadReach) for (const [lon, lat] of ring.coordinates[0]) extent.extend([lat, lon])
     map.fitBounds(extent, { padding: [30, 40], maxZoom: 16, animate: false })
     return
   }
-  if (locations.length) map.fitBounds(locations.map(ll), { padding: [60, 75], maxZoom: 16, animate: false })
+  if (locations.length)
+    map.fitBounds(locations.map(ll), {
+      paddingTopLeft: [48, 81],
+      paddingBottomRight: [48, 114],
+      maxZoom: 16,
+      animate: false,
+    })
 }
 $('extent').onclick = fit
 
@@ -202,12 +267,17 @@ function setView(edit) {
   custom = edit
   setPin(false)
   $('sheet').scrollTop = 0
+  clearFilter()
+  basemap.backdrop.replace()
   $('sample').hidden = edit
   $('group').hidden = !edit
   $('adapt').hidden = edit
   toggle('show', !edit)
   toggle('custom', edit)
-  if (edit) renderPeople()
+  if (edit) {
+    renderPeople()
+    $('filter-box').hidden = candidates.length < 2
+  }
   $('discover').hidden = !edit || points.length < 2
   return update(true)
 }
@@ -242,9 +312,10 @@ $('when').addEventListener('change', () => {
 $('private').addEventListener('click', () => {
   if (custom) update()
 })
-$('fairness').onchange = () => update()
+const rescore = () => update(false, null, true)
+$('fairness').onchange = rescore
 $('coarse').onchange = () => update(true)
-$('cautious').onchange = () => update()
+$('cautious').onchange = rescore
 $('budget').oninput = () => setBudget(+$('budget').value)
 function setBudget(next) {
   budget = next
@@ -263,7 +334,11 @@ $('clear').onclick = () => {
   clearSearch()
   $('coords').value = ''
   $('arrival').hidden = true
+  recipient(null)
   group.reset()
+  clearFilter()
+  $('arrive-by').value = ''
+  $('sheet').scrollTop = 0
   basemap.close()
   map.setView([24, 4], 1.5)
   engine.clear()
@@ -271,6 +346,7 @@ $('clear').onclick = () => {
   update()
 }
 function add(lat, lon, geohash, origin) {
+  if (meeting) points = []
   if (points.length >= 5) return
   const label = 'ABCDE'.split('').find((key) => !points.some((p) => p.label[0] === key))
   points.push({ lat, lon, geohash, label, origin, mode: 'walk', maxTimeMinutes: 30 })
@@ -311,6 +387,10 @@ $('coords').onkeydown = (e) => {
 function renderPeople() {
   $('people').replaceChildren()
   for (const id of ['where', 'more', 'locate', 'online']) $(id).disabled = points.length >= 5
+  if (meeting)
+    $('guidance').textContent = points.length
+      ? 'Choose another start to replace yours.'
+      : 'Add your start for a private estimate. Your host won’t receive it.'
   $('invite-link').hidden = !points.length
   $('discover').hidden = points.length < 2
   if (points.length < 2) setPin(false)
@@ -346,7 +426,7 @@ function renderPeople() {
     weight.value = p.weight ?? 1
     weight.onchange = () => {
       p.weight = +weight.value
-      update()
+      rescore()
     }
     el.querySelector('button').before(weight)
     const input = el.querySelector('input')
@@ -354,7 +434,7 @@ function renderPeople() {
     input.onchange = () => {
       p.maxTimeMinutes = Math.max(1, Math.min(1440, Math.round(+input.value || 1)))
       input.value = p.maxTimeMinutes
-      update()
+      rescore()
     }
     el.querySelector('button').onclick = () => {
       votes.delete(p)
@@ -377,8 +457,8 @@ function showAreas(isochrones, overlap) {
     L.geoJSON(geometry(p), {
       style: {
         color: colours[i],
-        fillOpacity: roadReach ? 0.11 : 0.04,
-        opacity: roadReach ? 0.92 : 0.7,
+        fillOpacity: roadReach ? 0.045 : 0.025,
+        opacity: roadReach ? 0.6 : 0.55,
         weight: roadReach ? 2.2 : 1.7,
         className: roadReach ? 'road-reach' : 'estimate-reach',
       },
@@ -387,7 +467,13 @@ function showAreas(isochrones, overlap) {
   }
   for (const p of overlap)
     L.geoJSON(geometry(p), {
-      style: { color: '#184536', weight: 2, fillOpacity: 0.08, dashArray: '5 4' },
+      style: {
+        color: '#216945',
+        weight: roadReach ? 0 : 1.5,
+        opacity: 0.5,
+        fillOpacity: 0.045,
+        dashArray: '5 4',
+      },
       interactive: false,
     }).addTo(zones)
 }
@@ -428,7 +514,36 @@ function drawPeople() {
   })
 }
 
+function refreshDepartures() {
+  const current = ranked[selected]
+  $('arrive-by').value = $('when').value
+  departures(points, current && effectiveTimes(current), shapes.get(current?.venue), modes, colours, routed)
+}
+$('arrive-by').onchange = () => {
+  $('when').value = $('arrive-by').value
+  $('when').dispatchEvent(new Event('change'))
+}
+$('when').addEventListener('change', () => {
+  refreshDepartures()
+  resetPlayer()
+})
+function effectiveTimes(choice) {
+  return points.map((p) =>
+    custom && $('cautious').checked && choice.travelTimeRanges?.[p.label]
+      ? choice.travelTimeRanges[p.label].maxMinutes
+      : choice.travelTimes[p.label],
+  )
+}
+$('next-place').onclick = () => cyclePlace(1)
+$('previous-place').onclick = () => cyclePlace(-1)
+function cyclePlace(step) {
+  if (ranked.length < 2) return
+  choose((selected + step + ranked.length) % ranked.length)
+  fit()
+  if (custom) jumpTo('trips')
+}
 function choose(i) {
+  clearHighlight()
   routesRequest?.abort()
   paths = []
   lines.length = 0
@@ -440,8 +555,36 @@ function choose(i) {
   const best = ranked[i]
   $('destination').hidden = !best || !custom
   if (!best) return
-  if (custom) showDestination(best.venue)
-  group.selected(best.venue)
+  $('previous-place').hidden = $('next-place').hidden = ranked.length < 2
+  $('map-rank').textContent = ranked.length > 1 ? i + 1 + '/' + ranked.length : '◆'
+  if (custom) {
+    showDestination(best.venue)
+    const difference = $('difference')
+    difference.hidden = i === 0
+    if (i > 0) {
+      const t = effectiveTimes(best),
+        first = effectiveTimes(ranked[0])
+      const sum = (xs) => xs.reduce((n, v) => n + v, 0)
+      const delta = (n) => (n >= 0.05 ? '+' : '') + Number(n.toFixed(1)) + ' min'
+      difference.textContent =
+        'Compared with ' +
+        ranked[0].venue.name +
+        ' · Longest trip ' +
+        delta(Math.max(...t) - Math.max(...first)) +
+        ' · Group total ' +
+        delta(sum(t) - sum(first))
+    }
+    refreshDepartures()
+  }
+  $('map-times').hidden = false
+  $('map-times').replaceChildren()
+  for (const [k, t] of effectiveTimes(best).entries()) {
+    const badge = document.createElement('span')
+    badge.style.color = colours[k]
+    badge.textContent = points[k].label[0] + ' ' + Math.ceil(t) + 'm'
+    $('map-times').append(badge)
+  }
+  if (!meeting) group.selected(best.venue)
   document
     .querySelectorAll('.result')
     .forEach((button, j) => button.setAttribute('aria-pressed', String(i === j)))
@@ -468,19 +611,23 @@ function choose(i) {
     const marker = L.marker(ll(v), {
       icon,
       title: v.name,
-      draggable: custom,
+      draggable: custom && !meeting,
       zIndexOffset: j === selected ? 500 : 0,
     }).addTo(journeys)
     const tooltip = document.createElement('span')
     tooltip.textContent = v.name
     marker.bindTooltip(tooltip)
-    if (custom)
+    if (custom && !meeting)
       marker.on('dragend', () => {
         const { lat, lng } = marker.getLatLng().wrap()
         pinPlace(lat, lng)
       })
-    marker.on('click', () => choose(j))
+    marker.on('click', () => {
+      choose(j)
+      if (custom) jumpTo('trips')
+    })
   }
+  if (custom && shapes.has(best.venue)) paintRoutes(shapes.get(best.venue))
 }
 function renderResults() {
   const list = $('results')
@@ -493,6 +640,7 @@ function renderResults() {
       '<span class="result-name"><span>' +
       (i + 1) +
       '</span><b></b><small>' +
+      (points.some((p) => p.weight > 1) ? 'Weighted ' : '') +
       strategies[$('fairness').value][0] +
       ' ' +
       s.fairnessScore.toFixed(1) +
@@ -514,17 +662,39 @@ function renderResults() {
         ' min</b>'
       b.append(row)
     }
-    b.onclick = () => choose(i)
+    b.onclick = () => {
+      choose(i)
+      if (custom) {
+        fit()
+        jumpTo('trips')
+      }
+    }
     list.append(b)
   })
   choose(0)
 }
-async function update(refit = false, live = null) {
+async function update(refit = false, live = null, reuse = false) {
+  paths = []
+  clearHighlight()
+  if (!reuse) {
+    shapes.clear()
+    checked = null
+  }
+  $('map-times').hidden = true
+  $('map-rank').textContent = '◆'
+  $('previous-place').hidden = $('next-place').hidden = true
+  $('search-view').hidden = true
+  $('steps').replaceChildren()
+  $('departures').replaceChildren()
+  $('jump').hidden = !custom || points.length < (meeting ? 1 : 2)
+  $('jump-starts').textContent = meeting ? 'My start' : 'Starts · ' + points.length
+  $('jump-trips').disabled = true
+  $('roads').disabled = true
   action?.abort()
   routesRequest?.abort()
   routed = false
   roadReach = null
-  group.selected(null)
+  if (!meeting) group.selected(null)
   action = new AbortController()
   const signal = action.signal
   $('lookup').textContent = ''
@@ -554,7 +724,9 @@ async function update(refit = false, live = null) {
   groupPanel()
   drawPeople()
   const participants = points.map(participant)
-  const catalogue = (custom ? candidates : sample.venues).map(({ name, venueType, lat, lon }) => ({
+  const filtered = $('filter').value ? candidates.filter(matchesFilter) : candidates
+  const shortlist = filtered.slice(0, 5)
+  const catalogue = (custom ? shortlist : sample.venues).map(({ name, venueType, lat, lon }) => ({
     name,
     venueType,
     lat,
@@ -578,6 +750,32 @@ const results = await findRendezvous(new OfflineEngine(), {
   venueSearch: async () => venues,
 })
 console.log(results)`
+  if (meeting) {
+    $('code').textContent = '// Your personal journey stays out of the group example.'
+    $('map-title').textContent = meeting.name
+    if (!points.length) {
+      $('status').textContent = 'Search for your town or tap the map to see your journey.'
+      map.setView(ll(meeting), 15, { animate: false })
+      const title = document.createElement('span')
+      title.textContent = meeting.name
+      L.circleMarker(ll(meeting), { radius: 10, color: '#de422a', fillOpacity: 0.9, interactive: false })
+        .bindTooltip(title, { permanent: true })
+        .addTo(markers)
+      return
+    }
+    const p = points[0]
+    const route = await engine.computeRoute(approximate(p), meeting, p.mode, signal)
+    if (version !== revision) return
+    ranked = compareJourneys(
+      [{ venue: meeting, travelTimes: { [p.label]: Math.ceil(route.durationMinutes) } }],
+      { [p.label]: p.maxTimeMinutes },
+    )
+    $('jump-trips').disabled = false
+    renderResults()
+    fit()
+    if (refit) jumpTo('trips')
+    return
+  }
   if (points.length < 2) {
     $('code').textContent = '// Add two or more starting points to generate an example.'
     $('status').textContent = 'Add at least two people to plan a meeting.'
@@ -588,6 +786,11 @@ console.log(results)`
   }
   try {
     if (custom) {
+      if (candidates.length && !shortlist.length) {
+        $('status').textContent = 'No matching places. Try a shorter name.'
+        $('map-title').textContent = 'No matching places'
+        return
+      }
       const areas = await Promise.all(
         participants.map((p) =>
           engine.computeIsochrone(p.geohash ? decode(p.geohash) : p, p.mode, p.maxTimeMinutes),
@@ -604,16 +807,36 @@ console.log(results)`
         name: 'Suggested centre',
       }
       const local = centre[0]?.venue ?? fallback
-      const shortlist = candidates.length ? candidates : [local]
+      if (!shortlist.length) shortlist.push(checked?.venues[0] ?? local)
       let results
-      if (live) {
+      const replay = checked && shortlist.every((v) => checked.venues.includes(v))
+      if (live || replay) {
         $('lookup').textContent = 'Checking routes…'
         try {
-          results = await assessVenues(live, shortlist, { ...options, signal })
-          if (!results.length) throw Error('No routes for the full group.')
+          const matrix = replay ? checked.matrix : recordMatrix()
+          const venues = replay ? checked.venues : shortlist
+          results = (
+            await assessVenues(replay ? matrix.replay : matrix.capture(live), venues, { ...options, signal })
+          ).filter((r) => shortlist.includes(r.venue))
+          if (!results.length) {
+            results = null
+            throw Error('No routes for the full group.')
+          }
           if (signal.aborted || version !== revision) return
           routed = true
-          if (points.every((p) => p.mode !== 'public_transit')) {
+          const limits = points.map((p) => p.maxTimeMinutes).join(',')
+          if (replay) {
+            if (checked.limits === limits && checked.roads) {
+              roadReach = checked.roads
+              zones.clearLayers()
+              drawPeople()
+              showAreas(roadReach, checked.common)
+            }
+            $('lookup').textContent = roadReach
+              ? 'Road reach · Valhalla · Reusing checked times.'
+              : 'Reusing checked times · Estimated reach.'
+          } else checked = { venues, matrix, limits }
+          if (!replay && points.every((p) => p.mode !== 'public_transit')) {
             try {
               const contours = await Promise.all(
                 points.map((p) => live.computeIsochrone(approximate(p), p.mode, p.maxTimeMinutes, signal)),
@@ -629,6 +852,7 @@ console.log(results)`
                   /* Draw the individual contours. */
                 }
               }
+              Object.assign(checked, { roads, common })
               roadReach = roads
               zones.clearLayers()
               drawPeople()
@@ -649,6 +873,7 @@ console.log(results)`
       if (!results) results = await assessVenues(engine, shortlist, { ...options, signal })
       if (version !== revision) return
       ranked = results.slice(0, 5)
+      $('roads').disabled = $('jump-trips').disabled = !ranked.length
       const best = ranked[0]
       const summary = routed ? 'Live travel times' : 'Straight-line estimates'
       $('status').textContent =
@@ -670,7 +895,7 @@ console.log(results)`
           for (const p of points)
             p.maxTimeMinutes = Math.min(1440, p.maxTimeMinutes + (best.extraMinutes[p.label] || 0))
           renderPeople()
-          update()
+          rescore()
         }
         $('status').append(button)
       }
@@ -783,28 +1008,42 @@ const animation = L.layerGroup().addTo(map)
 let frame
 let playing = false
 const travellers = []
+const samplers = new WeakMap()
 function resetPlayer() {
   cancelAnimationFrame(frame)
   playing = false
   animation.clearLayers()
   travellers.length = 0
-  $('play').textContent = '▷ Play journeys'
+  $('play').textContent = custom && $('when').value ? '▷ Arrive together' : '▷ Play journeys'
   $('clock').textContent = '0 min'
   $('progress').value = 0
   $('progress').disabled = $('play').disabled = !ranked.length
 }
+const playbackClock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
 function seek(value) {
   const choice = ranked[selected]
   if (!choice) return
   const end = ll(choice.venue)
-  const time = value * Math.max(...Object.values(choice.travelTimes))
-  $('clock').textContent = time.toFixed(1) + ' min'
+  const arrival = custom ? Date.parse($('when').value) : NaN
+  const dated = Number.isFinite(arrival)
+  const routes = shapes.get(choice.venue)
+  const times = effectiveTimes(choice).map((t, i) =>
+    dated ? Math.ceil(Math.max(t, routes?.[i]?.durationMinutes ?? 0)) : t,
+  )
+  const longest = Math.max(...times)
+  const time = value * longest
+  $('clock').textContent = dated
+    ? playbackClock.format(arrival - Math.round(longest - time) * 60000)
+    : time.toFixed(1) + ' min'
   $('progress').value = Math.round(value * 1000)
   for (const [i, p] of points.entries()) {
     const start = ll(approximate(p))
-    const fraction = Math.min(1, time / Math.max(0.01, choice.travelTimes[p.label]))
-    const position = paths[i] ? routeAt(paths[i], fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
-    const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(time, p.maxTimeMinutes)) / 60
+    const moving = dated ? Math.max(0, time - longest + times[i]) : time
+    const fraction = value === 1 ? 1 : Math.min(1, moving / Math.max(0.01, times[i]))
+    const path = paths[i]
+    if (path && !samplers.has(path)) samplers.set(path, prepareRoute(path))
+    const position = path ? samplers.get(path)(fraction) : start.map((x, j) => x + (end[j] - x) * fraction)
+    const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(moving, p.maxTimeMinutes)) / 60
     if (travellers[i]) {
       travellers[i].pin.setLatLng(position)
       travellers[i].reach.setRadius(radius)
@@ -824,8 +1063,8 @@ function seek(value) {
       radius,
       color: colours[i],
       weight: 1.5,
-      opacity: 0.65,
-      fillOpacity: 0.075,
+      opacity: routed ? 0 : 0.65,
+      fillOpacity: routed ? 0 : 0.075,
       interactive: false,
     }).addTo(animation)
     travellers.push({ pin, reach })
@@ -864,15 +1103,7 @@ function explain() {
     $('reason').textContent = 'Adjust the limits to compare reachable places.'
     return
   }
-  const scores = ranked.map((r, i) => ({
-    venue: r.venue,
-    i,
-    times: points.map((p) =>
-      $('cautious').checked && custom && r.travelTimeRanges?.[p.label]
-        ? r.travelTimeRanges[p.label].maxMinutes
-        : r.travelTimes[p.label],
-    ),
-  }))
+  const scores = ranked.map((r) => ({ venue: r.venue, times: effectiveTimes(r) }))
   const weights = points.map((p) => p.weight ?? 1)
   const times = scores[selected].times
   const longest = Math.max(...times)
@@ -895,20 +1126,26 @@ function explain() {
       ? 'Playback follows available routes at an average speed.'
       : 'Playback uses direct lines and estimated reach.')
   for (const [id, [label]] of Object.entries(strategies)) {
-    const results = scores
-      .map((r) => ({ ...r, score: computeFairnessScore(r.times, id, weights) }))
-      .sort((a, b) => a.score - b.score)
-    const best = results[0]
+    const [best] = compareJourneys(
+      scores.map((r) => ({
+        venue: r.venue,
+        travelTimes: Object.fromEntries(points.map((p, i) => [p.label, r.times[i]])),
+      })),
+      Object.fromEntries(points.map((p) => [p.label, p.maxTimeMinutes])),
+      id,
+      Object.fromEntries(points.map((p, i) => [p.label, weights[i]])),
+    )
     const button = document.createElement('button')
     button.setAttribute('aria-pressed', String($('fairness').value === id))
     const number = document.createElement('small')
-    number.textContent = label + ' · ' + best.score.toFixed(1) + ' min'
+    number.textContent =
+      label + (weights.some((w) => w !== 1) ? ' · weighted' : '') + ' · ' + best.score.toFixed(1) + ' min'
     const name = document.createElement('strong')
     name.textContent = best.venue.name
     button.append(number, name)
     button.onclick = () => {
       $('fairness').value = id
-      update()
+      rescore()
     }
     box.append(button)
   }
@@ -931,6 +1168,10 @@ function groupPanel() {
   $('events').textContent = points
     .map((p, i) => String.fromCharCode(65 + i) + ' ' + JSON.stringify(createGTagLadder(sharedHash(p))))
     .join('\n')
+  if (meeting) {
+    $('events').textContent = ''
+    return
+  }
   if (!ranked.length) {
     list.textContent = 'Choose a feasible group plan to start voting.'
     return
@@ -1074,15 +1315,21 @@ function restorePlan() {
   }
 }
 
-function revealResults() {
-  const panel = $('sheet'),
-    status = $('status')
-  if (panel.clientHeight === panel.scrollHeight) status.scrollIntoView({ block: 'center' })
-  else
-    panel.scrollTop = Math.max(
-      0,
-      status.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - 75,
-    )
+function clearFilter() {
+  $('filter').value = ''
+  $('filter-box').hidden = true
+  $('filtered').textContent = ''
+}
+const foldName = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').trim()
+function matchesFilter(v) {
+  return foldName(v.name).includes(foldName($('filter').value))
+}
+$('filter').oninput = () => {
+  const n = candidates.filter(matchesFilter).length
+  $('filtered').textContent = n
+    ? 'Showing ' + Math.min(5, n) + ' of ' + n + ' matches.'
+    : 'No matches. Try a shorter name.'
+  update(false, null, true)
 }
 function setPin(value) {
   pinned = value
@@ -1093,6 +1340,7 @@ function setPin(value) {
 function pinPlace(lat, lon) {
   setPin(false)
   const venue = { name: 'Meeting pin', lat, lon, venueType: 'pin' }
+  clearFilter()
   candidates = [venue, ...candidates.filter((v) => v.venueType !== 'pin')].slice(0, 5)
   update().then(() => {
     const index = ranked.findIndex((r) => r.venue === venue)
@@ -1103,10 +1351,15 @@ $('pin').onclick = () => {
   setPin(!pinned)
   if (pinned && !$('desk').classList.contains('expanded')) $('map').scrollIntoView({ block: 'center' })
 }
-$('find').onclick = async () => {
+$('find').onclick = () => findPlaces()
+$('search-view').onclick = () => {
+  const { lat, lng } = map.getCenter().wrap()
+  findPlaces({ lat, lon: lng })
+}
+async function findPlaces(view) {
   const area = basemap.area()
   const types = $('kind').value.split(',')
-  const centre = ranked[selected]?.venue ?? midpointFromCoordsMulti(points.map(approximate))
+  const centre = view ?? ranked[selected]?.venue ?? midpointFromCoordsMulti(points.map(approximate))
   const version = revision
   try {
     const rich = !area && $('overpass').value.trim() ? endpoint('overpass') : null
@@ -1115,38 +1368,45 @@ $('find').onclick = async () => {
       !(await permission(
         'Find nearby places?',
         (rich || endpoint('streets')).host +
-          ' will see the search area around the suggested meeting point and your IP. Individual starts are omitted.',
+          ' will see the search area around ' +
+          (view ? 'the map centre' : 'the suggested meeting point') +
+          ' and your IP. Individual starts are omitted.',
       ))
     )
       return
     if (version !== revision) return
+    jumpTo('places')
     action.abort()
     action = new AbortController()
     const signal = action.signal
     $('lookup').textContent = 'Looking for nearby places…'
-    const found = rich
-      ? await details(centre, types, rich, signal)
+    const { places: found, detail } = rich
+      ? { places: await details(centre, types, rich, signal) }
       : await nearby(centre, types, area, signal)
     signal.throwIfAborted()
+    basemap.backdrop.replace(detail)
     if (!found.length) {
       $('lookup').textContent = 'No matching places nearby. Try a different category or drag the meeting pin.'
       return
     }
     const reviewed = await assessVenues(engine, found, {
+      uncertainty: $('cautious').checked ? 'upper' : 'centre',
       participants: points.map(participant),
       fairness: $('fairness').value,
       signal,
     })
     signal.throwIfAborted()
-    candidates = reviewed.slice(0, 5).map((r) => r.venue)
+    clearFilter()
+    candidates = reviewed.map((r) => r.venue)
+    $('filter-box').hidden = candidates.length < 2
     await update(true)
     if (version + 1 === revision) {
       $('lookup').textContent =
         found.length +
         ' places found · ' +
         (area ? 'saved map' : rich ? 'Overpass' : 'map data') +
-        '. Choose Check road reach & routes for travel times.'
-      revealResults()
+        '. Compare road routes for the top five.'
+      jumpTo('places')
     }
   } catch (e) {
     if (version === revision && e.name !== 'AbortError') $('lookup').textContent = e.message
@@ -1172,9 +1432,11 @@ async function routeConsent() {
       hosts +
         ' will receive the ' +
         ($('coarse').checked ? 'approximate' : 'displayed') +
-        ' starts, travel modes, time limits, destinations and your IP to calculate travel areas, times and directions.' +
+        (meeting
+          ? ' start, travel mode, destination and your IP for directions. Your host won’t receive your start.'
+          : ' starts, travel modes, time limits, destinations and your IP to calculate travel areas, times and directions.') +
         (transit ? ' Timetable searches also send your meeting time if set.' : '') +
-        ' Make sure everyone agrees.',
+        (meeting ? '' : ' Make sure everyone agrees.'),
     ))
   )
     return
@@ -1190,56 +1452,97 @@ $('roads').onclick = async () => {
       $('lookup').textContent = roadReach
         ? 'Road reach · Valhalla followed the street network for each time limit.'
         : 'Road times available. Reach is still estimated for this group.'
-      revealResults()
+      jumpTo('trips')
       await directions(live)
     }
   } catch (e) {
-    $('lookup').textContent = e.message
+    if (version === revision) $('lookup').textContent = e.message
   }
 }
 $('directions').onclick = () => directions()
+function paintRoutes(routes) {
+  const steps = $('steps')
+  steps.replaceChildren()
+  for (const [i, p] of points.entries()) {
+    const route = routes[i]
+    const title = p.label + ' · ' + modes[p.mode]
+    if (!route) {
+      const error = document.createElement('p')
+      error.textContent = title + ' · Directions unavailable. Dashed line shows a direct estimate.'
+      steps.append(error)
+      continue
+    }
+    const path = route.geometry.coordinates.map(([lon, lat]) => ll({ lon, lat }))
+    const fold = routeSteps(route, path, title, colours[i], focusRoute)
+    fold.open = !steps.querySelector('details')
+    steps.append(fold)
+    if (path.length > 1) {
+      paths[i] = path
+      journeys.removeLayer(lines[i])
+      L.polyline(path, { color: 'white', opacity: 0.94, weight: 8, interactive: false }).addTo(journeys)
+      L.polyline(path, {
+        color: colours[i],
+        opacity: 1,
+        weight: 5,
+        className: 'road-route',
+        interactive: false,
+      }).addTo(journeys)
+    }
+  }
+  refreshDepartures()
+  explain()
+}
 async function directions(approved) {
   const best = ranked[selected]
   const version = revision
   const steps = $('steps')
+  if (!best) return
   try {
     const live = approved || (await routeConsent())
     if (!live || version !== revision || best !== ranked[selected]) return
-
-    choose(selected)
+    if (!meeting) {
+      shapes.delete(best.venue)
+      choose(selected)
+    } else {
+      routesRequest?.abort()
+    }
     routesRequest = new AbortController()
     const request = routesRequest.signal
     steps.textContent = 'Getting directions…'
-    for (const [i, p] of points.entries()) {
-      const route = await live.computeRoute(approximate(p), best.venue, p.mode, request)
-      request.throwIfAborted()
-      if (!i) steps.replaceChildren()
-      const fold = document.createElement('details'),
-        summary = document.createElement('summary')
-      summary.textContent =
-        p.label + ' · ' + modes[p.mode] + ' · ' + Math.ceil(route.durationMinutes) + ' min'
-      fold.append(summary)
-      const list = document.createElement('ol')
-      for (const leg of route.legs) {
-        const li = document.createElement('li')
-        li.textContent = leg.instruction
-        list.append(li)
-      }
-      fold.append(list)
-      steps.append(fold)
-      fold.open = !i
-      const path = route.geometry.coordinates.map(([lon, lat]) => ll({ lon, lat }))
-      if (path.length > 1) {
-        paths[i] = path
-        journeys.removeLayer(lines[i])
-        L.polyline(path, { color: colours[i], weight: 4, className: 'road-route', interactive: false }).addTo(
-          journeys,
-        )
-      }
+    const routes = await Promise.all(
+      points.map(async (p) => {
+        try {
+          const route = await live.computeRoute(approximate(p), best.venue, p.mode, request)
+          if (
+            !Number.isFinite(route.durationMinutes) ||
+            route.durationMinutes < 0 ||
+            !Array.isArray(route.legs) ||
+            !route.geometry.coordinates.every(
+              ([lon, lat]) =>
+                Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180,
+            )
+          )
+            return null
+          return route
+        } catch {
+          return null
+        }
+      }),
+    )
+    request.throwIfAborted()
+    if (!routes.some(Boolean)) throw Error('No routes')
+    resetPlayer()
+    if (!shapes.has(best.venue) && shapes.size >= 5) shapes.delete(shapes.keys().next().value)
+    shapes.set(best.venue, routes)
+    if (meeting) {
+      routed = true
+      best.travelTimes[points[0].label] = Math.ceil(routes[0].durationMinutes)
     }
-    explain()
+    if (meeting) choose(selected)
+    else paintRoutes(routes)
+    fit()
   } catch (e) {
-    if (version === revision && e.name !== 'AbortError')
+    if (version === revision && best === ranked[selected] && e.name !== 'AbortError')
       steps.textContent =
         'Directions unavailable. ' +
         (e.message.startsWith('Add a timetable') ? e.message : 'Try another travel mode or service.')
@@ -1248,13 +1551,14 @@ async function directions(approved) {
 const group = collaboration({
   current: () => ({ points, ranked, selected, votes, sharedHash, destinationId, custom }),
   restore(plan, restored, places, ballots) {
+    recipient(plan.meeting ?? null)
     privateMap()
     sample = empty
     points = restored
     candidates = places
     votes = ballots
     $('fairness').value = plan.fairness
-    $('coarse').checked = true
+    $('coarse').checked = !meeting
     return setView(true).then(() => {
       const chosen = ranked.findIndex((r) => r.venue === places[plan.choice])
       if (chosen >= 0) choose(chosen)
@@ -1313,7 +1617,7 @@ if (!(await group.restore()) && !restorePlan()) {
   if (location.hash === '#live') {
     $('planner').scrollIntoView()
     $('arrival').textContent =
-      'Live routes are here. Add two travellers, then choose Find places or Check road reach & routes.'
+      'Live routes are here. Add two travellers, then choose Find places or Compare road routes.'
     $('arrival').hidden = false
   }
 }

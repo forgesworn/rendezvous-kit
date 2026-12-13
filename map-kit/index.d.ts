@@ -19,6 +19,8 @@ export function matchCities(
   query: string,
 ): (Point & { name: string })[]
 export function routeAt(path: [number, number][], t: number): [number, number]
+/** Snapshot a latitude-first track with unwrapped longitude for repeated seeks. */
+export function prepareRoute(path: readonly (readonly [number, number])[]): (t: number) => [number, number]
 export function mapStyle(
   source: 'archive' | 'web',
   theme?: 'day' | 'night',

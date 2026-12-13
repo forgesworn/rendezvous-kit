@@ -17,6 +17,6 @@ The gateway accepts small JSON requests for up to five travellers and five desti
 
 ## Checks
 
-Run `npm run check:map` for data, contract and geometry tests. With Playwright available, `node scripts/check-live.mjs` exercises postcode lookup and a Soho to Bloomsbury walking plan. Set `SITE_URL=https://forgesworn.github.io/rendezvous-kit/` to check cross-origin requests too. Confirm that only the application origin and the configured ForgeSworn host receive requests. Run `node scripts/inspect.mjs` with the same environment to exercise offline installation and deletion.
+Run `npm run check:map` for data, contract and geometry tests. With Playwright available, `node scripts/check-live.mjs` exercises postcode lookup and a Soho to Bloomsbury walking plan. Set `SITE_URL=https://forgesworn.github.io/rendezvous-kit/` to check cross-origin requests too. The gateway requests written instructions as well as geometry. Check that each traveller has real directions and that selecting a turn highlights the corresponding path. Confirm that only the application origin and the configured ForgeSworn host receive requests. Run `node scripts/inspect.mjs` with the same environment to exercise offline installation and deletion.
 
 When updating the map or graph, retain the previous verified copy until the browser check passes. Keep the existing local-only planner usable during maintenance.

@@ -1,3 +1,4 @@
+import { overview, pathsFromTile } from './overview.js'
 import { home, towns, postcode, fromPack } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
@@ -65,6 +66,9 @@ async function unpack(res) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   return new Response(stream).json()
 }
+const region = read('./map/overview.json.gz')
+  .then(unpack)
+  .catch(() => ({}))
 const cities = read('./map/cities.json.gz')
   .then(unpack)
   .catch(() => [])
@@ -122,16 +126,14 @@ export async function nearby(point, types, area, signal) {
     template = tiles[0]
     if (new URL(template).origin !== source.origin) throw Error('Use a same-origin tile source.')
   }
-  const z = area
-      ? Math.min(15, area.header.maxZoom)
-      : endpoint('streets').href === home + 'map.json'
-        ? 15
-        : 14,
+  const owned = !area && endpoint('streets').href === home + 'map.json'
+  const z = area ? Math.min(15, area.header.maxZoom) : owned ? 15 : 14,
     n = 2 ** z
   const [cx, cy] = (await mapper).tileAt(point.lat, point.lon, z)
   const places = new Map()
+  const detail = {}
   let loaded = 0
-  for (const [dx, dy] of [
+  const offsets = [
     [0, 0],
     [1, 0],
     [0, 1],
@@ -141,11 +143,13 @@ export async function nearby(point, types, area, signal) {
     [-1, -1],
     [-1, 1],
     [1, -1],
-  ]) {
+  ]
+  // Preserve the scan order even when tile downloads finish out of order.
+  async function fetchTile([dx, dy]) {
     signal.throwIfAborted()
     const x = (cx + dx + n) % n,
       y = cy + dy
-    if (y < 0 || y >= n) continue
+    if (y < 0 || y >= n) return
     let bytes
     if (area) bytes = (await area.archive.getZxy(z, x, y, signal))?.data
     else {
@@ -154,31 +158,45 @@ export async function nearby(point, types, area, signal) {
         bytes = await (await read(url, { signal })).arrayBuffer()
       } catch {
         signal.throwIfAborted()
-        continue
+        return
       }
     }
-    if (!bytes) continue
-    loaded++
-    const { layers } = new VectorTile(new Pbf(new Uint8Array(bytes)))
-    const layer = layers.pois || layers.poi
-    if (!layer) continue
-    for (let i = 0; i < layer.length; i++) {
-      const f = layer.feature(i),
-        p = f.properties
-      const name = p.name || p['name:en']
-      const type = [p.kind, p.kind_detail, p.subclass, p.class].find((t) => types.includes(t))
-      if (f.type !== 1 || !type || typeof name !== 'string') continue
-      const [lon, lat] = f.toGeoJSON(x, y, z).geometry.coordinates
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
-        continue
-      places.set(name + lon.toFixed(4) + ',' + lat.toFixed(4), {
-        name: name.slice(0, 100),
-        venueType: type,
-        lat,
-        lon,
-      })
+    if (bytes?.byteLength) return { x, y, bytes }
+  }
+  const batch = owned ? 3 : 1
+  for (let start = 0; start < offsets.length; start += batch) {
+    const chunk = await Promise.all(offsets.slice(start, start + batch).map(fetchTile))
+    for (const entry of chunk) {
+      signal.throwIfAborted()
+      if (!entry) continue
+      const { x, y, bytes } = entry
+      loaded++
+      const { layers } = new VectorTile(new Pbf(new Uint8Array(bytes)))
+      if (owned) {
+        const paths = pathsFromTile(layers, z)
+        detail[[z, x, y].join('/')] = Object.fromEntries(
+          Object.entries(paths).map(([k, d]) => [k, new Path2D(d)]),
+        )
+      }
+      const layer = layers.pois || layers.poi
+      if (!layer) continue
+      for (let i = 0; i < layer.length; i++) {
+        const f = layer.feature(i),
+          p = f.properties
+        const name = p.name || p['name:en']
+        const type = [p.kind, p.kind_detail, p.subclass, p.class].find((t) => types.includes(t))
+        if (f.type !== 1 || !type || typeof name !== 'string') continue
+        const [lon, lat] = f.toGeoJSON(x, y, z).geometry.coordinates
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
+          continue
+        places.set(name + lon.toFixed(4) + ',' + lat.toFixed(4), {
+          name: name.slice(0, 100),
+          venueType: type,
+          lat,
+          lon,
+        })
+      }
     }
-    if (places.size >= 60) break
   }
   if (!loaded)
     throw Error(
@@ -186,7 +204,7 @@ export async function nearby(point, types, area, signal) {
         ? 'Outside this archive. Load a map for the meeting area.'
         : 'Map tiles unavailable. Try again later or pin a place.',
     )
-  return [...places.values()]
+  return { places: [...places.values()], detail }
 }
 export function installMap(map) {
   let background,
@@ -196,7 +214,11 @@ export function installMap(map) {
     serial = 0,
     night = false,
     online = false
+  const backdrop = overview(map, region, () => night)
   const labels = L.layerGroup()
+  map.createPane('localities').style.zIndex = '170'
+  map.getPane('localities').style.pointerEvents = 'none'
+  L.control.scale({ position: 'bottomright', imperial: false, maxWidth: 80 }).addTo(map)
   const frame = $('basemap')
   const message = (text) => ($('stored').textContent = text)
   const streets = (enabled) => $('tiles').setAttribute('aria-pressed', String(enabled))
@@ -213,25 +235,29 @@ export function installMap(map) {
     .then((res) => res.json())
     .catch(() => null)
   const redraw = async () => {
-    labels.clearLayers()
     const rows = await cities
+    labels.clearLayers()
     if (gl) return
     const bounds = map.getBounds(),
       taken = []
-    for (const [name, , lat, lon] of rows) {
-      if (!bounds.contains([lat, lon])) continue
+    const middle = map.getCenter().lng
+    for (const [name, , lat, longitude] of rows) {
+      if (lat < bounds.getSouth() || lat > bounds.getNorth()) continue
+      const lon = longitude + 360 * Math.round((middle - longitude) / 360)
+      if (lon < bounds.getWest() || lon > bounds.getEast()) continue
       const p = map.latLngToContainerPoint([lat, lon])
       if (p.x > map.getSize().x - 85 || p.y < 48 || p.y > map.getSize().y - 48) continue
       if (taken.some((q) => Math.abs(q.x - p.x) < 105 && Math.abs(q.y - p.y) < 42)) continue
       const tag = document.createElement('span')
       tag.textContent = name
       const icon = L.divIcon({ className: 'town', iconSize: [1, 1], html: tag })
-      L.marker([lat, lon], { icon, interactive: false, pane: 'land', keyboard: false }).addTo(labels)
+      L.marker([lat, lon], { icon, interactive: false, pane: 'localities', keyboard: false }).addTo(labels)
       taken.push(p)
       if (taken.length >= 38) break
     }
   }
   function world() {
+    backdrop.show(true)
     labels.addTo(map)
     if (background) background.setStyle(landStyle()).addTo(map)
     redraw()
@@ -264,9 +290,10 @@ export function installMap(map) {
     streets(false)
     $('mode-label').textContent = 'On this device'
     $('desk').classList.remove('has-vector')
-    $('credits').hidden = true
+    backdrop.replace()
+    $('provider-credit').hidden = true
     world()
-    note('Local map · Towns and straight-line estimates only.')
+    note('Local map · Towns worldwide and selected roads in Britain and Ireland.')
   }
   async function show(blob, focus = true) {
     close()
@@ -322,6 +349,7 @@ export function installMap(map) {
     })
     gl = view
     online = !source
+    backdrop.show(false)
     labels.remove()
     background?.remove()
     $('desk').classList.add('has-vector')
@@ -460,5 +488,5 @@ export function installMap(map) {
     })
     await showFile(await res.blob())
   })
-  return { close, area: () => archive, live: () => online }
+  return { close, backdrop, area: () => archive, live: () => online }
 }

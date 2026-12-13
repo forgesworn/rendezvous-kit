@@ -532,3 +532,384 @@ body:has(.expanded) {
     scroll-behavior: auto !important;
   }
 }
+
+/* Keep the map and the next decision within one viewport. */
+#planner {
+  padding-top: 23px;
+}
+#planner .section-head {
+  margin-bottom: 19px;
+}
+#desk:not(.expanded) #sheet {
+  height: clamp(550px, calc(100dvh - 132px), 800px);
+  padding-top: 0;
+  scroll-padding-top: 60px;
+}
+#sheet #group-tools {
+  padding: 12px 0 10px;
+  margin-bottom: 12px;
+}
+#jump {
+  position: sticky;
+  top: 0;
+  display: flex;
+  padding: 8px 0;
+  gap: 4px;
+  background: #fffef9;
+  box-shadow: 0 1px var(--line);
+  margin-bottom: 6px;
+  z-index: 3;
+}
+#sheet #jump button {
+  flex: 1;
+  min-height: 39px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--muted);
+}
+#sheet #jump button[aria-pressed='true'] {
+  color: white;
+  background: var(--ink);
+}
+#jump button:not(:disabled):hover {
+  background: #edf1e6;
+}
+#matches button[aria-selected='true'] {
+  background: #e3eddf;
+  box-shadow: inset 3px 0 #39745d;
+}
+#matches small {
+  display: block;
+  color: var(--muted);
+}
+#map .leaflet-control-scale {
+  margin: 0 10px 7px 0;
+}
+#map .leaflet-control-scale-line {
+  border: solid #3e5148;
+  border-width: 0 1.5px 1.5px;
+  color: #243a32;
+  text-align: center;
+  font: 600 10px Inter;
+  padding: 2px;
+  background: #ffffffaa;
+  box-sizing: border-box;
+}
+#desk:not(.has-vector) #credits {
+  font-size: 9px;
+}
+#search-view {
+  position: absolute;
+  z-index: 501;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 13px;
+  background: var(--ink);
+  color: white;
+  border-radius: 25px;
+  padding: 10px 16px;
+  box-shadow: 0 2px 12px #192e2730;
+}
+#map-times {
+  display: flex;
+  font-size: 12px;
+  gap: 12px;
+  margin: 4px 0 1px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+#map-times span {
+  padding: 0;
+  white-space: nowrap;
+  font-weight: 700;
+}
+.key {
+  border-radius: 14px;
+  max-width: min(430px, calc(100% - 28px));
+}
+#map-title {
+  display: inline;
+  line-height: 1.3;
+}
+.key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.key > div {
+  min-width: 0;
+}
+.key:has(button:not([hidden])) {
+  padding-inline: 5px;
+  pointer-events: auto;
+}
+.key button {
+  flex: none;
+  width: 36px;
+  height: 42px;
+  background: #eef1e7;
+  border-radius: 10px;
+  font-size: 24px;
+  pointer-events: auto;
+}
+.key button:hover {
+  background: #dfe9d9;
+  color: var(--ink);
+}
+.map-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#difference {
+  background: #fff3e3;
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+#discover .links {
+  gap: 6px;
+}
+#sheet #roads,
+#sheet #confirm {
+  background: var(--ink);
+  color: white;
+  padding: 8px 11px;
+  border-radius: 10px;
+  min-height: 40px;
+}
+#sheet #roads {
+  background: #e7efe4;
+  color: #1c533e;
+}
+#lookup,
+#filtered {
+  color: var(--muted);
+  font-size: 12px;
+}
+#filter-box {
+  margin: 12px 0;
+}
+#filter-box input,
+#arrive-by {
+  width: 100%;
+  max-width: 100%;
+  min-height: 42px;
+}
+#sheet #destination {
+  margin-bottom: 0;
+  padding-bottom: 18px;
+  min-height: calc(clamp(550px, 100dvh - 132px, 800px) - 100px);
+}
+#itinerary {
+  margin-top: 14px;
+  padding: 14px;
+  background: #edf1e7;
+  border-radius: 13px;
+}
+#departures > div {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  margin: 13px 0;
+}
+#departures .pin {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+  border-width: 2px;
+}
+#departures strong {
+  font-size: 14px;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#departures time {
+  font-size: 17px;
+  text-align: right;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+#departures small {
+  display: block;
+  font-size: 12px;
+  color: #4f6159;
+  font-weight: 510;
+}
+#sheet #timing-note {
+  margin: 0;
+  font-size: 12px;
+}
+#steps {
+  max-height: none;
+  overflow: visible;
+}
+#steps summary {
+  border-left: 4px solid var(--person);
+  padding: 7px 9px;
+  margin: 4px 0;
+  color: var(--ink);
+  background: #f2f1e9;
+  border-radius: 4px 8px 8px 4px;
+}
+#steps ol {
+  padding-left: 24px;
+  margin: 5px 0 15px;
+}
+#steps li::marker {
+  font-weight: 600;
+  color: var(--muted);
+}
+#steps li button,
+#steps li span {
+  display: block;
+  text-align: left;
+  padding: 9px;
+  width: 100%;
+  font-size: 13px;
+  border-radius: 9px;
+}
+#steps button[aria-current],
+#steps li button:hover {
+  background: #fbe8d8;
+}
+#steps small {
+  display: block;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#steps .focus-route {
+  color: #8e361f;
+  font-size: 13px;
+  padding: 6px 9px;
+}
+#desk.expanded #sheet {
+  padding-top: 0;
+  scroll-padding-top: 62px;
+}
+@media (max-width: 870px) {
+  #planner {
+    padding-top: 14px;
+    width: 96%;
+  }
+  #planner .section-head {
+    margin: 0 8px 12px;
+    gap: 9px;
+  }
+  #planner h2 {
+    font-size: clamp(26px, 7vw, 36px);
+  }
+  #desk:not(.expanded) #sheet {
+    height: clamp(320px, calc(55dvh - 66px), 540px);
+    padding: 0 15px 20px;
+  }
+  #desk:not(.expanded) .map-frame {
+    height: clamp(250px, calc(45dvh - 70px), 410px);
+  }
+  #desk.expanded #sheet {
+    scroll-padding-top: 106px;
+  }
+  #desk.expanded #jump {
+    top: 43px;
+  }
+  #sheet #handle {
+    z-index: 4;
+  }
+  #sheet #jump button {
+    min-height: 37px;
+  }
+  #map-times {
+    font-size: 11px;
+    gap: 8px;
+  }
+  .key button {
+    height: 38px;
+    width: 32px;
+  }
+  #people .traveller input {
+    flex-basis: 50px;
+  }
+  #people .weight {
+    flex-basis: 45px;
+  }
+  #people .traveller button {
+    flex: none;
+  }
+  #people .traveller {
+    gap: 4px;
+  }
+  #itinerary {
+    padding: 10px;
+  }
+  #sheet #destination {
+    min-height: unset;
+  }
+  #filter-box input,
+  #arrive-by {
+    font-size: 16px;
+  }
+}
+@media (max-width: 355px) {
+  #desk #sheet {
+    padding-inline: 9px;
+  }
+  #sheet #jump button {
+    font-size: 12px;
+  }
+  #map-times {
+    gap: 5px;
+  }
+  #planner .key {
+    bottom: 23px;
+  }
+}
+
+/* A destination-only link opens a personal trip with no group controls. */
+.recipient
+  :is(
+    #showcase,
+    #build,
+    #together .invitation > div:first-child,
+    #together .ballot > :not(#decision),
+    #decision > label,
+    #decision #when,
+    #finalise,
+    #comparison,
+    #search-view,
+    #jump-places,
+    #precision,
+    #fairness,
+    label[for='fairness'],
+    #hint,
+    #results,
+    #confirm,
+    #plus,
+    #planner .tabs,
+    #people .weight,
+    #people input,
+    #people .who span,
+    #zones,
+    header nav
+  ) {
+  display: none;
+}
+.recipient #together .invitation {
+  display: block;
+  margin-top: 24px;
+  padding: 16px;
+}
+.recipient #decision {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.recipient #planner .section-head {
+  display: none;
+}

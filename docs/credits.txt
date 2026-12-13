@@ -18,6 +18,9 @@ ODbL 1.0 https://opendatacommons.org/licenses/odbl/1-0/
 Contribute or report a map error at https://www.openstreetmap.org/fixthemap
 Harrogate vector data from Protomaps https://protomaps.com/ via Flock.
 The supplied extract is the machine-readable map database at map/harrogate.pmtiles.
+The local overview in map/overview.json.gz is a simplified, machine-readable extract of
+the Protomaps 20261211 basemap. It contains road, water and selected park geometry. Rebuild it with
+scripts/overview.mjs. The decoder is in overview.js.
 Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
 https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.
 UK postcodes from GeoNames GB_full.csv.zip, split into postcode areas.
