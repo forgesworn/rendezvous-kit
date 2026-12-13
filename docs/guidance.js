@@ -1,4 +1,7 @@
 import { prepareTrack } from './map/index.js'
+import { initialBearing } from './lib/geohash/geodesy.js'
+
+const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 
 /** Keep only one person's path and directions. No group, live fixes or invitation data. */
 export function journeyFor(route, name, mode) {
@@ -10,6 +13,10 @@ export function journeyFor(route, name, mode) {
     steps: route.legs.map((leg) => ({
       index: leg.beginShapeIndex,
       street: typeof leg.streetNames?.[0] === 'string' ? leg.streetNames[0].slice(0, 100) : undefined,
+      speech:
+        typeof leg.verbalInstruction === 'string'
+          ? leg.verbalInstruction.trim().slice(0, 500) || undefined
+          : undefined,
       text: leg.instruction || leg.streetNames?.join(' / '),
       minutes: leg.durationMinutes,
     })),
@@ -34,7 +41,9 @@ export function prepareGuide({ version, name, mode, path, steps }) {
   )
     throw Error('Incomplete journey')
   const track = prepareTrack(path)
-  const starts = steps.map(({ index, text, minutes, street }, i) => {
+  const starts = steps.map(({ index, text, minutes, street, speech }, i) => {
+    if (speech !== undefined && (typeof speech !== 'string' || speech.length > 500))
+      throw Error('Invalid spoken directions')
     if (street !== undefined && (typeof street !== 'string' || street.length > 100))
       throw Error('Invalid street name')
     if (
@@ -74,7 +83,14 @@ export function prepareGuide({ version, name, mode, path, steps }) {
       const pos = track.locate(lat, lon, previous)
       if (pos.offsetMetres > Math.max(35, accuracy * 1.5)) {
         arrival = 0
-        return { state: 'away', offset: pos.offsetMetres }
+        const [y, x] = pos.point
+        const heading = initialBearing([lon, lat], [x, y])
+        return {
+          state: 'away',
+          offset: pos.offsetMetres,
+          point: pos.point,
+          direction: compass[Math.round(heading / 45) % 8],
+        }
       }
       if (accuracy <= 20 && pos.remainingMetres < arrivalZone && pos.offsetMetres < 16) arrival++
       else arrival = 0

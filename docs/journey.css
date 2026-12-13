@@ -271,3 +271,60 @@ body:has(#guide[open]) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#guide-head > div {
+  flex: 1 1 auto;
+}
+#guide-head {
+  gap: 8px;
+}
+#guide #guide-voice,
+#guide #guide-auto,
+#guide #guide-reroute {
+  background: #e6ede5;
+  color: #184a39;
+  font-size: 14px;
+  padding-inline: 10px;
+}
+#guide #guide-voice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+#guide-voice[aria-pressed='false'] .unmuted,
+#guide-voice[aria-pressed='true'] .muted,
+#guide-audio:empty {
+  display: none;
+}
+#guide #guide-voice[aria-pressed='true'],
+#guide #guide-auto[aria-pressed='true'],
+#guide #guide-reroute {
+  color: white;
+  background: #195640;
+}
+#guide #guide-reroute {
+  white-space: nowrap;
+  margin-block: 6px;
+}
+#guide #guide-auto {
+  flex: 1;
+}
+#guide-audio {
+  font-size: 13px;
+  color: #923b26;
+  margin: 0 0 8px;
+}
+@media (max-width: 480px), (max-height: 500px) {
+  #guide #guide-voice {
+    flex-direction: column;
+    gap: 1px;
+    font-size: 11px;
+    padding-inline: 8px;
+  }
+  #guide #guide-auto,
+  #guide #guide-stop {
+    padding-inline: 5px;
+    font-size: 14px;
+  }
+}

@@ -29,6 +29,7 @@ try {
   mkdirSync(join(dir, 'engines'))
   for (const mod of [
     'routing',
+    'guidance',
     'validate',
     'speeds',
     'types',
@@ -48,6 +49,8 @@ try {
     }
   }
   const api = await import(pathToFileURL(join(dir, 'routing.js')))
+  const cues = new api.GuidanceCues('walk')
+  assert.equal(cues.update({ state: 'following', step: 1, until: 20 }).prompt, 'near')
   const engine = new api.CachedEngine(new api.OfflineEngine())
   const { entries } = await engine.computeRouteMatrix([{ lat: 0, lon: 0 }], [{ lat: 0, lon: 0 }], 'walk')
   assert.equal(entries[0].durationMinutes, 0)

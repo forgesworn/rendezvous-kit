@@ -62,14 +62,29 @@
       <p>
         Open journey previews one traveller’s directions. It uses a separate map with the fixed overview and
         any local street archive you have opened. The group map and its live tiles do not follow your
-        position. Follow my location asks for permission. The planner uses updates in memory on this device
-        and never sends them to the group, a relay or a mapping service. Your browser or device may use its
-        own location services. Stop location, closing the journey or hiding the page stops updates.
+        position. Follow my location asks for permission. Updates stay in memory on this device unless you
+        separately allow rerouting. Your browser or device may use its own location services. The planner does
+        not send your live position to the group or a relay. Stop location, closing the journey or hiding the
+        page stops updates and ends any automatic rerouting permission.
       </p>
       <p>
         Position and arrival are estimates. Parallel roads, junctions or a route that doubles back can confuse
-        the match. Guidance pauses on poor accuracy or when you stray from the route. There is no automatic
-        rerouting or background navigation. The map may lack street detail.
+        the match. Guidance pauses on poor accuracy or when you stray from the route. The nearest route point
+        is a straight-line reference. There may be barriers in between. The map may lack street detail and
+        there is no background navigation.
+      </p>
+      <p>
+        Voice uses English voices the browser identifies as local. It can read turns and street names aloud.
+        The planner does not fall back to an online voice. Choose Voice again to mute.
+      </p>
+      <p>
+        With the default router, New route asks before sending your current precise position, the route
+        destination and travel mode once to dl.forgesworn.dev. This can reveal your precise location even if
+        the original plan had approximate starts. The server also receives your IP address. Auto reroute is
+        off by default. If you enable it, the same data can be sent after sustained off-route readings, at
+        most once every 30 seconds automatically. Turn Auto reroute off to withdraw permission. Rerouting
+        needs a connection. The replacement exists only while following and never overwrites a saved or group
+        route.
       </p>
       <p>
         Save offline in the journey view keeps the app and one route in this browser, including its start,

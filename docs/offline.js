@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'6803ebbe0295ca2b11'
+const name=prefix+'e385097d2f5ff6c55b'
 const files=[
   "controls.js",
   "data.html",
@@ -37,6 +37,7 @@ const files=[
   "lib/geohash/regions.js",
   "lib/geohash/sets.js",
   "lib/geohash/subdivision.js",
+  "lib/guidance.js",
   "lib/hull.js",
   "lib/index.js",
   "lib/planner.js",
@@ -75,6 +76,7 @@ const files=[
   "places.js",
   "planner.js",
   "qr.js",
+  "recovery.js",
   "room.js",
   "saved.js",
   "scenarios/bristol.json",
@@ -90,7 +92,8 @@ const files=[
   "shortlist.js",
   "style.css",
   "together.js",
-  "trips.js"
+  "trips.js",
+  "voice.js"
 ]
 const scope=self.registration.scope
 const paths=new Set(files.map(file=>new URL(file,scope).href))

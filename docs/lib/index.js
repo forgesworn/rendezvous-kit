@@ -16,3 +16,4 @@ export { findRendezvous, rankVenues, computeFairnessScore } from './rendezvous.j
 export { OfflineEngine } from './engines/offline.js';
 export { CachedEngine } from './engines/cached.js';
 export { assessVenues, compareJourneys } from './planner.js';
+export { GuidanceCues } from './guidance.js';

@@ -12,7 +12,13 @@ const source = {
     ],
   },
   legs: [
-    { beginShapeIndex: 0, instruction: 'Head east', streetNames: ['High Street'], durationMinutes: 3 },
+    {
+      beginShapeIndex: 0,
+      instruction: 'Head east',
+      verbalInstruction: 'Head east on High Street.',
+      streetNames: ['High Street'],
+      durationMinutes: 3,
+    },
     { beginShapeIndex: 2, instruction: 'Turn left', durationMinutes: 4 },
     { beginShapeIndex: 3, instruction: 'Arrive', durationMinutes: 0 },
   ],
@@ -23,6 +29,7 @@ assert.deepEqual(Object.keys(saved).sort(), ['mode', 'name', 'path', 'steps', 'v
 assert.ok(!JSON.stringify(saved).includes('private name'))
 const guide = prepareGuide(JSON.parse(JSON.stringify(saved)))
 assert.equal(saved.steps[0].street, 'High Street')
+assert.equal(saved.steps[0].speech, 'Head east on High Street.')
 const at = (lat, lon, accuracy = 5) => guide.fix(lat, lon, accuracy)
 assert.equal(at(0, 0).step, 0)
 let update = at(0, 0.001)
@@ -53,7 +60,11 @@ assert.equal(tiny.fix(0.000025, 0.00004, 5).step, 2)
 assert.equal(tiny.fix(0.00006, 0.00004, 5).state, 'following')
 assert.equal(tiny.fix(0.00006, 0.00004, 5).state, 'arrived')
 assert.equal(at(0.0002, 0.002, 100).state, 'uncertain')
-assert.equal(at(0.001, 0.001).state, 'away')
+const detour = at(0.001, 0.001)
+assert.equal(detour.state, 'away')
+assert.ok(['east', 'south'].includes(detour.direction))
+assert.ok(detour.offset > 110 && detour.offset < 112)
+assert.equal(at(0.002, 0.003).direction, 'west')
 assert.equal(at(0.0002, 0.002).step, 2)
 assert.equal(at(0.002, 0.002).state, 'following')
 assert.equal(at(0.003, 0.002).state, 'away')

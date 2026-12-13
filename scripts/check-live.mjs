@@ -28,12 +28,16 @@ try {
     if (r.failure()?.errorText !== 'net::ERR_ABORTED')
       console.log('failed', new URL(r.url()).host, r.failure()?.errorText)
   })
+  const reroutes = []
   const turns = [],
     matrices = []
   page.on('response', (r) => {
     if (r.url().endsWith('/api/sources_to_targets') && r.request().method() === 'POST')
       matrices.push(r.request().postDataJSON())
-    if (r.url().endsWith('/api/route') && r.request().method() === 'POST') turns.push(r.json())
+    if (r.url().endsWith('/api/route') && r.request().method() === 'POST') {
+      if (turns.length >= 2) reroutes.push(r.request().postDataJSON())
+      turns.push(r.json())
+    }
     if (!r.ok() || r.url().includes('/api/'))
       console.log(r.status(), new URL(r.url()).host, new URL(r.url()).pathname.slice(0, 40))
   })
@@ -146,15 +150,59 @@ try {
   await page.context().setGeolocation({ latitude: start.lat + 0.005, longitude: start.lon, accuracy: 5 })
   await el('guide-status').filter({ hasText: 'Off route' }).waitFor()
   assert.deepEqual(await page.evaluate(() => window._map.getCenter()), groupCentre)
-  await click('guide-close')
-  await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
   assert.equal(requestCount, before)
   console.log('Isolated journey preview and simulated location sent no requests')
+  await click('guide-stop')
+  // Playwright's geolocation override emits an error between samples. Use a
+  // separate simulated watch for a continuous pair of fixes at Oxford Circus.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      value: {
+        watchPosition(report) {
+          window.crossing = (longitude) =>
+            report({
+              coords: { latitude: 51.5154, longitude, accuracy: 5 },
+              timestamp: Date.now(),
+            })
+          return 42
+        },
+        clearWatch() {
+          delete window.crossing
+        },
+      },
+    })
+  })
+  await allow('guide-start')
+  await page.waitForFunction(() => !!window.crossing)
+  await allow('guide-auto')
+  await page.locator('#guide-auto[aria-pressed=true]').waitFor()
+  await page.evaluate(() => window.crossing(-0.1414))
+  await el('guide-status').filter({ hasText: 'Off route' }).waitFor()
+  await page.waitForTimeout(4300)
+  assert.equal(requestCount, before)
+  await page.evaluate(() => window.crossing(-0.14142))
+  await el('guide-status')
+    .filter({ hasText: /^New route · Accuracy/ })
+    .waitFor({ timeout: 25000 })
+  assert.equal(requestCount, before + 1)
+  assert.equal(reroutes.length, 1)
+  assert.equal(reroutes[0].costing, 'pedestrian')
+  assert.deepEqual(reroutes[0].locations[0], { lat: 51.5154, lon: -0.14142 })
+  const changed = await turns[2]
+  assert.equal(await el('guide-turn').innerText(), changed.trip.legs[0].maneuvers[0].instruction)
+  assert.deepEqual(await page.evaluate(() => window._map.getCenter()), groupCentre)
+  if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + '/detour.png' })
+  await click('guide-stop')
+  assert.equal(await el('guide-turn').innerText(), instructions[0])
+  assert.equal(await el('guide-auto').getAttribute('aria-pressed'), 'false')
+  await click('guide-close')
+  await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
+  console.log('Opt-in recovery sent one road request and preserved the group and original journey')
   await el('fairness').selectOption('min_total')
   await el('lookup').filter({ hasText: 'Reusing checked times' }).waitFor()
   assert.match(await el('status').textContent(), /of 25/)
   assert.equal(matrices.length, 1)
-  assert.equal(turns.length, 2)
+  assert.equal(turns.length, 3)
   assert.deepEqual(errors, [])
   console.log('Soho and Bloomsbury routes passed')
 } finally {
