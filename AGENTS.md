@@ -105,7 +105,7 @@ Tests are co-located with source files (`*.test.ts`). Engine tests mock HTTP res
 
 ## Release & Versioning
 
-Automated via [forgesworn/anvil](https://github.com/forgesworn/anvil): `auto-release.yml` reads conventional commits on push to `main`, bumps the version and dispatches `ci.yml` on the tag. Its release job runs the pre-publish checks, publishes to npm via OIDC and creates the GitHub Release. Keep the workflow filename in sync with the npm trusted publisher.
+Automated via [forgesworn/anvil](https://github.com/forgesworn/anvil): `auto-release.yml` reads conventional commits on push to `main`, bumps the version, and creates a GitHub Release; `release.yml` then runs the pre-publish gates and publishes to npm via OIDC trusted publishing.
 
 | Commit type | Version bump |
 |-------------|-------------|
