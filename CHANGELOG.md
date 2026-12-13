@@ -1,3 +1,11 @@
+## 1.25.0 (2026-12-13)
+
+### Features
+
+- compare alternative road routes and follow a chosen path
+
+
+
 ## 1.24.0 (2026-12-13)
 
 ### Features
