@@ -99,6 +99,19 @@ try {
           'BEGIN:VEVENT',
         ),
       )
+      await guest.locator('#where').fill('Harrogate')
+      await guest.locator('#matches button').first().click()
+      await guest.locator('#departures time').waitFor({ timeout: 3000 })
+      assert.equal(await guest.locator('.traveller').count(), 1)
+      assert.equal(await guest.locator('#invite').isVisible(), false)
+      assert.equal(await guest.locator('#calendar').isVisible(), true)
+      assert.equal(await guest.locator('#arrive-by').inputValue(), '2035-12-12T14:30')
+      await guest.locator('#directions').click()
+      await guest.locator('#consent button[value=no]').click()
+      assert.equal(await guest.locator('#steps').textContent(), '')
+      await guest.locator('#clear').click()
+      assert.equal(await guest.locator('#confirmed').isVisible(), false)
+      assert.equal(await guest.locator('.traveller').count(), 0)
       await guest.close()
       assert.deepEqual(contacts, [])
       console.log('Invite, response, duplicate, calendar and destination-only link passed')
@@ -127,6 +140,7 @@ try {
     await configure('valhalla', demo + '/valhalla')
     let leaks = 0
     const tripTimes = []
+    let routeCalls = 0
     await page.route(demo + '/**', async (route) => {
       const req = route.request(),
         path = new URL(req.url()).pathname
@@ -193,15 +207,31 @@ try {
           },
         })
       }
-      if (path.endsWith('/route'))
+      if (path.endsWith('/route')) {
+        routeCalls++
+        if (routeCalls === 3) return route.fulfill({ status: 503 })
         return route.fulfill({
           json: {
             trip: {
               summary: { time: 280, length: 1 },
-              legs: [{ shape: '??AA', maneuvers: [{ instruction: 'Turn left', time: 230, length: 1 }] }],
+              legs: [
+                {
+                  shape: '??AA',
+                  maneuvers: [
+                    {
+                      instruction: 'Turn left',
+                      time: 230,
+                      length: 1,
+                      begin_shape_index: 0,
+                      end_shape_index: 1,
+                    },
+                  ],
+                },
+              ],
             },
           },
         })
+      }
       return route.abort()
     })
     await allow('online')
@@ -224,7 +254,42 @@ try {
     assert.match(await el('lookup').textContent(), /road reach/i)
     await page.waitForFunction(() => document.querySelectorAll('#steps details').length === 2)
     assert.match(await el('steps').textContent(), /Turn left/)
+    await el('next-place').click()
+    assert.equal(await el('picked').textContent(), 'Other')
+    assert.match(await el('difference').textContent(), /[+]4 min/)
+    await el('previous-place').click()
+    assert.equal(await page.locator('path.road-route').count(), 2)
+    await el('fairness').selectOption('min_total')
+    await page.locator('.result').first().waitFor()
+    assert.match(await el('status').textContent(), /Live travel times/)
+    assert.equal(await page.locator('path.road-route').count(), 2)
+    await el('fairness').selectOption('min_variance')
+    await el('picked').filter({ hasText: 'Other' }).waitFor()
+    assert.equal(await page.locator('path.road-route').count(), 0)
+    assert.equal(await page.locator('path.road-reach').count(), 2)
+    await page.locator('.result').nth(1).click()
+    assert.equal(await page.locator('path.road-route').count(), 2)
+    assert.equal(tripTimes.length, 1)
+    assert.equal(routeCalls, 2)
+    await page.locator('#steps li button').first().click()
+    assert.equal(await page.locator('path.turn-highlight').count(), 1)
+    await el('extent').click()
+    assert.equal(await page.locator('path.turn-highlight').count(), 0)
+    await el('jump-places').click()
+    await el('filter').fill('other')
+    await page.waitForFunction(() => document.querySelectorAll('.result').length === 1)
+    assert.equal(await el('picked').textContent(), 'Other')
+    assert.match(await el('status').textContent(), /Live travel times/)
+    await el('filter').fill('')
+    await page.waitForFunction(() => document.querySelectorAll('.result').length === 2)
+    assert.equal(tripTimes.length, 1)
+    assert.equal(routeCalls, 2)
     if (width === 1280) {
+      await allow('directions')
+      await el('steps').filter({ hasText: 'Directions unavailable' }).waitFor()
+      assert.equal(await page.locator('path.road-route').count(), 1)
+      assert.equal(await page.locator('#steps details').count(), 1)
+      assert.equal(await page.locator('path.journey').count(), 1)
       const pending = page.waitForRequest((req) => req.url().endsWith('/sources_to_targets'))
       let resume
       const held = new Promise((resolve) => (resume = resolve))

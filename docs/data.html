@@ -45,10 +45,10 @@
       <h2>On your device</h2>
       <p>
         Town search, estimates, manual pins, examples, imported maps, link generation and QR codes run
-        locally. Location is requested only when you choose it. Your browser and device may use their own
-        positioning services. The separate personal estimate clears its input. The planner keeps the group in
-        memory while this page is open. Reset clears it. The code example can contain precise starts. Check
-        before copying.
+        locally. Everyone gets the same road overview file, regardless of the map view. Location is requested
+        only when you choose it. Your browser and device may use their own positioning services. The separate
+        personal estimate clears its input. The planner keeps the group in memory while this page is open.
+        Reset clears it. The code example can contain precise starts. Check before copying.
       </p>
       <p>
         Save offline stores a copy of the planner and one map in this browser. Other pages on the same origin
@@ -69,10 +69,12 @@
         <li>
           Streets requests tiles for the areas you view. This can reveal starts as you pan, zoom or add
           people. Turn Streets off to stop. Download this area sends the displayed map bounds. Find places
-          requests nearby tiles. A loaded local archive takes priority for venue search.
+          requests up to nine nearby tiles. Search this area uses the map centre after you pan. The planner
+          draws streets from these tiles and filters the names locally. A loaded local archive takes priority
+          for venue search.
         </li>
         <li>
-          Look up postcode downloads a broad UK postcode area, such as DE, after you agree. The full code is
+          Look up postcode downloads a broad UK postcode area, such as SW, after you agree. The full code is
           matched on your device. A postcode is an approximate centre. If you subsequently choose routes or
           streets, those requests may reveal the selected location.
         </li>
@@ -80,7 +82,9 @@
           Road times, reach and directions send the displayed starts, modes, limits and destinations to the
           router. Approximate starts use area centres. Ask everyone first. Road reach uses the road network
           and is still an estimate of travel time. Direct estimates ignore roads and barriers. Coverage
-          varies. Check opening hours and accessibility with the venue.
+          varies. Changing priorities reuses the times for the checked shortlist in memory. Selecting another
+          place may require a fresh request for detailed directions. Check opening hours and accessibility
+          with the venue.
         </li>
         <li>
           You can specify other services for this tab. An optional Photon server receives your submitted
@@ -99,7 +103,9 @@
         approximate starts, preferences, votes, the shortlist and proposed time. Invitations round the
         suggested centre to a six-character geohash. Venues, hand-picked pins and confirmed destinations are
         shared precisely. An approximate area may still identify a home. Confirmed meeting links contain only
-        the destination and time.
+        the destination and time. A recipient can enter their own start to estimate a journey. It stays
+        separate from the group. If they request directions the selected router receives that start and the
+        destination. Departure times do not go into links or calendar files.
       </p>
       <p>
         The decryption key travels in the link fragment. Browsers omit it from the page request. Anyone who

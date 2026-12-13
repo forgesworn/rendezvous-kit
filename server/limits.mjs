@@ -37,7 +37,7 @@ export function routeRequest(action, body) {
     return {
       costing,
       locations: locations(body.locations, 2, 2),
-      directions_type: 'maneuvers',
+      directions_type: 'instructions',
       language: 'en-GB',
       units: 'kilometers',
     }

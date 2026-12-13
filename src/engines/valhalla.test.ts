@@ -228,7 +228,7 @@ describe('ValhallaEngine', () => {
       expect(url).toBe('http://localhost:8002/route')
       const body = JSON.parse((init as RequestInit).body as string)
       expect(body.costing).toBe('auto')
-      expect(body.directions_type).toBe('maneuvers')
+      expect(body.directions_type).toBe('instructions')
       expect(body.locations).toEqual([
         { lat: 51.4545, lon: -2.5879 },
         { lat: 51.5, lon: -2.5 },

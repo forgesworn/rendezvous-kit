@@ -1,0 +1,180 @@
+// Geometry only. Both the build and the browser read the same Protomaps layers.
+const green = new Set([
+  'forest',
+  'wood',
+  'park',
+  'pitch',
+  'garden',
+  'recreation_ground',
+  'grass',
+  'nature_reserve',
+])
+/** Reduce a Protomaps tile to paths in its own square coordinate system. */
+export function pathsFromTile(layers, z) {
+  const paths = { major: '', street: '', river: '', water: '', park: '', block: '', rail: '' }
+  for (const name of ['water', 'landuse', 'buildings', 'roads']) {
+    const layer = layers[name]
+    if (!layer || (z < 12 && name === 'landuse') || (z < 14 && name === 'buildings')) continue
+    for (let i = 0; i < layer.length; i++) {
+      const f = layer.feature(i)
+      if (f.type < 2) continue
+      const { kind } = f.properties
+      let key
+      if (name === 'water') key = f.type === 2 ? 'river' : 'water'
+      else if (name === 'landuse' && green.has(kind)) key = 'park'
+      else if (name === 'buildings') key = 'block'
+      else if (name === 'roads' && f.type === 2) {
+        if (kind === 'highway' || kind === 'major_road') key = 'major'
+        if (kind === 'minor_road' || (z >= 14 && kind === 'path')) key = 'street'
+        if (kind === 'rail') key = 'rail'
+      }
+      if (!key) continue
+      const scale = 4096 / f.extent
+      for (const ring of f.loadGeometry()) {
+        if (ring.length < 2) continue
+        paths[key] +=
+          'M' +
+          ring.map(({ x, y }) => Math.round(x * scale) + ' ' + Math.round(y * scale)).join('L') +
+          (f.type === 3 ? 'Z' : '')
+      }
+    }
+  }
+  return paths
+}
+
+/** Restore one SVG path. The low x bit marks the start of each sub-path. */
+export function unpackPath(text) {
+  let i = 0,
+    x = 0,
+    y = 0,
+    path = ''
+  const number = () => {
+    let n = 0,
+      shift = 0
+    for (;;) {
+      const code = text.charCodeAt(i++) - 63
+      if (!(code >= 0 && code <= 63) || shift > 25) throw Error('Invalid overview')
+      n |= (code & 31) << shift
+      if (code < 32) return (n >>> 1) ^ -(n & 1)
+      shift += 5
+    }
+  }
+  while (i < text.length) {
+    const dx = number()
+    x += dx >> 1
+    y += number()
+    path += (dx & 1 ? 'M' : 'L') + 4 * x + ' ' + 4 * y
+  }
+  return path
+}
+
+/** Draw only visible paths from the fixed overview and the last approved venue tiles. */
+export function overview(map, file, night) {
+  const pane = map.createPane('overview')
+  pane.style.zIndex = '160'
+  pane.style.pointerEvents = 'none'
+  const canvas = document.createElement('canvas')
+  canvas.id = 'overview'
+  pane.append(canvas)
+  const cache = new Map()
+  let tiles = {},
+    neighbourhood = {},
+    enabled = true
+  const paths = (key, packed) => {
+    if (!cache.has(key)) {
+      if (cache.size >= 32) cache.delete(cache.keys().next().value)
+      cache.set(
+        key,
+        Object.fromEntries(Object.entries(packed).map(([k, d]) => [k, new Path2D(unpackPath(d))])),
+      )
+    }
+    return cache.get(key)
+  }
+  function draw() {
+    const zoom = map.getZoom()
+    canvas.hidden = !enabled || zoom < 5
+    if (canvas.hidden) return
+    const size = map.getSize(),
+      ratio = Math.min(devicePixelRatio, 2)
+    const top = map.containerPointToLayerPoint([0, 0])
+    L.DomUtil.setPosition(canvas, top)
+    canvas.width = size.x * ratio
+    canvas.height = size.y * ratio
+    canvas.style.width = size.x + 'px'
+    canvas.style.height = size.y + 'px'
+    const ctx = canvas.getContext('2d')
+    ctx.scale(ratio, ratio)
+    const origin = map.getPixelOrigin().add(top)
+    const dark = night()
+    const [paper, water, park, block, road, edge, main] = dark
+      ? ['#203828', '#123557', '#27573a', '#354a46', '#587168', '#1a3126', '#c69251']
+      : ['#f4f0e4', '#98cfdf', '#bbdcac', '#e6dfd1', '#ffffff', '#d8cfbf', '#ffcd78']
+    let detail = 0
+    for (const z of [8, 12, 15]) {
+      if (zoom < z - 2 || (z === 15 && !Object.keys(neighbourhood).length)) continue
+      const world = 2 ** z,
+        span = 256 * 2 ** (zoom - z)
+      for (let i = Math.floor(origin.x / span); i * span < origin.x + size.x; i++) {
+        for (let j = Math.floor(origin.y / span); j * span < origin.y + size.y; j++) {
+          const key = [z, ((i % world) + world) % world, j].join('/')
+          const tile = z === 15 ? neighbourhood[key] : tiles[key]
+          if (!tile) continue
+          detail = z
+          const data = z === 15 ? tile : paths(key, tile)
+          ctx.save()
+          ctx.translate(i * span - origin.x, j * span - origin.y)
+          ctx.scale(span / 4096, span / 4096)
+          ctx.beginPath()
+          ctx.rect(0, 0, 4096, 4096)
+          ctx.clip()
+          if (z > 8) {
+            ctx.fillStyle = paper
+            ctx.fillRect(0, 0, 4096, 4096)
+          }
+          for (const [name, colour] of [
+            ['park', park],
+            ['water', water],
+            ['block', block],
+          ])
+            if (data[name]) {
+              ctx.fillStyle = colour
+              ctx.fill(data[name])
+            }
+          ctx.lineJoin = 'round'
+          ctx.lineCap = 'round'
+          const w = Math.max(0.6, Math.min(1.7, 2 ** ((zoom - 13) * 0.4)))
+          for (const [key, colour, width] of [
+            ['river', water, 2],
+            ['rail', edge, 1.5],
+            ['street', edge, 2.8],
+            ['major', edge, z === 8 ? 2 : 5],
+            ['street', road, 1.8],
+            ['major', main, z === 8 ? 1.35 : 3.7],
+          ])
+            if (data[key]) {
+              ctx.lineWidth = (width * w * 4096) / span
+              ctx.strokeStyle = colour
+              ctx.stroke(data[key])
+            }
+          ctx.restore()
+        }
+      }
+    }
+    canvas.dataset.detail = String(detail)
+  }
+  file.then((data) => {
+    tiles = data
+    draw()
+  })
+  map.on('moveend resize', draw)
+  return {
+    show(on) {
+      enabled = on
+      draw()
+    },
+    replace(area = {}) {
+      neighbourhood = area
+      draw()
+    },
+  }
+}

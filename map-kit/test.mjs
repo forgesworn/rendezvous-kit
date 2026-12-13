@@ -1,6 +1,16 @@
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec'
 import { strict as assert } from 'node:assert'
-import { tileAt, areaBounds, clipBox, near, matchCities, mapStyle, routeAt, createMapper } from './index.js'
+import {
+  tileAt,
+  areaBounds,
+  clipBox,
+  near,
+  matchCities,
+  mapStyle,
+  routeAt,
+  prepareRoute,
+  createMapper,
+} from './index.js'
 assert.deepEqual(tileAt(0, 0, 2), [2, 2])
 assert.deepEqual(tileAt(90, 180, 14), [16383, 0])
 assert.throws(() => tileAt(91, 0, 2))
@@ -45,4 +55,38 @@ const fast = await createMapper(
   await (await import('node:fs/promises')).readFile(new URL('./tiles.wasm', import.meta.url)),
 )
 assert.deepEqual(fast.tileAt(0, 0, 2), [2, 2])
+const places = [
+  ['Londonderry', 'GB', 55, -7],
+  ['London', 'GB', 51.5, 0],
+  ['London', 'CA', 43, -81],
+]
+assert.deepEqual(
+  matchCities(places, 'London').map((p) => p.name),
+  ['London, GB', 'London, CA', 'Londonderry, GB'],
+)
+assert.throws(() => prepareRoute([]))
+const track = [
+  [54, 179.9],
+  [54, 179.9],
+  [54, 180.01],
+  [55, 180.13],
+  [55, 180.13],
+]
+const at = prepareRoute(track)
+for (const t of [-1, 0, 0.0001, 0.3, 0.9, 1, 2]) {
+  const expected = routeAt(track, t)
+  assert.ok(at(t).every((n, i) => Math.abs(n - expected[i]) < 1e-10))
+}
+assert.throws(() => at(NaN))
+assert.deepEqual(prepareRoute([[1, 2]])(0.6), [1, 2])
+assert.deepEqual(
+  prepareRoute([
+    [1, 2],
+    [1, 2],
+  ])(0.6),
+  [1, 2],
+)
+assert.throws(() => prepareRoute([[0, NaN]]))
+track[0][1] = 0
+assert.equal(at(0)[1], 179.9)
 console.log('Map Kit tests passed')
