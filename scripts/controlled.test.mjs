@@ -40,3 +40,11 @@ for (const box of [
 ])
   assert.throws(() => extractBox({ bbox: box, maxzoom: 15 }))
 console.log('Small towns, UK postcodes, first-party settings and bounded routing requests passed')
+
+const policy = h.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i)?.[1]
+assert.ok(policy?.includes("script-src 'self' 'wasm-unsafe-eval'"))
+assert.ok(policy.includes("object-src 'none'") && policy.includes("base-uri 'none'"))
+assert.ok(!policy.includes("'unsafe-inline'"))
+for (const m of h.matchAll(/<script[^>]+src="([^"]+)"/gi))
+  assert.equal(new URL(m[1], 'https://planner.test/').origin, 'https://planner.test')
+console.log('First-party script policy passed')
