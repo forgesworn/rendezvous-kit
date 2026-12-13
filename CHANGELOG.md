@@ -1,3 +1,11 @@
+## 1.23.1 (2026-12-13)
+
+### Bug Fixes
+
+- request written Valhalla directions and keep road times when comparing meeting places
+
+
+
 ## 1.23.0 (2026-12-13)
 
 ### Features
