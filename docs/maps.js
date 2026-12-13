@@ -171,12 +171,16 @@ export async function localMatches(text, near, hasLocality, allowDownload = fals
   const rows = await cities
   const options = streetQuery(rows, text, near)
   const places = localNames(text, near).catch(() => null)
-  // Only start a cold street download for an address, a road suffix or
-  // a named locality with no matching venue. Reuse a warm index for prefixes.
+  // A partial venue hit should not hide a street in the requested town.
+  // Keep ordinary unfinished queries from starting a cold street download.
+  const sameName = (name, query) => name.localeCompare(query, 'en', { sensitivity: 'base' }) === 0
   const useStreet =
     options &&
     (options.likely ||
-      (!hasLocality && (options.metres || directories.has('streets')) && !(await places)?.length))
+      (!hasLocality &&
+        (options.metres
+          ? !(await places)?.some((venue) => sameName(venue.name, options.query))
+          : directories.has('streets') && !(await places)?.length)))
   if (!useStreet) {
     const venues = await places
     return { items: venues ?? [], unavailable: !venues }
@@ -189,8 +193,7 @@ export async function localMatches(text, near, hasLocality, allowDownload = fals
   const streets = numbered.length ? [] : streetResults(rows, options, pins ?? [])
   // A park or landmark can share its full name with a road elsewhere.
   // Keep exact venue hits ahead of unqualified roads and approximate pins.
-  const exact = (venue) => venue.name.localeCompare(text, 'en', { sensitivity: 'base' }) === 0
-  const preferred = (venue) => options.number || (!options.metres && exact(venue))
+  const preferred = (venue) => options.number || (!options.metres && sameName(venue.name, text))
   return {
     items: [...numbered, ...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))],
     offer: !!options.number && !index,

@@ -1,5 +1,5 @@
 import { createNameIndex } from './map/names.js'
-import { streetSearch } from './map/streets.js'
+import { streetKey, streetSearch } from './map/streets.js'
 import { accessPoints } from './entrances.js'
 import { withinRadius } from './shortlist.js'
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
@@ -18,7 +18,22 @@ export async function openDirectory(buffer, kind = 'venues') {
             return metres && distance > metres ? Infinity : distance
           }
         : undefined
-      return find(query, { number: kind === 'numbers' ? number : undefined, rank, limit: 24 })
+      const options = { number: kind === 'numbers' ? number : undefined, rank, limit: 24 }
+      const pins = find(query, options)
+      // Preserve the printed name on every result. A nearby alternative
+      // spelling can outrank an identically spelt road in a different town.
+      const key = streetKey(query)
+      let other
+      if (key.startsWith('st ')) other = 'saint ' + key.slice(3)
+      else if (key.startsWith('saint ')) other = 'st ' + key.slice(6)
+      else if (kind === 'streets' && metres && key.startsWith('the ')) other = key.slice(4)
+      if (!other) return pins
+      const extra = find(other, options).filter((p) => streetKey(p.name) === other)
+      if (!extra.length) return pins
+      const score = (p) => (rank ? rank(p.lat, p.lon) : 0)
+      const exact = pins.filter((p) => streetKey(p.name) === key).concat(extra)
+      exact.sort((a, b) => score(a) - score(b))
+      return exact.concat(pins.filter((p) => streetKey(p.name) !== key)).slice(0, options.limit)
     }
   }
   const rows = await new Response(stream).json()

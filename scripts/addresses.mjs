@@ -12,6 +12,7 @@ const { streets, numbers } = await buildStreets([
   'Harbour Street\t42B\t5151405\t-14004',
   'Harbour Street\t42B\t5396005\t-108004',
   'Harbour Street\t43\t5151401\t-14001',
+  'Quayside\t\t5151400\t-14000',
   'Stone Road\t\t5151400\t-14500',
 ])
 const site = 'http://127.0.0.1:48193/'
@@ -49,7 +50,12 @@ try {
         return r.abort()
       }
       if (url === site + 'map/venues.json.gz')
-        return r.fulfill({ json: [['Harbour Street Cafe', 'cafe', 5151401, -14000]] })
+        return r.fulfill({
+          json: [
+            ['Harbour Street Cafe', 'cafe', 5151401, -14000],
+            ['Quayside Market', 'shop', 5151400, -14000],
+          ],
+        })
       for (const [key, data] of Object.entries({ streets, numbers })) {
         if (url !== (key === 'numbers' ? pack : site + 'map/streets.bin.gz')) continue
         files.push(key)
@@ -71,6 +77,11 @@ try {
       .filter({ hasText: /No local match/i })
       .waitFor()
     assert.deepEqual(files, [], 'An unfinished name should not fetch the street pack')
+    await el('from').fill('The Quayside, London')
+    await el('from-list')
+      .filter({ hasText: /Quayside/ })
+      .waitFor()
+    assert.equal(await page.locator('#from-list button').first().getAttribute('data-kind'), 'street')
     await el('from').fill('Harbour Street, London')
     const street = page.locator('#from-list [data-kind=street]')
     await el('from-list')
