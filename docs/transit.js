@@ -15,15 +15,24 @@ export function transitStages(route, project, layer, colour) {
       interactive: false,
     }).addTo(layer)
     if (!walk) {
-      for (const point of [path[0], path.at(-1)])
-        L.circleMarker(point, {
+      for (const [point, name] of [
+        [path[0], route.timetable.legs[i].from],
+        [path.at(-1), route.timetable.legs[i].to],
+      ]) {
+        const marker = L.circleMarker(point, {
           radius: 4,
           color: colour,
           weight: 2,
           fillColor: 'white',
           fillOpacity: 1,
-          interactive: false,
+          interactive: !!route.timetable.regional,
         }).addTo(layer)
+        if (route.timetable.regional) {
+          const text = document.createElement('span')
+          text.textContent = name
+          marker.bindTooltip(text)
+        }
+      }
     }
   }
   return stages

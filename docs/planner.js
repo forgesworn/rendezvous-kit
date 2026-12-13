@@ -4,6 +4,7 @@ import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
 import { journeyFor } from './guidance.js'
 import { openJourney, savedJourneys } from './journey.js'
+import { regional, timetableNotice } from './metro.js'
 import { transitStages, transitPlayback } from './transit.js'
 import { walkTime } from './approach.js'
 import { departureMinutes, departures, directionArrow, drawWalk, recordMatrix, routeSteps } from './trips.js'
@@ -1169,7 +1170,11 @@ async function update(refit = false, live = null, reuse = false) {
       showPage(0)
       $('roads').disabled = $('jump-trips').disabled = !ranked.length
       const best = ranked[0]
-      const summary = routed ? 'Live travel times' : 'Straight-line estimates'
+      const summary = routed
+        ? points.some((p) => p.mode === 'public_transit')
+          ? 'Scheduled journeys'
+          : 'Live travel times'
+        : 'Straight-line estimates'
       $('status').textContent =
         summary +
         ' · ' +
@@ -1746,13 +1751,37 @@ $('radius').onchange = $('kind').onchange = () => {
 async function routeConsent(compare = false) {
   const transport = points.map((p) => p.mode)
   const useTransit = transport.includes('public_transit')
-  if (useTransit && !$('transit').value.trim())
+  const local = useTransit && !$('transit').value.trim()
+  if (
+    local &&
+    (!points.filter((p) => p.mode === 'public_transit').every((p) => regional(approximate(p))) ||
+      (!compare && ranked[selected] && !regional(ranked[selected].venue)))
+  )
     throw Error(
-      'Add a timetable endpoint under Maps & offline for transit. Local transit times are estimates.',
+      'Add a timetable endpoint under Maps & offline for transit outside Greater Manchester. Local transit times are estimates.',
     )
   const road = transport.some((m) => m !== 'public_transit') ? endpoint('valhalla') : null
-  const transit = useTransit ? endpoint('transit') : null
+  const transit = local ? { regional: true, leaveAt: Date.now() } : useTransit ? endpoint('transit') : null
   const live = liveEngine(road, transit, $('when').value)
+  if (local) {
+    const mixed = road
+      ? ' Road routing sends the ' +
+        ($('coarse').checked ? 'approximate' : 'displayed') +
+        ' road travellers’ starts, modes, limits, your IP and ' +
+        (compare ? 'up to five meeting points' : 'the destination') +
+        ' to ' +
+        road.host +
+        '.'
+      : ''
+    if (
+      await permission(
+        'Check scheduled journeys?',
+        timetableNotice + mixed + (meeting ? '' : ' Make sure everyone agrees.'),
+      )
+    )
+      return live
+    return
+  }
   const hosts = [...new Set([road, transit].filter(Boolean).map((u) => u.host))].join(' and ')
   if (
     !(await permission(

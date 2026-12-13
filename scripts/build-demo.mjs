@@ -37,3 +37,4 @@ for (const module of ['encode', 'svg']) {
   visit('node_modules/@forgesworn/qr/dist/' + module + '.js', 'docs/lib/qr/' + module + '.js')
 }
 emit('docs/lib/qr/LICENSE', readFileSync('node_modules/@forgesworn/qr/LICENSE', 'utf8'))
+emit('docs/lib/transit-kit.js', readFileSync('transit-kit/index.js', 'utf8'))

@@ -2,14 +2,16 @@ import { OfflineEngine } from './lib/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
-import { liveEngine } from './services.js'
+import { regional, planTransit, timetableCredit, timetableNotice } from './metro.js'
+import { transitStages } from './transit.js'
+import { liveEngine, connection } from './services.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
 import { routerAvailable } from './recovery.js'
 import { accessNote } from './guidance.js'
 import { chooseAccess, selectedPoint, venueOutline } from './entrances.js'
 import { journeyChoices } from './choices.js'
 import { openJourney } from './journey.js'
-import { directionArrow, drawWalk } from './trips.js'
+import { directionArrow, drawWalk, scheduledTime } from './trips.js'
 
 const $ = (id) => document.getElementById(id)
 const modes = ['walk', 'cycle', 'drive']
@@ -47,6 +49,19 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     request,
     revision = 0,
     loading = false
+  const transitButton = $('by-transit')
+  const transitResults = $('regional-trip')
+  let plans = [],
+    selectedPlan,
+    transitRequest
+  function clearTransit() {
+    transitRequest?.abort()
+    transitRequest = undefined
+    selectedPlan = undefined
+    plans = []
+    transitResults.hidden = true
+    transitResults.replaceChildren()
+  }
   const boxes = fields.map((field, i) =>
     placeField(field, $(field.id + '-list'), status, {
       hint: 'Search a place or tap the map.',
@@ -71,6 +86,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
   })
   function invalidate() {
+    clearTransit()
     viewing = -1
     revision++
     request?.abort()
@@ -108,7 +124,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           (gaps(trip)?.some(Boolean) ? ' · Allow extra time for access.' : '')
         : ''
   }
-  $('solo-time').onchange = arrive
+  $('solo-time').onchange = () => {
+    if (selectedPlan || transitRequest) {
+      clearTransit()
+      paint(false)
+      status.textContent = 'Arrival time changed. Choose Transit to check the new time.'
+    } else arrive()
+  }
   function coords(lat, lon) {
     return [lat, unwrapLongitude(lon, ends[0]?.lon ?? lon)]
   }
@@ -267,7 +289,15 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     layers.clearLayers()
     if (viewing !== -1) return drawDoors(viewing)
     const points = ends.map((p) => p && coords(p.lat, p.lon))
-    if (trip) {
+    if (selectedPlan) {
+      const stages = transitStages(
+        { timetable: selectedPlan },
+        (p) => coords(p.lat, p.lon),
+        layers,
+        '#147053',
+      )
+      renderTransit(stages)
+    } else if (trip) {
       const path = trip.journey ? trip.journey.path.map(([lat, lon]) => coords(lat, lon)) : points
       const colour = colours[mode]
       if (trip.journey) {
@@ -467,6 +497,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (ready && !roads) for (const m of modes) trips[m] = offline.measure(...ends, m)
     const trip = trips[mode]
     const same = ready && !roads && trip.distanceKm < 0.01
+    transitButton.hidden = !ready || same || !ends.every(regional)
+    transitButton.disabled = loading || !!transitRequest
+    transitButton.setAttribute('aria-pressed', String(!!selectedPlan))
+    transitButton.querySelector('strong').textContent = selectedPlan
+      ? duration(selectedPlan.durationMinutes)
+      : transitRequest
+        ? '…'
+        : 'Check'
     const title = mode[0].toUpperCase() + mode.slice(1)
     const walks = walkingNotes(trip?.journey)
     const note = trip
@@ -474,7 +512,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       : ''
     for (const m of modes) {
       const button = $('by-' + m)
-      button.setAttribute('aria-pressed', String(m === mode))
+      button.setAttribute('aria-pressed', String(!selectedPlan && m === mode))
       button.querySelector('strong').textContent = trips[m]
         ? duration(total(trips[m]))
         : roads
@@ -536,6 +574,22 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           (first && last ? 'both walks.' : first ? 'the first walk.' : 'the final walk.')
     }
     if (ends.some((p) => p?.entry)) status.textContent += ' Check entrance access and opening times.'
+    transitResults.hidden = !selectedPlan || viewing !== -1
+    if (selectedPlan || transitRequest) {
+      $('map-open').hidden = $('start-trip').hidden = $('get-routes').hidden = list.hidden = true
+      $('solo-arrival').hidden = false
+      if (!basemap.live()) $('mode-label').textContent = 'On this device'
+      status.textContent = selectedPlan
+        ? 'Scheduled times · No live updates. Dotted walks are estimates and can cross barriers.' +
+          (roads ? '' : ' Other modes show straight-line estimates.')
+        : 'Checking buses and trams…'
+      if (selectedPlan)
+        $('solo-summary').textContent =
+          'Transit · ' +
+          duration(selectedPlan.durationMinutes) +
+          ' · Arrive ' +
+          scheduledTime(selectedPlan.arrival, selectedPlan.departure)
+    } else list.hidden = (options[mode]?.length ?? 0) < 2
     $('access-done').hidden = viewing === -1
     if (viewing !== -1) {
       const point = ends[viewing]
@@ -556,16 +610,105 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         )
       }
     }
-    arrive()
+    if (selectedPlan)
+      $('leave-time').textContent =
+        'Leave by ' +
+        clock.format(selectedPlan.departure) +
+        ' · Arrive ' +
+        scheduledTime(selectedPlan.arrival, selectedPlan.departure)
+    else arrive()
     draw(trip)
     if (refit) fit()
   }
   for (const m of modes)
     $('by-' + m).onclick = () => {
+      clearTransit()
       mode = m
       viewing = -1
       paint()
     }
+  transitButton.onclick = async () => {
+    if (transitRequest || loading || transitButton.hidden) return
+    const token = revision
+    const when = $('solo-time').value
+    if (!(await permission('Check buses and trams?', timetableNotice)) || token !== revision || !active)
+      return
+    clearTransit()
+    const request = new AbortController()
+    transitRequest = request
+    viewing = -1
+    paint(false)
+    try {
+      const result = await planTransit(
+        ends[0],
+        ends[1],
+        when ? { arriveBy: Date.parse(when) } : { leaveAt: Date.now() },
+        request.signal,
+      )
+      if (request.signal.aborted) return
+      transitRequest = undefined
+      plans = result
+      selectedPlan = plans[0]
+      paint()
+      if (!selectedPlan)
+        status.textContent =
+          'No scheduled journey found within four hours. Try another time in the next three weeks or move closer to a stop.'
+    } catch {
+      if (request.signal.aborted) return
+      transitRequest = undefined
+      paint(false)
+      status.textContent = 'Timetable unavailable. Check your connection or try again later.'
+    }
+  }
+  function renderTransit(stages) {
+    const chosen = selectedPlan
+    const short = (at) => scheduledTime(at, chosen.departure)
+    transitResults.replaceChildren()
+    plans.forEach((plan, i) => {
+      const rides = plan.legs.filter((l) => l.mode !== 'WALK')
+      const button = document.createElement('button')
+      button.setAttribute('aria-pressed', String(plan === chosen))
+      const times = document.createElement('strong')
+      times.textContent = short(plan.departure) + '–' + scheduledTime(plan.arrival, plan.departure)
+      const line = document.createElement('small')
+      const n = rides.length - 1
+      const walk = plan.legs
+        .filter((l) => l.mode === 'WALK')
+        .reduce((sum, l) => sum + l.arrival - l.departure, 0)
+      line.textContent =
+        rides.map((l) => (l.mode === 'BUS' ? 'Bus ' : 'Tram ') + l.service).join(' → ') +
+        ' · ' +
+        (n ? n + ' change' + (n > 1 ? 's' : '') : 'Direct') +
+        (walk ? ' · ' + duration(walk / 60000) + ' walk' : '')
+      button.append(times, duration(plan.durationMinutes), line)
+      button.onclick = () => {
+        selectedPlan = plan
+        paint()
+        transitResults.children[i].focus({ preventScroll: true })
+      }
+      transitResults.append(button)
+    })
+    const steps = document.createElement('ol')
+    connection(chosen).legs.forEach(({ instruction }, i) => {
+      const leg = chosen.legs[i]
+      const li = document.createElement('li')
+      if (leg.mode === 'WALK') li.className = 'walk'
+      const item = document.createElement(stages[i].length ? 'button' : 'span')
+      if (stages[i].length)
+        item.onclick = () => map.fitBounds(stages[i], { padding: [36, 36], maxZoom: 17, animate: false })
+      const time = document.createElement('small')
+      const gap = i && Math.floor((leg.departure - chosen.legs[i - 1].arrival) / 60000)
+      time.textContent =
+        short(leg.departure) +
+        '–' +
+        scheduledTime(leg.arrival, leg.departure) +
+        (gap ? ' · ' + gap + ' min wait to board' : '')
+      item.append(time, instruction)
+      li.append(item)
+      steps.append(li)
+    })
+    transitResults.append(steps, timetableCredit())
+  }
   $('reverse').onclick = () => {
     boxes.forEach((b) => b.cancel())
     invalidate()

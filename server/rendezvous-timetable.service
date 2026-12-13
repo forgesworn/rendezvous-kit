@@ -1,0 +1,21 @@
+[Unit]
+Description=Prepare the Greater Manchester public timetable for Rendezvous Kit
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/opt/bulk
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/opt/bulk/rendezvous
+ExecStart=/opt/bulk/rendezvous/server/update-timetable.sh
+Nice=10
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/bulk/rendezvous/timetable
+MemoryMax=1400M
+TimeoutStartSec=15min
+LimitCORE=0

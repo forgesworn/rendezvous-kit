@@ -10,6 +10,12 @@ The first-party deployment keeps the application, map tiles, postcode packs, map
 - From the [GeoNames postal export](https://download.geonames.org/export/zip/) run `python3 server/postcodes.py GB_full.csv.zip postal`. Publish the area packs. The client sends only the one or two area letters to fetch a pack, then matches the full code on the device. Keep the GeoNames, Royal Mail and OpenStreetMap notices in `docs/credits.txt`.
 - Publish the contents of `docs/` under `site/`. This is the same build as Pages, including its town index. Keep `server/`, build inputs, logs and the routing graph outside the public directory.
 
+### Greater Manchester timetable
+
+Install `server/manchester.py` and executable `server/update-timetable.sh` under `/opt/bulk/rendezvous/server`. Use Python 3.11 or later with Europe/London zone data and curl. Create `/opt/bulk/rendezvous/timetable` writable by deploy. The two rendezvous-timetable units belong in /etc/systemd/system. Run `systemctl daemon-reload`, start rendezvous-timetable.service once and check its result and the public file before enabling rendezvous-timetable.timer with `--now`.
+
+At 03:15 UTC the job fetches one fixed [TfGM GTFS export](https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs) independently of users. It checks publication time, service dates, counts and size before an atomic replacement. Check `journalctl -u rendezvous-timetable.service` for source hashes, mapped patterns and errors. Failed builds leave the previous file in place. Packs expire after 72 hours. Caddy serves only the exact compressed path. Keep the attribution and ODbL download in [the data notice](../docs/data.html#timetable). The [pack format and search limits](../transit-kit/README.md) travel with the separate MIT library.
+
 ### Local venue and entrance directory
 
 Run `npm ci` in the repository root. For entrances and squares, install osmium-tool and pyosmium on the build host (tested with 4.3.0). Store the [Great Britain](https://download.geofabrik.de/europe/great-britain.html) and [Ireland including Northern Ireland](https://download.geofabrik.de/europe/ireland-and-northern-ireland.html) OSM PBF extracts outside the site. Check the dated files against the published checksums. The examples below use local copies of the 2026-12-12 extracts. Keep the source dates, checksums and previous directory for rollback.

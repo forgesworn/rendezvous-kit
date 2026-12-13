@@ -320,6 +320,7 @@
                   <button id="by-walk" aria-pressed="true">Walk<strong></strong></button>
                   <button id="by-cycle" aria-pressed="false">Cycle<strong></strong></button>
                   <button id="by-drive" aria-pressed="false">Drive<strong></strong></button>
+                  <button id="by-transit" aria-pressed="false" hidden>Transit<strong>Check</strong></button>
                 </div>
                 <div id="path-list" role="group" aria-label="Choose a route" hidden></div>
                 <p id="solo-status" role="status"></p>
@@ -330,6 +331,7 @@
                   <input id="solo-time" type="datetime-local" />
                   <output id="leave-time" for="solo-time"></output>
                 </div>
+                <div id="regional-trip" hidden></div>
                 <button id="use-place" hidden>Use this destination for my group</button>
                 <p id="solo-note">
                   Try a UK postcode, a town or a street followed by a comma and town. Add a house number to
@@ -389,7 +391,7 @@
                   <summary>Travel limits &amp; privacy</summary>
                   <p>
                     Set minutes per person. A higher weight gives a journey more influence. Public transport
-                    needs a timetable for departures. Without one, times are rough estimates.
+                    uses scheduled times after a check in Greater Manchester or with a custom timetable. Other transit times are rough estimates.
                   </p>
                   <label class="check"
                     ><input type="checkbox" id="coarse" /> Approximate starts (up to 6 geohash
@@ -722,7 +724,7 @@
         <label for="overpass">Optional detailed venue source · Overpass</label
         ><input type="url" id="overpass" placeholder="Leave blank for our venue tiles" />
         <label for="transit">Timetable · OpenTripPlanner GraphQL</label
-        ><input type="url" id="transit" placeholder="Your OTP GTFS GraphQL endpoint" />
+        ><input type="url" id="transit" placeholder="Leave blank for Greater Manchester" />
         <label for="streets">Map · ForgeSworn or custom OpenMapTiles TileJSON</label
         ><input type="url" id="streets" value="https://dl.forgesworn.dev/rendezvous/map.json" />
       </details>

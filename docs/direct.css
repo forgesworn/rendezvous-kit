@@ -559,3 +559,74 @@
   color: #194d3e;
   font-weight: 680;
 }
+#travel-modes:has(#by-transit:not([hidden])) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#travel-modes:has(#by-transit:not([hidden])) button strong {
+  font-size: clamp(12px, 3.5vw, 14px);
+}
+#regional-trip {
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+#regional-trip > button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+  width: 100%;
+  background: white;
+  padding: 11px;
+  margin: 6px 0;
+  border-radius: 12px;
+  text-align: left;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+#regional-trip > button[aria-pressed='true'] {
+  border-color: #137052;
+  background: #e8f2e4;
+}
+#regional-trip small {
+  display: block;
+  grid-column: 1/-1;
+  color: var(--muted);
+  line-height: 1.4;
+  font-size: 13px;
+}
+#regional-trip ol {
+  list-style: none;
+  padding: 0 0 0 10px;
+}
+#regional-trip li {
+  border-left: 3px solid #157355;
+  padding-left: 12px;
+  position: relative;
+}
+#regional-trip li.walk {
+  border-left-style: dotted;
+}
+#regional-trip li:before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 12px;
+  width: 7px;
+  height: 7px;
+  background: white;
+  border: 2px solid #157355;
+  border-radius: 50%;
+}
+#regional-trip li > :is(span,button) {
+  display: block;
+  text-align: left;
+  padding: 7px 0;
+  color: var(--ink);
+  width: 100%;
+  line-height: 1.4;
+  font-size: 14px;
+}
+#regional-trip li button:hover {
+  text-decoration: underline;
+}
