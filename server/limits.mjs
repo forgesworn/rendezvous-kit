@@ -13,7 +13,9 @@ function locations(values, min, max) {
         lon >= -10.8 &&
         lon <= 2.1,
     )
-    return { lat, lon }
+    // Keep endpoints near the selected pin. A distant ferry connection can
+    // otherwise produce a zero-minute trip for towns outside the road graph.
+    return { lat, lon, search_cutoff: 500 }
   })
 }
 /** Construct a bounded Valhalla request from the supported planner fields. */

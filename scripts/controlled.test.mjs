@@ -21,6 +21,17 @@ const a = { lat: 53.08, lon: -1.57 },
 const route = { costing, locations: [a, b], callback: 'abc' }
 const iso = { costing, locations: [a], contours: [{ time: 20 }] }
 assert.equal(routeRequest('isochrone', iso).polygons, true)
+// A remote ferry terminal can be the nearest edge for a town outside the graph.
+// Keep the server limit on every point even if the caller requests a wider search.
+const remote = { lat: 53.3498, lon: -6.2603, search_cutoff: 35000 }
+const matrix = routeRequest('sources_to_targets', { costing, sources: [a, remote], targets: [remote, b] })
+for (const point of [
+  ...routeRequest('isochrone', { ...iso, locations: [remote] }).locations,
+  ...routeRequest('route', { ...route, locations: [a, remote] }).locations,
+  ...matrix.sources,
+  ...matrix.targets,
+])
+  assert.equal(point.search_cutoff, 500)
 assert.equal(routeRequest('route', route).callback, undefined)
 assert.equal(routeRequest('sources_to_targets', { costing, sources: [a], targets: [b] }).targets.length, 1)
 for (const [name, req] of [
