@@ -50,6 +50,9 @@ export function prepareGuide({ version, name, mode, path, steps }) {
     return track.distanceAt(index)
   })
   const last = starts.length - 1
+  // Arrival should never cover a preceding turn or the whole of a short trip.
+  const finalStart = starts.findLast((metres) => metres < track.lengthMetres)
+  const arrivalZone = Math.min(16, (track.lengthMetres - finalStart) / 2)
   const times = new Float64Array(starts.length)
   for (let i = last - 1; i >= 0; i--) times[i] = times[i + 1] + steps[i].minutes
   let previous,
@@ -73,7 +76,7 @@ export function prepareGuide({ version, name, mode, path, steps }) {
         arrival = 0
         return { state: 'away', offset: pos.offsetMetres }
       }
-      if (accuracy <= 20 && pos.remainingMetres < 16 && pos.offsetMetres < 16) arrival++
+      if (accuracy <= 20 && pos.remainingMetres < arrivalZone && pos.offsetMetres < 16) arrival++
       else arrival = 0
       previous = pos.metres
       let lo = 0,
@@ -86,8 +89,18 @@ export function prepareGuide({ version, name, mode, path, steps }) {
       const span = starts[hi] - starts[lo]
       const until = Math.max(0, starts[hi] - pos.metres)
       const minutes = times[hi] + (span ? (steps[lo].minutes * until) / span : 0)
-      const step = pos.metres < Math.min(8, starts[1]) ? 0 : hi
-      return { state: arrival >= 2 ? 'arrived' : 'following', step, until: step ? until : 0, minutes, pos }
+      // Retain a turn at the junction itself. Limit the grace distance on
+      // closely spaced turns so there is still time to preview the next one.
+      const atTurn = lo > 0 && pos.metres - starts[lo] <= Math.min(3, span / 4)
+      const starting = pos.metres < Math.min(8, starts[1] / 2)
+      const step = starting ? 0 : atTurn ? lo : hi
+      return {
+        state: arrival >= 2 ? 'arrived' : 'following',
+        step,
+        until: step === hi ? until : 0,
+        minutes,
+        pos,
+      }
     },
   }
 }

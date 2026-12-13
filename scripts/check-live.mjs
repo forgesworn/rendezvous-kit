@@ -128,7 +128,10 @@ try {
   // Even with live street tiles behind the dialog, device movement must
   // stay on the independent journey map.
   await page.context().grantPermissions(['geolocation'])
-  const start = trips[0].trip.locations[0]
+  // Concurrent route responses can arrive in either order.
+  const first = trips.find(({ trip }) => trip.legs[0].maneuvers[0].instruction === instructions[0])
+  assert.ok(first, 'No matching journey for the first traveller')
+  const start = first.trip.locations[0]
   await page.context().setGeolocation({ latitude: start.lat, longitude: start.lon, accuracy: 6 })
   await page.locator('#steps .follow-route').first().click()
   await el('guide').waitFor()
@@ -139,6 +142,7 @@ try {
   const groupCentre = await page.evaluate(() => window._map.getCenter())
   await allow('guide-start')
   await page.locator('.my-position').waitFor({ state: 'attached' })
+  await el('guide-status').filter({ hasText: 'Following' }).waitFor()
   await page.context().setGeolocation({ latitude: start.lat + 0.005, longitude: start.lon, accuracy: 5 })
   await el('guide-status').filter({ hasText: 'Off route' }).waitFor()
   assert.deepEqual(await page.evaluate(() => window._map.getCenter()), groupCentre)
