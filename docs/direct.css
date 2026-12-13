@@ -535,3 +535,27 @@
   margin-left: 6px;
   font-size: 1.35rem;
 }
+
+#search-settings {
+  background: #edf3e9;
+  padding: 12px;
+  border-radius: 12px;
+  color: #194d3e;
+}
+#search-settings summary {
+  font-weight: 700;
+  padding: 3px 0;
+}
+#area-query {
+  font-size: 16px;
+}
+#area-status:not(:empty) {
+  margin: 10px 0;
+}
+#search-settings #clear-area {
+  margin: 2px 0;
+}
+.local-results button[data-kind='region'] {
+  color: #194d3e;
+  font-weight: 680;
+}

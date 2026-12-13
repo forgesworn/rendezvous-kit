@@ -424,7 +424,7 @@
                     </select>
                     <button id="find">Find places</button>
                   </div>
-                  <p id="range-note">Britain &amp; Ireland · One 4.7 MB list. Searches run on this device.</p>
+                  <p id="range-note">Britain &amp; Ireland · Saved area or 4.7 MB list. Searches run on this device.</p>
                   <div class="links">
                     <button id="pin" aria-pressed="false">＋ Pin a place</button
                     ><button id="roads">Compare road routes</button>
@@ -660,6 +660,18 @@
       </form>
       <div class="row"><b>Map colours</b><button id="night" aria-pressed="false">Night map</button></div>
       <button id="private" class="wide">Use local map and estimates</button>
+      <details id="search-settings">
+        <summary id="search-summary">Save a search area</summary>
+        <p>
+          Search streets, house numbers and places faster on this device. Choose a town to see the
+          size of its region. ForgeSworn sees the broad region only after you agree.
+        </p>
+        <label for="area-query">Town in Britain or Ireland</label>
+        <input id="area-query" type="search" autocomplete="off" maxlength="100" placeholder="Find a town" />
+        <div class="local-results" id="area-choices"></div>
+        <output id="area-status" role="status"></output>
+        <button id="clear-area" class="wide" hidden>Delete search area</button>
+      </details>
       <h3>My offline journey</h3>
       <p>Save one route from Journeys to use its directions and map without a connection.</p>
       <div class="links">
@@ -671,7 +683,7 @@
       <p>
         Try Harrogate or load a Protomaps vector archive. Save the planner and one map on this device for
         offline use. Saving replaces the previous map. Delete saved removes the planner, map, saved journey
-        and any downloaded house number file.
+        search area and any downloaded house number file.
       </p>
       <div class="links">
         <button id="town">Load Harrogate · 3.3 MB</button
@@ -682,7 +694,7 @@
         <button id="save">Save offline</button><button id="load">Open saved</button
         ><button id="forget">Delete saved</button>
       </div>
-      <button id="forget-numbers" class="wide">Delete house numbers</button>
+      <button id="forget-numbers" class="wide">Delete house numbers and search area</button>
       <output id="stored" role="status"></output>
       <details>
         <summary>Download this area</summary>

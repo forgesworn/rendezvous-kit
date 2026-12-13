@@ -1,5 +1,6 @@
 import { address, localSearch, localMatches, permission, endpoint } from './maps.js'
-import { home, postcode } from './places.js'
+import { chooseRegion } from './search-area.js'
+import { home, postcode, sameTown } from './places.js'
 const $ = (id) => document.getElementById(id)
 /** Collapse or expand the map and a touch-draggable results sheet. */
 export function mapControls(map, fit) {
@@ -153,7 +154,7 @@ export function placeField(field, results, status, { select, hint, change, near,
       const request = ++revision
       const current = () => key === epoch && request === revision
       try {
-        const { items, offer, missing, unavailable, more } = await localMatches(
+        const { items, offer, missing, unavailable, more, regional, region } = await localMatches(
           q,
           point,
           !!places.length,
@@ -169,7 +170,7 @@ export function placeField(field, results, status, { select, hint, change, near,
           items.unshift({
             name: 'Check house number',
             kind: 'lookup',
-            hint: 'Get the 20.9 MB file · Search on this device',
+            hint: 'Britain and Ireland · 20.9 MB · Search on this device',
             async run() {
               if (
                 !(await permission(
@@ -184,10 +185,38 @@ export function placeField(field, results, status, { select, hint, change, near,
               await show(true)
             },
           })
+        if (region) {
+          items.push({
+            name: 'Save ' + region.label + ' · ' + region.size,
+            kind: 'region',
+            hint: 'Streets, places and house numbers · Shares region',
+            async run() {
+              try {
+                const ok = await chooseRegion(region, permission, () => {
+                  if (key !== epoch) return
+                  revision++
+                  status.textContent = 'Loading search area…'
+                })
+                if (ok && key === epoch) {
+                  clearOptions()
+                  draw(localities)
+                  await show()
+                }
+              } catch {
+                if (key === epoch)
+                  status.textContent = 'Search area unavailable. Try again or check the nationwide file.'
+              }
+            },
+          })
+        }
         if (more) {
           let loading = false
           items.push({
-            name: offer ? 'Find street instead' : 'More matches',
+            name: regional
+              ? 'Search all of Britain and Ireland'
+              : offer
+                ? 'Find street instead'
+                : 'More matches',
             kind: 'more',
             hint: 'Search the full lists on this device · up to 15.3 MB',
             async run() {
@@ -202,17 +231,28 @@ export function placeField(field, results, status, { select, hint, change, near,
             },
           })
         }
-        if (all) draw([...localities, ...items])
+        // Keep an active keyboard choice stable. Otherwise let street and
+        // place suggestions precede towns that only match the prefix.
+        if (regional && highlighted < 0 && !results.contains(document.activeElement)) {
+          const exact = (p) => sameTown(p.name.slice(0, -4), q)
+          const extra = localities.filter((p) => !exact(p))
+          const split = Math.min(3, items.filter((p) => p.kind !== 'more').length)
+          draw([...localities.filter(exact), ...items.slice(0, split), ...extra, ...items.slice(split)])
+        } else if (all) draw([...localities, ...items])
         else draw(items, true)
         status.textContent = missing
           ? 'No mapped number here. Check the street or use a pin.'
           : unavailable
             ? 'Place list unavailable. Try a town, UK postcode or pin.'
-            : offer
-              ? 'Check the number or look up the street.'
-              : results.children.length
-                ? 'Local matches · Choose a place.'
-                : 'No local match. Try a town, a UK postcode or a map pin.'
+            : regional
+              ? items.some((item) => item.kind !== 'more')
+                ? 'Search area · Choose a match.'
+                : 'No match in this area. Try a town or search nationwide.'
+              : offer
+                ? 'Check the number or look up the street.'
+                : results.children.length
+                  ? 'Local matches · Choose a place.'
+                  : 'No local match. Try a town, a UK postcode or a map pin.'
       } catch {
         if (!current()) return
         if (!allowDownload) {

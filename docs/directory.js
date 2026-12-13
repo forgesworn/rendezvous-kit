@@ -1,3 +1,4 @@
+import { unpackRegion } from './regions.js'
 import { createNameIndex } from './map/names.js'
 import { streetKey, streetSearch } from './map/streets.js'
 import { accessPoints } from './entrances.js'
@@ -6,11 +7,25 @@ import { distanceFromCoords } from './lib/geohash/geodesy.js'
 
 // Decode once off the UI thread. The same data supports name and radius searches.
 export async function openDirectory(buffer, kind = 'venues') {
+  if (kind.region) {
+    const files = await unpackRegion(kind.region, buffer, kind.entry)
+    const find = Object.create(null)
+    for (const [section, data] of Object.entries(files)) find[section] = await openDirectory(data, section)
+    return ({ section, ...args }) => find[section](args)
+  }
   const bytes = new Uint8Array(buffer)
-  let stream = new Blob([bytes]).stream()
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) stream = stream.pipeThrough(new DecompressionStream('gzip'))
+  // Regional sections are already decompressed. Keep the original bytes
+  // for binary search and avoid creating temporary blobs in workers.
+  const compressed = bytes[0] === 0x1f && bytes[1] === 0x8b
+  const raw = compressed
+    ? new Uint8Array(
+        await new Response(
+          new Response(bytes).body.pipeThrough(new DecompressionStream('gzip')),
+        ).arrayBuffer(),
+      )
+    : bytes
   if (kind === 'streets' || kind === 'centres' || kind === 'numbers') {
-    const find = streetSearch(new Uint8Array(await new Response(stream).arrayBuffer()))
+    const find = streetSearch(raw)
     return ({ query, number, centre, metres, exactOnly }) => {
       const rank = centre
         ? (lat, lon) => {
@@ -37,7 +52,7 @@ export async function openDirectory(buffer, kind = 'venues') {
       return exact.concat(pins.filter((p) => streetKey(p.name) !== key)).slice(0, options.limit)
     }
   }
-  const rows = await new Response(stream).json()
+  const rows = JSON.parse(new TextDecoder().decode(raw))
   let find
   return ({ query, centre, types, metres }) => {
     if (query == null) return withinRadius(rows, centre, types, metres)

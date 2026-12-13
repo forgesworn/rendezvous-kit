@@ -61,7 +61,22 @@ After any change to the cities, venues or streets files, run `node scripts/build
 
 Road points use the midpoint of a middle segment on each named way with selected highway tags. The builder thins nearby points with the same name to roughly 400 m spacing. House points need both addr:street and a simple addr:housenumber. Ways use a segment midpoint, nodes their actual position. The data excludes units, ranges and interpolation. Treat locality labels as approximate. See the [Map Kit format](../map-kit/README.md#searching-a-street-or-house-number-file) and keep the ODbL notices current.
 
-Publish only `numbers.bin.gz` under `search/20261212/` beside `site/`. Check both SHA-256 digests and the printed point counts. Serve the gzip bytes unchanged without Content-Encoding. Use a new date for every update and keep the previous file for saved planners and rollback. Update the URL in `docs/maps.js`, tests, download sizes and `docs/credits.txt` before regenerating the offline manifest. The house file has separate consent and cache storage. Do not add it to the offline manifest. Validate the Caddy import before switching the deployment. Test both site origins. To roll back, restore the previous site and retain the versioned files.
+Publish `numbers.bin.gz` under `search/20261212/` beside `site/`. Check both SHA-256 digests and the printed point counts. Serve the gzip bytes unchanged without Content-Encoding. Use a new date for every update and keep the previous file for saved planners and rollback. Update the URLs in `docs/maps.js` and `docs/search-area.js`, tests, download sizes and `docs/credits.txt` before regenerating the offline manifest. The house file has separate consent and cache storage. Do not add it to the offline manifest. Validate the Caddy import before switching the deployment. Test both site origins. To roll back, restore the previous site and retain the versioned files.
+
+### Optional search areas
+
+Build these after the street, number, venue and city files are final. Use the same dated inputs throughout. Cargo runs the existing Map Kit reader. Allow about 1 GB of scratch space. The generator removes its temporary files.
+
+~~~sh
+node scripts/build-search-areas.mjs build/streets/numbers.bin.gz build/areas
+cp build/areas/areas.js docs/map/
+node scripts/offline.mjs
+npm run check:map
+~~~
+
+Each number in `docs/map/areas.js` identifies a populated cell spanning 1° north and 2° east. The south-west corner of cell 10 is 49°N, 11°W. Number cells eastwards in rows of seven, moving north one degree per row. Include 0.24° latitude and 0.50° longitude on each side for a 25 km search around any point in the cell. Each gzip payload starts with ASCII RVA1 and three unsigned little-endian 32-bit integers giving the cell number, street byte length and number byte length. The two RVS1 indexes are followed by the venue JSON. The browser checks the compressed size and SHA-256 against the bundled catalogue before opening a file.
+
+Deploy only `build/areas/*.bin.gz` to `search/20261212/areas/` alongside the national numbers file. Validate the Caddy import and compare every hosted digest against the catalogue before switching the site. Never reuse a URL for changed bytes. Retain older versions for saved installations. Use the same rollback procedure as for the numbers file. An obsolete, incomplete or evicted regional cache falls back to the national search without requesting another region.
 
 ## Services
 
