@@ -19,7 +19,7 @@ try {
     const url = new URL(r.url())
     seen.add(url.origin)
     if (url.pathname.includes('/postal/')) postcodeRequests.push(url.href)
-    if (/DE4\s*4EU/i.test(decodeURIComponent(url.href) + (r.postData() || '')))
+    if (/SW1A\s*0AA/i.test(decodeURIComponent(url.href) + (r.postData() || '')))
       errors.push('Full postcode left the device')
   })
   page.on('requestfailed', (r) => {
@@ -41,16 +41,16 @@ try {
     await page.locator('#consent [value=yes]').click()
   }
   await click('start')
-  await el('where').fill('DE4 4EU')
+  await el('where').fill('SW1A 0AA')
   await allow('online')
   await page
     .locator('#matches button')
-    .filter({ hasText: /DE4 4EU/ })
+    .filter({ hasText: /SW1A 0AA/ })
     .first()
     .click()
-  assert.deepEqual(postcodeRequests, ['https://dl.forgesworn.dev/rendezvous/postal/DE.json.gz'])
+  assert.deepEqual(postcodeRequests, ['https://dl.forgesworn.dev/rendezvous/postal/SW.json.gz'])
   await click('clear')
-  for (const name of ['Wirksworth, UK', 'Cromford, UK']) {
+  for (const name of ['Soho, UK', 'Bloomsbury, UK']) {
     await el('where').fill(name)
     await page
       .locator('#matches button')
@@ -82,7 +82,7 @@ try {
   assert.match(roadStatus, /Live travel times · [1-5]/)
   assert.equal(await page.locator('#steps details').count(), 2)
   assert.deepEqual(errors, [])
-  console.log('Wirksworth and Cromford routes passed')
+  console.log('Soho and Bloomsbury routes passed')
 } finally {
   await browser?.close()
 }
