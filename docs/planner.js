@@ -125,6 +125,7 @@ let candidates = [],
   pinned = false,
   action,
   routed = false,
+  roadReach = null,
   paths = [],
   savedGroup = null,
   routesRequest,
@@ -168,6 +169,12 @@ const geometry = (p) => ({ type: 'Feature', properties: {}, geometry: p })
 const toggle = (id, on) => $(id).setAttribute('aria-pressed', String(on))
 function fit() {
   const locations = [...points.map(approximate), ...ranked.map((r) => r.venue)]
+  if (roadReach && map.hasLayer(zones)) {
+    const extent = L.latLngBounds(locations.map(ll))
+    for (const ring of roadReach) for (const [lon, lat] of ring.coordinates[0]) extent.extend([lat, lon])
+    map.fitBounds(extent, { padding: [30, 40], maxZoom: 16, animate: false })
+    return
+  }
   if (locations.length) map.fitBounds(locations.map(ll), { padding: [60, 75], maxZoom: 16, animate: false })
 }
 $('extent').onclick = fit
@@ -368,7 +375,13 @@ function renderPeople() {
 function showAreas(isochrones, overlap) {
   for (const [i, p] of isochrones.entries()) {
     L.geoJSON(geometry(p), {
-      style: { color: colours[i], fillOpacity: 0.04, opacity: 0.7, weight: 1.7 },
+      style: {
+        color: colours[i],
+        fillOpacity: roadReach ? 0.11 : 0.04,
+        opacity: roadReach ? 0.92 : 0.7,
+        weight: roadReach ? 2.2 : 1.7,
+        className: roadReach ? 'road-reach' : 'estimate-reach',
+      },
       interactive: false,
     }).addTo(zones)
   }
@@ -510,6 +523,7 @@ async function update(refit = false, live = null) {
   action?.abort()
   routesRequest?.abort()
   routed = false
+  roadReach = null
   group.selected(null)
   action = new AbortController()
   const signal = action.signal
@@ -597,7 +611,36 @@ console.log(results)`
         try {
           results = await assessVenues(live, shortlist, { ...options, signal })
           if (!results.length) throw Error('No routes for the full group.')
+          if (signal.aborted || version !== revision) return
           routed = true
+          if (points.every((p) => p.mode !== 'public_transit')) {
+            try {
+              const contours = await Promise.all(
+                points.map((p) => live.computeIsochrone(approximate(p), p.mode, p.maxTimeMinutes, signal)),
+              )
+              if (signal.aborted || version !== revision) return
+              const roads = contours.map((c) => localArea(c.polygon, meridian()))
+              // A hole can represent unreachable land. Do not fill it by intersecting exteriors alone.
+              let common = []
+              if (roads.every((p) => p.coordinates.length === 1 && p.coordinates[0].length <= 1600)) {
+                try {
+                  common = intersectPolygonsAll(roads)
+                } catch {
+                  /* Draw the individual contours. */
+                }
+              }
+              roadReach = roads
+              zones.clearLayers()
+              drawPeople()
+              showAreas(roads, common)
+            } catch {
+              if (signal.aborted || version !== revision) return
+              roadReach = null
+              zones.clearLayers()
+              drawPeople()
+              showAreas(rings, intersectPolygonsAll(rings))
+            }
+          }
         } catch {
           if (version !== revision || signal.aborted) return
           $('lookup').textContent = 'Routes unavailable for this group. Showing straight-line estimates.'
@@ -613,7 +656,8 @@ console.log(results)`
         ' · ' +
         (candidates.length
           ? results.filter((r) => r.feasible).length + ' of ' + results.length + ' within limits'
-          : 'Drag the centre or find nearby places')
+          : 'Drag the centre or find nearby places') +
+        (routed ? (roadReach ? ' · Road reach' : ' · Estimated reach') : '')
       if (best && !best.feasible) {
         const button = document.createElement('button')
         button.textContent =
@@ -1101,7 +1145,7 @@ $('find').onclick = async () => {
         found.length +
         ' places found · ' +
         (area ? 'saved map' : rich ? 'Overpass' : 'map data') +
-        '. Check real routes for road times.'
+        '. Choose Check road reach & routes for travel times.'
       revealResults()
     }
   } catch (e) {
@@ -1121,17 +1165,14 @@ async function routeConsent() {
     )
   const road = transport.some((m) => m !== 'public_transit') ? endpoint('valhalla') : null
   const transit = useTransit ? endpoint('transit') : null
-  const hosts = [road, transit]
-    .filter(Boolean)
-    .map((u) => u.host)
-    .join(' and ')
+  const hosts = [...new Set([road, transit].filter(Boolean).map((u) => u.host))].join(' and ')
   if (
     !(await permission(
       'Calculate routes?',
       hosts +
         ' will receive the ' +
         ($('coarse').checked ? 'approximate' : 'displayed') +
-        ' starts for each relevant mode, destinations and your IP.' +
+        ' starts, travel modes, time limits, destinations and your IP to calculate travel areas, times and directions.' +
         (transit ? ' Timetable searches also send your meeting time if set.' : '') +
         ' Make sure everyone agrees.',
     ))
@@ -1146,20 +1187,23 @@ $('roads').onclick = async () => {
     if (!live || version !== revision) return
     await update(true, live)
     if (version + 1 === revision && routed) {
-      $('lookup').textContent =
-        'Checked real routes. Choose Directions for the steps. Travel areas are still estimates.'
+      $('lookup').textContent = roadReach
+        ? 'Road reach · Valhalla followed the street network for each time limit.'
+        : 'Road times available. Reach is still estimated for this group.'
       revealResults()
+      await directions(live)
     }
   } catch (e) {
     $('lookup').textContent = e.message
   }
 }
-$('directions').onclick = async () => {
+$('directions').onclick = () => directions()
+async function directions(approved) {
   const best = ranked[selected]
   const version = revision
   const steps = $('steps')
   try {
-    const live = await routeConsent()
+    const live = approved || (await routeConsent())
     if (!live || version !== revision || best !== ranked[selected]) return
 
     choose(selected)
@@ -1188,7 +1232,9 @@ $('directions').onclick = async () => {
       if (path.length > 1) {
         paths[i] = path
         journeys.removeLayer(lines[i])
-        L.polyline(path, { color: colours[i], weight: 4, interactive: false }).addTo(journeys)
+        L.polyline(path, { color: colours[i], weight: 4, className: 'road-route', interactive: false }).addTo(
+          journeys,
+        )
       }
     }
     explain()
@@ -1267,7 +1313,7 @@ if (!(await group.restore()) && !restorePlan()) {
   if (location.hash === '#live') {
     $('planner').scrollIntoView()
     $('arrival').textContent =
-      'Live routes are here. Add two travellers, then choose Find places or Check real routes.'
+      'Live routes are here. Add two travellers, then choose Find places or Check road reach & routes.'
     $('arrival').hidden = false
   }
 }

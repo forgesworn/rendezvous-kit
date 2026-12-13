@@ -1,15 +1,9 @@
 // Manual smoke with public landmarks only. Never run this against personal data in CI.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = process.env.SITE_URL || 'http://127.0.0.1:48165/'
-const server = process.env.SITE_URL
-  ? null
-  : spawn(process.execPath, ['scripts/preview.mjs'], { env: { ...process.env, PREVIEW_PORT: '48165' } })
+const site = process.env.SITE_URL || 'https://dl.forgesworn.dev/rendezvous/'
 let browser
 try {
-  if (server) await once(server.stdout, 'data')
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
   const page = await browser.newPage({ viewport: { width: 1300, height: 900 }, reducedMotion: 'reduce' })
   page.setDefaultTimeout(90000)
@@ -18,12 +12,22 @@ try {
     errors.push(e.message)
     console.log(e.message)
   })
+  const seen = new Set()
+  const postcodeRequests = []
+  page.on('request', (r) => {
+    if (!/^https?:/.test(r.url())) return
+    const url = new URL(r.url())
+    seen.add(url.origin)
+    if (url.pathname.includes('/postal/')) postcodeRequests.push(url.href)
+    if (/DE4\s*4EU/i.test(decodeURIComponent(url.href) + (r.postData() || '')))
+      errors.push('Full postcode left the device')
+  })
   page.on('requestfailed', (r) => {
     if (r.failure()?.errorText !== 'net::ERR_ABORTED')
       console.log('failed', new URL(r.url()).host, r.failure()?.errorText)
   })
   page.on('response', (r) => {
-    if (!r.ok() || r.url().includes('valhalla') || r.url().includes('photon'))
+    if (!r.ok() || r.url().includes('/api/'))
       console.log(r.status(), new URL(r.url()).host, new URL(r.url()).pathname.slice(0, 40))
   })
   page.on('console', (m) => {
@@ -36,60 +40,49 @@ try {
     await click(id)
     await page.locator('#consent [value=yes]').click()
   }
-  const wait = async (id, busy) => {
-    await page.waitForFunction(
-      ([id, busy]) => {
-        const text = document.getElementById(id).textContent
-        return !!text && !text.includes(busy)
-      },
-      [id, busy],
-    )
-    console.log(id, (await el(id).textContent()).slice(0, 130))
-  }
   await click('start')
-  await el('where').fill('Harrogate')
+  await el('where').fill('DE4 4EU')
   await allow('online')
-  await wait('guidance', 'Searching')
   await page
     .locator('#matches button')
-    .filter({ hasText: /Harrogate/ })
+    .filter({ hasText: /DE4 4EU/ })
     .first()
     .click()
-  await click('manual')
-  if (!(await page.locator('.traveller').count())) {
-    await el('coords').fill('53.992, -1.537')
-    await click('add')
+  assert.deepEqual(postcodeRequests, ['https://dl.forgesworn.dev/rendezvous/postal/DE.json.gz'])
+  await click('clear')
+  for (const name of ['Wirksworth, UK', 'Cromford, UK']) {
+    await el('where').fill(name)
+    await page
+      .locator('#matches button')
+      .filter({ hasText: name.split(',')[0] })
+      .first()
+      .click()
   }
-  await el('coords').fill('53.9951, -1.5465')
-  await click('add')
   await page.locator('.result').first().waitFor()
   await allow('find')
-  await wait('lookup', 'Looking')
+  // Consent dialogs resolve asynchronously. Wait for the new result, since
+  // the previous message can still be visible after the click returns.
+  await el('lookup').filter({ hasText: /places found · map data/ }).waitFor()
   console.log('Venues', await page.locator('.result-name b').allTextContents())
   await allow('roads')
-  await wait('lookup', 'Checking')
+  await el('lookup').filter({ hasText: 'Road reach · Valhalla' }).waitFor()
   const roadStatus = await el('status').textContent()
   console.log(roadStatus, (await el('results').textContent()).slice(0, 140))
-  if (roadStatus.includes('Live')) {
-    await allow('directions')
-    await wait('steps', 'Getting')
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll('#steps details').length === 2 ||
-        document.getElementById('steps').textContent.includes('unavailable'),
-    )
-  }
+  assert.equal(await page.locator('path.road-reach').count(), 2)
+  await page.locator('#steps details').nth(1).waitFor({ state: 'attached' })
   await allow('tiles')
   await page.waitForFunction(() => document.getElementById('basemap').dataset.ready)
   await el('desk').evaluate((e) => e.scrollIntoView({ block: 'center' }))
   if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + '/live.png' })
   console.log('Map', await el('map-note').textContent())
-  assert.equal(await page.locator('.result').count(), 5)
+  assert.ok((await page.locator('.result').count()) >= 1)
+  assert.equal(await page.locator('path.road-route').count(), 2)
+  assert.ok([...seen].every((o) => o === new URL(site).origin || o === 'https://dl.forgesworn.dev'))
+  console.log('Only contacted', ...seen)
   assert.match(roadStatus, /Live travel times · [1-5]/)
   assert.equal(await page.locator('#steps details').count(), 2)
   assert.deepEqual(errors, [])
-  console.log('Live landmarks passed')
+  console.log('Wirksworth and Cromford routes passed')
 } finally {
   await browser?.close()
-  server?.kill()
 }

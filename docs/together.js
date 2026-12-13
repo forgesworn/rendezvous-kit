@@ -202,8 +202,7 @@ export function collaboration({ current, restore, append }) {
     $('meeting').textContent = text
     ics = URL.createObjectURL(new Blob([calendar(place, when)], { type: 'text/calendar' }))
     $('calendar').href = ics
-    $('navigate').href =
-      'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lon + '#map=17/' + lat + '/' + lon
+    $('navigate').onclick = () => window._map.setView([lat, lon], 16)
     $('confirmed').hidden = false
     return text
   }

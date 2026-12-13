@@ -2,6 +2,10 @@
 <html lang="en-GB">
   <head>
     <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="base-uri 'none'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-src 'none'; form-action 'self'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>What gets shared · Rendezvous Kit</title>
     <link rel="stylesheet" href="style.css" />
@@ -32,11 +36,11 @@
       <a href="./">← Back to Rendezvous Kit</a>
       <h1>What gets shared</h1>
       <p>
-        The planner is a static site on
-        <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages"
-          >GitHub Pages</a
-        >. GitHub receives ordinary requests for the page, fonts, town list and other assets, including your
-        IP address. No sign-in, analytics or central group database is required.
+        You can open the planner
+        <a href="https://dl.forgesworn.dev/rendezvous/">directly on ForgeSworn’s Hetzner host</a> or on
+        <a href="https://forgesworn.github.io/rendezvous-kit/">GitHub Pages</a>. The chosen host receives
+        ordinary requests for the page, fonts, town list and other assets, including your IP address. No
+        sign-in, analytics or central group database is required.
       </p>
       <h2>On your device</h2>
       <p>
@@ -54,33 +58,39 @@
       </p>
       <h2>Optional services</h2>
       <p>
-        Each provider receives your IP and ordinary connection details. The default local map makes no live
-        street, address, venue or route requests. The settings let you change providers for this tab.
+        The default map and town search run on this device. Street maps, postcode areas, venue tiles, map
+        downloads and road routes are separate choices. Our default server is dl.forgesworn.dev on Hetzner. It
+        receives your IP and ordinary connection details. We run our own copy of the data and Valhalla. These
+        requests do not go to another mapping company. Access logs are disabled for these services. A
+        short-lived rate limit uses your IP in memory. This does not prevent network providers from seeing
+        connection details.
       </p>
       <ul>
         <li>
-          Streets sends visible map areas as you move to <a href="https://openfreemap.org/">OpenFreeMap</a> by
-          default. This can reveal a group’s location. Switch Streets off to stop. Find places requests nearby
-          map tiles around the selected destination, or a search box from your Overpass provider. A loaded
-          local archive takes priority. A photo loads only after you agree to contact the image host.
+          Streets requests tiles for the areas you view. This can reveal starts as you pan, zoom or add
+          people. Turn Streets off to stop. Download this area sends the displayed map bounds. Find places
+          requests nearby tiles. A loaded local archive takes priority for venue search.
         </li>
         <li>
-          Search online sends the submitted query to <a href="https://github.com/komoot/photon">Photon</a> by
-          default. Use public landmarks. Check the returned town and postcode.
+          Look up postcode downloads a broad UK postcode area, such as DE, after you agree. The full code is
+          matched on your device. A postcode is an approximate centre. If you subsequently choose routes or
+          streets, those requests may reveal the selected location.
         </li>
         <li>
-          Live times and directions send displayed starting coordinates, modes and destinations to the routing
-          provider. For approximate starts the planner sends area centres. Ask everyone first. Default road
-          routing uses
-          <a href="https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/">FOSSGIS Valhalla</a
-          >. A configured OpenTripPlanner server receives transit journeys and the meeting time if supplied.
-          Coverage varies. Straight-line estimates ignore roads, barriers and service times. Check opening
-          hours and accessibility with the venue.
+          Road times, reach and directions send the displayed starts, modes, limits and destinations to the
+          router. Approximate starts use area centres. Ask everyone first. Road reach uses the road network
+          and is still an estimate of travel time. Direct estimates ignore roads and barriers. Coverage
+          varies. Check opening hours and accessibility with the venue.
         </li>
         <li>
-          Fetching an archive sends the map bounds to the extractor you specify. A group relay is optional.
-          Its operator sees the room identifier, connection times, IPs and encrypted messages. Only use
-          servers you trust. Disconnect to stop polling. Other providers may retain their own logs.
+          You can specify other services for this tab. An optional Photon server receives your submitted
+          query. An Overpass server receives an area, and loading a photograph contacts its host after
+          confirmation. A timetable server receives transit journeys and any meeting time. Other operators may
+          retain logs.
+        </li>
+        <li>
+          A group relay is optional. Its operator sees the room identifier, connection times, IPs and
+          encrypted messages. Disconnect to stop polling. Use only servers you trust.
         </li>
       </ul>
       <h2>Sharing with friends</h2>
@@ -103,7 +113,8 @@
         and links opened in another app leave this page under your control.
       </p>
       <p>
-        <a href="credits.txt">Sources and licences</a> · <a href="https://github.com/forgesworn/rendezvous-kit/security/policy">Contact</a>
+        <a href="credits.txt">Sources and licences</a> ·
+        <a href="https://github.com/forgesworn/rendezvous-kit/security/policy">Contact</a>
       </p>
     </article>
   </body>

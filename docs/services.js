@@ -1,3 +1,4 @@
+import { home } from './places.js'
 import { ValhallaEngine } from './lib/index.js'
 import { areaBounds, clipBox } from './map/index.js'
 import { permission, read } from './maps.js'
@@ -44,10 +45,32 @@ async function timetable(url, origin, destination, when, signal) {
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
 export function liveEngine(road, transit, when) {
   const valhalla = road ? new ValhallaEngine({ baseUrl: road.href, timeoutMs: 15000 }) : null
+  const request = (signal, fn) => (road?.href === home + 'api' ? fn() : paced(signal, fn))
   return {
+    async computeIsochrone(origin, mode, minutes, signal) {
+      if (mode === 'public_transit') throw Error('Transit reach requires a timetable.')
+      const result = await request(signal, () => valhalla.computeIsochrone(origin, mode, minutes, signal))
+      const { polygon } = result
+      if (
+        polygon?.type !== 'Polygon' ||
+        !polygon.coordinates?.length ||
+        !polygon.coordinates.every(
+          (r) =>
+            Array.isArray(r) &&
+            r.length >= 4 &&
+            r.length <= 20000 &&
+            r.every(
+              ([lon, lat]) =>
+                Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180,
+            ),
+        )
+      )
+        throw Error('No road contour')
+      return result
+    },
     async computeRouteMatrix(from, to, mode, signal) {
       if (mode !== 'public_transit')
-        return paced(signal, () => valhalla.computeRouteMatrix(from, to, mode, signal))
+        return request(signal, () => valhalla.computeRouteMatrix(from, to, mode, signal))
       const entries = []
       for (const [i, a] of from.entries())
         for (const [j, b] of to.entries()) {
@@ -57,7 +80,8 @@ export function liveEngine(road, transit, when) {
       return { entries }
     },
     async computeRoute(from, to, mode, signal) {
-      if (mode !== 'public_transit') return paced(signal, () => valhalla.computeRoute(from, to, mode, signal))
+      if (mode !== 'public_transit')
+        return request(signal, () => valhalla.computeRoute(from, to, mode, signal))
       const plan = await timetable(transit, from, to, when, signal)
       if (!plan) throw Error('No itinerary')
       return plan

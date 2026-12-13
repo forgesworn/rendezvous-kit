@@ -1,0 +1,26 @@
+[Unit]
+Description=Rendezvous Kit street and venue tiles
+After=network.target
+RequiresMountsFor=/opt/bulk
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/bulk/rendezvous/maps
+ExecStart=/usr/local/bin/go-pmtiles serve --quiet --interface=127.0.0.1 --port=18570 --cache-size=48 /opt/bulk/rendezvous/maps
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+StandardOutput=null
+StandardError=null
+MemoryMax=320M
+CPUQuota=100%
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

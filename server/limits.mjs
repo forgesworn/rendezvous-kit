@@ -1,0 +1,52 @@
+// Narrow public contract. Never forward caller-controlled URLs, options or headers.
+function check(ok) {
+  if (!ok) throw Error('Invalid request')
+}
+function locations(values, min, max) {
+  check(Array.isArray(values) && values.length >= min && values.length <= max)
+  return values.map(({ lat, lon }) => {
+    check(
+      Number.isFinite(lat) &&
+        Number.isFinite(lon) &&
+        lat >= 49.5 &&
+        lat <= 61.1 &&
+        lon >= -10.8 &&
+        lon <= 2.1,
+    )
+    return { lat, lon }
+  })
+}
+/** Construct a bounded Valhalla request from the supported planner fields. */
+export function routeRequest(action, body) {
+  const { costing } = body
+  check(['pedestrian', 'auto', 'bicycle'].includes(costing))
+  if (action === 'isochrone') {
+    const time = body.contours?.[0]?.time
+    check(Number.isInteger(time) && time >= 1 && time <= 120)
+    return {
+      costing,
+      locations: locations(body.locations, 1, 1),
+      contours: [{ time }],
+      polygons: true,
+      generalize: 12,
+    }
+  }
+  if (action === 'route')
+    return {
+      costing,
+      locations: locations(body.locations, 2, 2),
+      directions_type: 'maneuvers',
+      language: 'en-GB',
+      units: 'kilometers',
+    }
+  if (action === 'sources_to_targets')
+    return { costing, sources: locations(body.sources, 1, 5), targets: locations(body.targets, 1, 5) }
+  throw Error('Unsupported')
+}
+/** Limit the download to a small part of the regional map. */
+export function extractBox({ bbox, maxzoom }) {
+  check(Array.isArray(bbox) && bbox.length === 4 && bbox.every(Number.isFinite) && maxzoom === 15)
+  const [w, s, e, n] = bbox
+  check(w >= -10.8 && e <= 2.1 && s >= 49.5 && n <= 61.1 && w < e && s < n && e - w <= 0.5 && n - s <= 0.5)
+  return [w, s, e, n]
+}
