@@ -1,4 +1,14 @@
+import { tileNames } from './cartography.js'
 import { drawNames } from './labels.js'
+
+// Decode a visible street square shared by local archives and fixed downloads.
+export function streetDetail(layers, z) {
+  const paths = pathsFromTile(layers, z)
+  return {
+    ...Object.fromEntries(Object.entries(paths).map(([k, d]) => [k, new Path2D(d)])),
+    labels: tileNames(layers, z),
+  }
+}
 
 // Geometry only. Both the build and the browser read the same Protomaps layers.
 const green = new Set([
@@ -90,6 +100,7 @@ export function overview(map, file, night, id = 'overview') {
   const cache = new Map()
   let tiles = {},
     neighbourhood = {},
+    route,
     enabled = true
   const paths = (key, packed) => {
     if (!cache.has(key)) {
@@ -123,23 +134,26 @@ export function overview(map, file, night, id = 'overview') {
       : ['#f4f0e4', '#98cfdf', '#bbdcac', '#e6dfd1', '#ffffff', '#d8cfbf', '#ffcd78']
     const visible = []
     let detail = 0
-    for (const z of [8, 12, 15]) {
-      if (zoom < z - 2 || (z === 15 && !Object.keys(neighbourhood).length)) continue
+    for (const z of [8, 12, 13, 14, 15]) {
+      const local = z === 15 && Object.keys(neighbourhood).length
+      const along = z === route?.zoom && zoom >= z - 1
+      if (zoom < z - 2 || (z > 12 && !local && !along)) continue
       const world = 2 ** z,
         span = 256 * 2 ** (zoom - z)
       for (let i = Math.floor(origin.x / span); i * span < origin.x + size.x; i++) {
         for (let j = Math.floor(origin.y / span); j * span < origin.y + size.y; j++) {
           const key = [z, ((i % world) + world) % world, j].join('/')
-          const tile = z === 15 ? neighbourhood[key] : tiles[key]
+          const square = (local && neighbourhood[key]) || (along && route.get(key))
+          const tile = square || tiles[key]
           if (!tile) continue
           detail = z
-          const data = z === 15 ? tile : paths(key, tile)
+          const data = square || paths(key, tile)
           visible.push({
             z,
             x: i * span - origin.x,
             y: j * span - origin.y,
             span,
-            rows: z === 15 ? tile.labels : tiles.labels?.[key],
+            rows: square ? square.labels : tiles.labels?.[key],
           })
           ctx.save()
           ctx.translate(i * span - origin.x, j * span - origin.y)
@@ -221,6 +235,10 @@ export function overview(map, file, night, id = 'overview') {
     },
     show(on) {
       enabled = on
+      redraw()
+    },
+    routeMap(layer) {
+      route = layer
       redraw()
     },
     replace(area = {}) {

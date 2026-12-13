@@ -1,6 +1,6 @@
 {
   "name": "@forgesworn/map-kit",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -26,7 +26,9 @@
     "names.js",
     "names.d.ts",
     "streets.js",
-    "streets.d.ts"
+    "streets.d.ts",
+    "corridor.js",
+    "corridor.d.ts"
   ],
   "exports": {
     ".": {
@@ -49,6 +51,10 @@
     "./names": {
       "types": "./names.d.ts",
       "default": "./names.js"
+    },
+    "./corridor": {
+      "types": "./corridor.d.ts",
+      "default": "./corridor.js"
     }
   }
 }

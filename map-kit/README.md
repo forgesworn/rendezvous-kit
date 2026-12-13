@@ -11,6 +11,21 @@ const style = mapStyle('archive','night','https://example.org/fonts/{fontstack}/
 
 For repeated route playback use `const at = prepareRoute(path)` and `at(0.5)` for the halfway point by distance. Supply latitude-first points with longitudes unwrapped across the date line. Preparation takes a snapshot and computes cumulative distances in O(n). Each seek uses binary search and clamps the fraction to [0, 1]. For a single point along a route, `routeAt(path, fraction)` remains available. `matchCities(rows, query)` preserves population order within exact names before returning prefix matches.
 
+### Selecting tiles along a route
+
+~~~js
+import { routeTiles } from '@forgesworn/map-kit/corridor'
+
+const path = [[51.51, -0.14], [51.5, -0.12]]
+const tiles = routeTiles(path, 15, 1, 80)
+~~~
+
+Supply a non-empty latitude-first path with longitudes between −180 and +180, a zoom from 0 to 24, a margin (0 or 1, default 1) and a positive tile limit (default 256). The function walks each projected line through the XYZ grid, including cells between sparse points, and takes the shorter longitude arc across the date line. Exact corner crossings step diagonally. Margin 1 adds all neighbouring squares. Use margin 0 for a narrow trace.
+
+The result is a list of unique `[x, y]` pairs sorted by column then row, independent of travel order. It returns `null` as soon as the limit is exceeded. You can then try a lower zoom. The module performs no network requests. Tile addresses can reveal the shape of a route if you send them to a server.
+
+The Rust crate exposes `route_tiles(&path, 15, 1, 80)` with `&[[f64; 2]]` input and a `Result<Option<Vec<[u32; 2]>>, &'static str>` result. The Swift and Kotlin bindings are unchanged. Run `node map-kit/corridor.test.mjs` from the repository root with Cargo installed to compare the two implementations.
+
 ### Searching a local directory
 
 ```js

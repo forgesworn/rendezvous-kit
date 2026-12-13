@@ -1,7 +1,6 @@
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { installShell, forgetJourney } from './saved.js'
-import { tileNames } from './cartography.js'
-import { overview, pathsFromTile } from './overview.js'
+import { overview, streetDetail } from './overview.js'
 import { prepareDirectory, namedPlaces, streetQuery, streetResults } from './lookup.js'
 import { regionFor } from './regions.js'
 import { savedSearch, regionCentre, regionInfo, installSearchArea, clearRegion } from './search-area.js'
@@ -475,11 +474,7 @@ export async function nearby(point, types, area, signal) {
       loaded++
       const { layers } = new VectorTile(new Pbf(new Uint8Array(bytes)))
       if (owned || (area && !types.length && z === 15)) {
-        const paths = pathsFromTile(layers, z)
-        detail[[z, x, y].join('/')] = {
-          ...Object.fromEntries(Object.entries(paths).map(([k, d]) => [k, new Path2D(d)])),
-          labels: tileNames(layers, z),
-        }
+        detail[[z, x, y].join('/')] = streetDetail(layers, z)
       }
       if (!types.length) continue
       const layer = layers.pois || layers.poi

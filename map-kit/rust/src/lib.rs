@@ -99,3 +99,6 @@ pub mod streets;
 
 /// Screen-space label placement and overlap tests.
 pub mod labels;
+
+mod corridor;
+pub use corridor::route_tiles;

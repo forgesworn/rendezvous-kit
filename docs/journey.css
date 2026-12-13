@@ -163,6 +163,14 @@ body:has(#guide[open]) {
   font-size: 13px;
   color: var(--muted);
 }
+#guide #guide-atlas,
+#guide #guide-cancel {
+  flex: none;
+  margin-left: auto;
+  padding-inline: 10px;
+  background: #dcecdf;
+  color: #194d3e;
+}
 #guide #guide-save {
   color: #893916;
   padding: 0 3px;
@@ -384,5 +392,17 @@ body:has(#guide[open]) {
   #guide #guide-legs button {
     font-size: 12px;
     padding-inline: 2px;
+  }
+}
+
+@media (max-width: 480px), (max-height: 500px) and (orientation: landscape) {
+  .guide-line:has(#guide-atlas:not([hidden])) #guide-time {
+    display: block;
+    font-size: 12px;
+  }
+  #guide #guide-atlas,
+  #guide #guide-save {
+    padding-inline: 5px;
+    font-size: 13px;
   }
 }
