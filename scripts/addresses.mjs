@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib'
 import { buildStreets } from './build-streets.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const { streets, numbers } = await buildStreets([
+  'Harbour Square\t\t5166400\t-14000',
   'Harbour Street\t\t5151400\t-14000',
   'Harbour Street\t\t5396000\t-108000',
   'Harbour Street\t42B\t5151405\t-14004',
@@ -54,6 +55,7 @@ try {
           json: [
             ['Harbour Street Cafe', 'cafe', 5151401, -14000],
             ['Quayside Market', 'shop', 5151400, -14000],
+            ['Harbour Square', 'square', 5151400, -14000],
           ],
         })
       for (const [key, data] of Object.entries({ streets, numbers })) {
@@ -82,6 +84,11 @@ try {
       .filter({ hasText: /Quayside/ })
       .waitFor()
     assert.equal(await page.locator('#from-list button').first().getAttribute('data-kind'), 'street')
+    await el('from').fill('Harbour Square, London')
+    await el('from-list')
+      .filter({ hasText: /Harbour Square/ })
+      .waitFor()
+    assert.match(await page.locator('#from-list button').first().innerText(), /square · near/)
     await el('from').fill('Harbour Street, London')
     const street = page.locator('#from-list [data-kind=street]')
     await el('from-list')

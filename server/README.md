@@ -12,14 +12,17 @@ The first-party deployment keeps the application, map tiles, postcode packs, map
 
 ### Local venue and entrance directory
 
-Run `npm ci` in the repository root. For an entrance build, install pyosmium on the build host (tested with 4.3.0). Store the [Great Britain](https://download.geofabrik.de/europe/great-britain.html) and [Ireland including Northern Ireland](https://download.geofabrik.de/europe/ireland-and-northern-ireland.html) OSM PBF extracts outside the site. Check the dated files against the published checksums. The examples below use local copies of the 2026-12-12 extracts. Keep the source dates, checksums and previous directory for rollback.
+Run `npm ci` in the repository root. For entrances and squares, install osmium-tool and pyosmium on the build host (tested with 4.3.0). Store the [Great Britain](https://download.geofabrik.de/europe/great-britain.html) and [Ireland including Northern Ireland](https://download.geofabrik.de/europe/ireland-and-northern-ireland.html) OSM PBF extracts outside the site. Check the dated files against the published checksums. The examples below use local copies of the 2026-12-12 extracts. Keep the source dates, checksums and previous directory for rollback.
 
 ```sh
 mkdir -p build
 node scripts/build-venues.mjs maps/islands.pmtiles build/sources.json.gz --sources
 python3 server/entrances.py build/sources.json.gz build/venues.json.gz \
   maps/great-britain.osm.pbf maps/ireland-and-northern-ireland.osm.pbf
-cp build/venues.json.gz docs/map/venues.json.gz
+for region in great-britain ireland-and-northern-ireland; do
+  osmium tags-filter -o "build/$region.areas.osm.pbf" "maps/$region.osm.pbf" nw/place=square w/highway=pedestrian
+done
+python3 -B server/squares.py build/venues.json.gz docs/map/venues.json.gz build/*.areas.osm.pbf
 node scripts/offline.mjs
 npm run check:map
 ```
@@ -27,6 +30,8 @@ npm run check:map
 The first step extracts named points at maximum zoom, skips tile buffers and sorts by latitude. The intermediate file includes typed Protomaps source identifiers. Keep it private. Without `--sources` the script produces a four-column directory for deployments without entrance data.
 
 The join checks the exact OpenStreetMap way or relation and its name. It uses only tagged nodes on that way, outer or outline members, or explicit entrance members. Unrelated nearby buildings and inner courtyards are excluded. It filters restricted tags and requires positive access or foot access for gates. It keeps up to eight distinct points within 1 km. Only a unique main entrance defaults to a new pin in Directions. The data cannot establish present-day access or suitability for a particular vehicle.
+
+The last step includes named squares and closed pedestrian areas, including markets without a named road through them. Keep the node references when filtering. A square can use a mapped node. A closed way uses the midpoint of a boundary segment. The filter excludes indoor spaces, buildings and restricted access tags. Check the actual public access before travelling. Rebuilding replaces only the square and pedestrian area categories.
 
 The fifth column is optional and contains latitude, longitude (both in hundred-thousandths of a degree) and type for each entrance. The optional sixth column uses the overview’s signed delta format relative to the original pin, with longitude first. Complete outer segments of at most 512 vertices in total are retained for orientation. The web build needs no extra service or runtime package. Keep the ODbL notice and update the source dates in `docs/credits.txt` with each rebuild.
 

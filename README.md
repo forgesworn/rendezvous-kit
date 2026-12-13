@@ -338,7 +338,7 @@ Run any example with `npx tsx examples/<name>.ts`.
 
 ## Get directions
 
-Open [Directions](https://dl.forgesworn.dev/rendezvous/#route) for one trip. Choose two places by name, UK postcode, coordinates or map pin. Drag either pin or swap the endpoints. To narrow the local search, try `British Museum, London`. The comma limits matches to 25 km around the town. Search text stays on the device. Searching a postcode area or using your own address service requires a separate confirmation.
+Open [Directions](https://dl.forgesworn.dev/rendezvous/#route) for one trip. Choose two places by name, UK postcode, coordinates or map pin. Drag either pin or swap the endpoints. To narrow the local search, try `British Museum, London`. The comma limits matches to 25 km around the town. Check the distance when a name occurs in several towns. You can use St or Saint at the start of a town name. Squares and pedestrian areas can have a pin on their boundary. Search text stays on the device. Searching a postcode area or using your own address service requires a separate confirmation.
 
 Try `Oxford Street, London` in Directions or Your group. The street index for Britain and Ireland is one 10.6 MB download and is included in Save offline. For `221B Baker Street, London` select **Check house number** to download a separate 20.9 MB file from ForgeSworn. Both lookups run locally. The browser can reuse the number file until you select **Maps & offline → Delete house numbers** or it evicts the data. A street result marks one road section. A mapped number uses an address point or building edge and may still be some distance from the door.
 

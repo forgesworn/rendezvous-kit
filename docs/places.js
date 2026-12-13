@@ -1,6 +1,15 @@
 import { matchCities } from './map/index.js'
 export const home = 'https://dl.forgesworn.dev/rendezvous/'
 const regions = new WeakMap()
+const saint = /^(?:st\.?|saint)\s+/i
+/** Accept abbreviated saint names while keeping the place label from the directory. */
+export function sameTown(name, query) {
+  return (
+    name
+      .replace(saint, 'Saint ')
+      .localeCompare(query.replace(saint, 'Saint '), 'en', { sensitivity: 'base' }) === 0
+  )
+}
 /** Resolve a country suffix and give same-name settlements a nearby landmark. */
 export function towns(rows, query) {
   const q = query.trim()
@@ -21,14 +30,22 @@ export function towns(rows, query) {
     }
     source = regions.get(rows).get(country) ?? []
   }
-  const hits = matchCities(source, suffix ? q.slice(0, suffix.index) : q)
-  // Prefer the regions covered by the default street map among exact namesakes.
-  if (!suffix) {
-    const local = (hit) =>
-      ['GB', 'IE'].includes(hit.name.slice(-2)) &&
-      hit.name.slice(0, -4).localeCompare(q, 'en', { sensitivity: 'base' }) === 0
-    hits.sort((a, b) => Number(local(b)) - Number(local(a)))
+  const text = suffix ? q.slice(0, suffix.index) : q
+  let hits = matchCities(source, text)
+  // Prioritise exact local spellings and their aliases over longer prefixes.
+  // Keep the country restriction on every lookup.
+  if (saint.test(text)) {
+    for (const prefix of ['Saint ', 'St ', 'St. ']) {
+      const variant = text.replace(saint, prefix)
+      if (variant.toLowerCase() !== text.toLowerCase()) hits.push(...matchCities(source, variant))
+    }
   }
+  const strength = (hit) => {
+    if (!sameTown(hit.name.slice(0, -4), text)) return 0
+    return ['GB', 'IE'].includes(hit.name.slice(-2)) ? 2 : 1
+  }
+  hits.sort((a, b) => strength(b) - strength(a))
+  hits = hits.slice(0, 6)
   for (const hit of hits) {
     if (!hits.some((other) => other !== hit && other.name === hit.name)) continue
     let nearest = 120

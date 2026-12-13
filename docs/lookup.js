@@ -1,5 +1,5 @@
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
-import { towns, postcode } from './places.js'
+import { towns, postcode, sameTown } from './places.js'
 
 // Pass the fixed public file into the worker. It never needs to fetch a URL.
 export async function prepareDirectory(buffer, kind = 'venues') {
@@ -73,11 +73,7 @@ function nearbyTown(rows, point) {
 }
 
 function exactTown(rows, text) {
-  return towns(rows, text).find(
-    (p) =>
-      /,( GB| IE)$/.test(p.name) &&
-      p.name.slice(0, -4).localeCompare(text, 'en', { sensitivity: 'base' }) === 0,
-  )
+  return towns(rows, text).find((p) => /,( GB| IE)$/.test(p.name) && sameTown(p.name.slice(0, -4), text))
 }
 /** Explicit town suffixes limit the directory to 25 km around that town.
  * Try full landmark names before interpreting trailing words as a town.

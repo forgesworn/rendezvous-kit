@@ -74,3 +74,18 @@ assert.equal(more(streetQuery(cities, '5B St Anne Rd, London'))[0].number, '5B')
 assert.deepEqual(more(streetQuery(cities, '5 St Anne Rd, London')), [])
 assert.deepEqual(more(streetQuery(cities, '5B St Anne Rd, York')), [])
 console.log('Nearby article and saint variants preserve the town radius and exact number')
+
+import { towns } from '../docs/places.js'
+for (const town of ['St Andrews', 'St. Andrews', 'Saint Andrews']) {
+  const top = towns(cities, town + ', UK')[0]
+  assert.equal(top?.name, 'Saint Andrews, GB', town)
+  const q = streetQuery(cities, 'South Street, ' + town)
+  assert.equal(q.centre.name, top.name)
+  const first = streetResults(cities, q, live(q))[0]
+  assert.equal(first.street, 'South Street')
+  assert.ok(Math.abs(first.lon - top.lon) < 0.02)
+}
+assert.equal(towns(cities, 'Saint Albans')[0].name, 'St Albans, GB')
+assert.equal(towns(cities, 'Saint Albans, AU')[0].name, 'Saint Albans, AU')
+assert.equal(streetQuery(cities, 'South Street, St Andrewzz'), null)
+console.log('Town aliases respect the country and work as a street qualifier')
