@@ -2,7 +2,7 @@ import { prepareTrack } from './map/index.js'
 import { distanceFromCoords, initialBearing } from './lib/geohash/geodesy.js'
 
 // Show the following turn early when a short leg can fall between GPS fixes.
-const closeTurnMetres = { walk: 12, cycle: 25, drive: 50 }
+const closeTurnMetres = { walk: 20, cycle: 25, drive: 50 }
 const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 
 /** Metres between requested pins and road endpoints. Ignore small differences
@@ -96,6 +96,7 @@ export function prepareGuide({ version, name, mode, path, steps, endGap }) {
   for (let i = last - 1; i >= 0; i--) times[i] = times[i + 1] + steps[i].minutes
   let accepted,
     pending,
+    reversing = 0,
     arrival = 0
   return {
     track,
@@ -109,19 +110,19 @@ export function prepareGuide({ version, name, mode, path, steps, endGap }) {
     },
     reset() {
       accepted = pending = undefined
-      arrival = 0
+      reversing = arrival = 0
     },
     fix(lat, lon, accuracy) {
       if (!Number.isFinite(accuracy) || accuracy < 0) throw RangeError('Invalid accuracy')
       if (accuracy > 50) {
         accepted = pending = undefined
-        arrival = 0
+        reversing = arrival = 0
         return { state: 'uncertain' }
       }
       const pos = track.locate(lat, lon, accepted?.metres)
       if (pos.offsetMetres > Math.max(35, accuracy * 1.5)) {
         accepted = pending = undefined
-        arrival = 0
+        reversing = arrival = 0
         const [y, x] = pos.point
         const heading = initialBearing([lon, lat], [x, y])
         return {
@@ -137,20 +138,40 @@ export function prepareGuide({ version, name, mode, path, steps, endGap }) {
       // along the route covers very little ground, wait for a second match.
       // Never use held progress to infer arrival or to move the location marker.
       const tolerance = Math.min(20, 2 * accuracy)
-      // Show departure once if the first fix still overlaps the start and
-      // the first junction is ahead. Close turns are shown alongside it.
-      const departure = !accepted && pos.metres < starts[1] && pos.metres <= Math.min(accuracy, 12)
+      // Preview departure once. A fix on a short switchback can match the
+      // next leg even though its accuracy circle still contains the start.
+      // Only include it when the first turn will be displayed alongside it.
+      const startRadius = Math.min(accuracy, 12)
+      const departure =
+        !accepted &&
+        ((pos.metres < starts[1] && pos.metres <= startRadius) ||
+          (last > 1 &&
+            starts[1] <= closeTurnMetres[mode] &&
+            pos.metres > starts[1] + 3 &&
+            pos.metres < starts[2] &&
+            pos.metres <= Math.min(30, 3 * accuracy) &&
+            distanceFromCoords(lat, lon, ...path[0]) < Math.min(startRadius, pos.metres / 1.5)))
       const delta = accepted ? pos.metres - accepted.metres : 0
-      const jump = (from) => {
-        const along = Math.abs(pos.metres - from.metres)
-        return along > tolerance && along > 1.5 * distanceFromCoords(...from.point, ...pos.point)
-      }
-      if (accepted && jump(accepted) && (!pending || jump(pending))) {
-        pending = pos
-      } else {
+      const ground = Math.abs(delta) > tolerance ? distanceFromCoords(...accepted.point, ...pos.point) : 0
+      const jump = Math.abs(delta) > tolerance && Math.abs(delta) > 1.5 * ground
+      const sameArm =
+        pending &&
+        (Math.abs(pos.metres - pending.metres) <= tolerance ||
+          Math.abs(pos.metres - pending.metres) <= 1.5 * distanceFromCoords(...pending.point, ...pos.point))
+      // Two noisy fixes on either side of a corner can look far apart along
+      // the road. Subtract both snap distances to bound movement on the ground
+      // without keeping raw fixes. Three consecutive backward matches confirm a
+      // reversal on a bend. A clear reversal needs no extra delay.
+      const backwards = delta < -tolerance
+      reversing = backwards ? reversing + 1 : 0
+      const retracing =
+        backwards && (reversing >= 3 || ground - accepted.offsetMetres - pos.offsetMetres > tolerance)
+      if ((!jump || sameArm) && (delta >= 0 || retracing)) {
+        accepted = pos
         pending = undefined
-        // Ignore small backwards movements through a junction, but allow retracing.
-        if (delta >= 0 || delta < -tolerance) accepted = pos
+        reversing = 0
+      } else {
+        pending = jump ? pos : undefined
       }
       const progress = accepted.metres
       let lo = 0,
