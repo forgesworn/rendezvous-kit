@@ -28,7 +28,7 @@ try {
     })
     page.on('request', (r) => {
       if (!r.url().startsWith('http')) return
-      if (r.url().endsWith('venues.json.gz')) packs.push(r.url())
+      if (/(venues|landmarks)\.json\.gz$/.test(r.url())) packs.push(r.url())
       if (!r.url().startsWith(site) || /\/(api|postal|tiles)\//.test(r.url())) contacts.push(r)
     })
     const el = (id) => page.locator('#' + id)
@@ -84,7 +84,9 @@ try {
     assert.match(await el('disclosure').innerText(), /walk.*cycl.*driv/i)
     await consent(false)
     assert.equal(contacts.length, 0)
-    assert.deepEqual(packs, [site + 'map/venues.json.gz'])
+    const expected = [site + 'map/landmarks.json.gz']
+    if (width === 1280) expected.push(site + 'map/venues.json.gz')
+    assert.deepEqual(packs, expected)
     assert.ok(
       await page.evaluate(
         () =>
