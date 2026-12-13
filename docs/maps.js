@@ -200,7 +200,7 @@ function combine(venues, streets, options, text) {
   // Keep exact venue hits ahead of unqualified roads and approximate pins.
   const distance = (pin) => distanceFromCoords(options.centre.lat, options.centre.lon, pin.lat, pin.lon)
   const preferred = (venue) => {
-    if (options.number) return true
+    if (options.number || venue.stationMatch) return true
     if (!options.metres) return sameName(venue.name, text)
     // A square may be a mapped pedestrian area rather than a road.
     if (!['square', 'pedestrian_area'].includes(venue.venueType)) return false
@@ -215,7 +215,7 @@ function exactPlaces(rows, text, near) {
     async (args) => {
       const hits = await searchDirectory(args, ready.has('venues') ? 'venues' : 'landmarks')
       const key = foldName(args.query)
-      return hits.filter((p) => foldName(p.name) === key)
+      return hits.filter((p) => p.stationMatch || foldName(p.name) === key)
     },
     text,
     near,
@@ -338,7 +338,7 @@ export async function localMatches(
     (options.likely ||
       (!hasLocality &&
         (options.metres
-          ? !(await places)?.some((venue) => sameName(venue.name, options.query))
+          ? !(await places)?.some((venue) => venue.stationMatch || sameName(venue.name, options.query))
           : directories.has('streets') && !(await places)?.length)))
   if (!useStreet || !current()) {
     const venues = await places
