@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { strict as assert } from 'node:assert'
 import { prepareTrack, projectFraction } from './index.js'
 
@@ -63,3 +64,101 @@ for (let i = 0; i < 80; i++) {
   close(offset, best.offsetMetres)
 }
 console.log('Indexed route progress, loops, date line and full-scan parity passed')
+
+// Opt-in location uncertainty helps keep a fix on a plausible nearby arm.
+// Omitting it still returns the original proximity-weighted result.
+const divided = prepareTrack([
+  [0, 0],
+  [0, 0.01],
+  [0.000125, 0.01],
+  [0.000125, 0],
+])
+assert.equal(divided.locate(0.000085, 0.002, 215).index, 2)
+assert.equal(divided.locate(0.000085, 0.002, 215, 10).index, 0)
+assert.equal(divided.locate(0.000125, 0.002, 215, 10).index, 2)
+assert.equal(divided.locate(0.000085, 0.002, 215, 2).index, 2)
+assert.throws(() => divided.locate(0, 0, 215, NaN))
+assert.throws(() => divided.locate(0, 0, 215, -1))
+
+// Feed exactly the same paths and locations to the native Rust consumer.
+// Include repeated vertices, the date line, folds and multiple index blocks.
+const input = [],
+  expected = []
+function compare(points, queries) {
+  const road = prepareTrack(points)
+  input.push('path ' + points.flat().join(' '))
+  for (const [lat, lon, previous, accuracy] of queries) {
+    input.push([lat, lon, previous ?? '-', accuracy].join(' '))
+    const m = road.locate(lat, lon, previous, accuracy)
+    expected.push([
+      m.index,
+      ...m.point,
+      m.offsetMetres,
+      m.metres,
+      m.remainingMetres,
+      road.distanceAt(m.index),
+      road.lengthMetres,
+    ])
+  }
+}
+compare(
+  [
+    [0, 0],
+    [0, 0.01],
+    [0.000125, 0.01],
+    [0.000125, 0],
+  ],
+  [0, 2, 10, 20, 50].map((a) => [0.000085, 0.002, 215, a]),
+)
+compare(
+  [
+    [0, 179.999],
+    [0, 179.999],
+    [0, -179.999],
+    [0.001, -179.999],
+  ],
+  [
+    [0.0001, -180, undefined, 5],
+    [0.0002, -179.999, 230, 15],
+  ],
+)
+compare(
+  [
+    [0, 0],
+    [0, 0.1],
+    [0, 0],
+  ],
+  [
+    [0, 0.05, undefined, 5],
+    [0, 0.05, 15500, 10],
+    [0, 0, 22000, 5],
+  ],
+)
+let seed = 17012
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const samples = Array.from({ length: 1024 }, (_, i) => {
+  const [lat, lon] = trace[Math.floor(random() * trace.length)]
+  return [
+    lat + (random() - 0.5) * 0.0006,
+    lon + (random() - 0.5) * 0.0006,
+    i % 4 ? random() * long.lengthMetres : undefined,
+    i % 21,
+  ]
+})
+compare(trace, samples)
+const native = execFileSync(
+  'cargo',
+  ['run', '--quiet', '--locked', '--manifest-path', 'map-kit/rust/Cargo.toml', '--example', 'track'],
+  { input: input.join('\n'), encoding: 'utf8' },
+)
+const rows = native
+  .trim()
+  .split('\n')
+  .map((s) => s.split(' ').map(Number))
+assert.equal(rows.length, expected.length)
+for (const [i, row] of rows.entries()) {
+  assert.equal(row.length, expected[i].length)
+  assert.equal(row[0], expected[i][0])
+  for (let k = 1; k < row.length; k++) close(row[k], expected[i][k], k <= 2 ? 1e-10 : 1e-6)
+}
+console.log('JavaScript and Rust agree on', rows.length, 'road matches')

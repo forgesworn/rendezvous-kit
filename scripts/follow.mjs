@@ -177,6 +177,86 @@ try {
     assert.equal(await watches(), 0)
     await click('guide-close')
     await page.waitForFunction(() => document.querySelector('#guide-map').childElementCount === 0)
+    // A cluster of three junctions sits between two fixes. The last road
+    // is shorter than the reported accuracy. Test the actual voice and UI.
+    const begin = async (parallel) => {
+      await page.evaluate(async (parallel) => {
+        const { openJourney } = await import('./journey.js')
+        window.utterances = []
+        window.point = (x, y) => [51.51 + y / 111195, -0.12 + x / 69200]
+        const points = parallel
+          ? [
+              [0, 0],
+              [1000, 0],
+              [1000, 14],
+              [0, 14],
+            ]
+          : [
+              [0, 0],
+              [90, 0],
+              [90, 4],
+              [95, 4],
+              [95, 12],
+            ]
+        const directions = parallel
+          ? ['Head east.', 'Turn left.', 'Head west.', 'Arrive.']
+          : ['Set off.', 'Turn left.', 'Take the path.', 'Turn right.', 'Arrive.']
+        openJourney({
+          version: 1,
+          name: 'Gallery',
+          mode: parallel ? 'drive' : 'walk',
+          path: points.map(([x, y]) => window.point(x, y)),
+          steps: directions.map((text, index) => ({ index, text, minutes: 1 })),
+        })
+      }, parallel)
+      await click('guide-voice')
+      await click('guide-start')
+      await page.locator('#consent [value=yes]').click()
+      await page.waitForFunction(() => window.activeWatches.size === 1)
+    }
+    const move = async (x, y) => page.evaluate(([x, y]) => window.sendFix(...window.point(x, y), 10), [x, y])
+    const close = async () => {
+      await click('guide-close')
+      await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
+    }
+    const before = contacts.length
+    await begin(true)
+    for (const [i, y] of [0, 9, 10, 9, 0].entries()) {
+      await move(200 + i * 10, y)
+      assert.match(await el('guide-turn').innerText(), /Turn left/)
+      assert.match(await el('guide-left').innerText(), /1.8 km/)
+    }
+    assert.equal(
+      await page.evaluate(() => window.utterances.filter((t) => t.includes('Turn left')).length),
+      1,
+    )
+    await close()
+    await begin(false)
+    await move(70, 0)
+    assert.match(await el('guide-turn').innerText(), /Turn left.*4 m.*Take the path.*5 m.*Turn right/s)
+    assert.match(
+      await page.evaluate(() => window.utterances.at(-1)),
+      /Turn left.*4 metres.*Take the path.*5 metres.*Turn right/,
+    )
+    assert.ok(
+      await page.evaluate(() => {
+        const banner = document.querySelector('#guide-banner')
+        return banner.scrollHeight <= banner.clientHeight + 1
+      }),
+    )
+    await shot('cluster')
+    await move(95, 12)
+    await move(95, 6)
+    assert.equal(await watches(), 1)
+    await move(95, 12)
+    assert.equal(await watches(), 0)
+    assert.match(await el('guide-status').innerText(), /arrived/i)
+    assert.equal(
+      await page.evaluate(() => window.utterances.filter((x) => x === 'You have arrived.').length),
+      1,
+    )
+    assert.equal(contacts.length, before)
+    await close()
     if (width === 393) {
       await click('settings')
       // Journey storage is independent of optional map file access.

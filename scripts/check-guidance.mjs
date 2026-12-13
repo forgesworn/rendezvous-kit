@@ -50,9 +50,21 @@ if (alternatives) {
 // offset in a disc, then allow up to five stationary fixes at the destination.
 const speed = { walk: 1.4, cycle: 4, drive: 10 }
 function replay(noise, seed) {
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
-  const counts = { noise, routes: routes.length, arrivals: 0, steps: 0, unseen: 0, repeats: 0, offRoute: 0 }
+  const counts = {
+    noise,
+    routes: routes.length,
+    arrivals: 0,
+    early: 0,
+    steps: 0,
+    unseen: 0,
+    repeats: 0,
+    offRoute: 0,
+  }
   for (const route of routes) {
+    // A quicker arrival must not change the next route's GPS trace.
+    seed = (seed * 48271) % 2147483647
+    let state = seed
+    const random = () => (state = (state * 16807) % 2147483647) / 2147483647
     const guide = prepareGuide(route)
     const { track } = guide
     const cues = new GuidanceCues(route.mode)
@@ -78,6 +90,8 @@ function replay(noise, seed) {
       )
       const cue = cues.update({ ...fix, accuracy }, tick * 1000)
       if (fix.state === 'arrived') {
+        // Even the largest arrival zone must not end a trip early on a loop.
+        if (track.lengthMetres - metres > 16 + accuracy) counts.early++
         counts.arrivals++
         break
       }
@@ -86,7 +100,9 @@ function replay(noise, seed) {
         continue
       }
       shown.add(fix.step)
-      if (guide.nextTurn(fix.step)) shown.add(fix.step + 1)
+      const next = guide.nextTurn(fix.step)
+      if (next) shown.add(fix.step + 1)
+      if (next?.after) shown.add(fix.step + 2)
       // Count returning to a previously announced instruction. Normal advance,
       // near and now cues during the same step are not repetitions.
       if (cue.prompt && last !== fix.step && announced.has(fix.step)) counts.repeats++
@@ -111,3 +127,7 @@ const results = [0, 5, 10].map((noise) => {
 console.table(results)
 assert.equal(results[0].arrivals, routes.length)
 assert.equal(results[0].offRoute, 0)
+assert.ok(
+  results.every(({ early }) => early === 0),
+  'Unexpected early arrival',
+)

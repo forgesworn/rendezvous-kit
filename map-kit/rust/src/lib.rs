@@ -60,23 +60,28 @@ pub extern "C" fn map_project(
     if !(valid(lat, lon) && valid(a_lat, a_lon) && valid(b_lat, b_lon)) {
         return f64::NAN;
     }
-    let wrap = |x: f64| {
-        if x > 180. {
-            x - 360.
-        } else if x < -180. {
-            x + 360.
-        } else {
-            x
-        }
-    };
     let scale = ((a_lat + b_lat) * 0.5).to_radians().cos();
     let dx = wrap(b_lon - a_lon) * scale;
     let dy = b_lat - a_lat;
+    fraction(wrap(lon - a_lon) * scale, lat - a_lat, dx, dy)
+}
+
+fn wrap(x: f64) -> f64 {
+    if x > 180. {
+        x - 360.
+    } else if x < -180. {
+        x + 360.
+    } else {
+        x
+    }
+}
+
+fn fraction(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
     let length = dx * dx + dy * dy;
     if length == 0. {
         return 0.;
     }
-    ((wrap(lon - a_lon) * scale * dx + (lat - a_lat) * dy) / length).clamp(0., 1.)
+    ((x * dx + y * dy) / length).clamp(0., 1.)
 }
 
 /// Kotlin/JVM projection primitive for a segment of a road shape.
@@ -102,3 +107,5 @@ pub mod labels;
 
 mod corridor;
 pub use corridor::route_tiles;
+
+pub mod track;
