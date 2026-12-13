@@ -164,18 +164,30 @@ console.log('Local entrance choices, original pin and explicit point export pass
 // on the build host. A transient OSM identifier must never become an option.
 let venuesWithDoors = 0,
   entryCount = 0,
-  outlineCount = 0
+  outlineCount = 0,
+  alternateNames = 0
 for (const row of data) {
   if (row.length === 4) continue
-  assert.ok(row.length === 5 || row.length === 6)
-  const [name, , y, x, entries, outline] = row
+  assert.ok(row.length === 5 || row.length === 6 || row.length === 7)
+  const [name, , y, x, entries, outline, aliases] = row
+  if (row.length === 7) {
+    assert.ok(Array.isArray(aliases) && aliases.length >= 1 && aliases.length <= 8)
+    assert.ok(
+      aliases.every((alias) => typeof alias === 'string' && alias.length >= 2 && !/[:#@<>]/.test(alias)),
+    )
+    alternateNames += aliases.length
+    if (entries === null) {
+      assert.equal(outline, null)
+      continue
+    }
+  }
   const pin = { name, lat: y / 1e5, lon: x / 1e5 }
   const access = accessPoints(pin, entries)
   assert.ok(access && access.length === entries.length + 1)
   assert.ok(entries.every((entry) => entry.length === 3))
   venuesWithDoors++
   entryCount += entries.length
-  if (row.length === 6) {
+  if (row.length === 6 || (row.length === 7 && outline !== null)) {
     const lines = venueOutline({ ...pin, access, outline })
     assert.ok(lines.length)
     outlineCount++
@@ -189,9 +201,12 @@ console.log(
   entryCount,
   'entrances and',
   outlineCount,
-  'outlines',
+  'outlines and',
+  alternateNames,
+  'alternate names',
 )
 
+assert.ok(alternateNames > 10000)
 const market = (await namedPlaces(cities, search, 'Market Place, Durham'))[0]
 assert.equal(market.name, 'Market Place')
 assert.equal(market.venueType, 'pedestrian_area')

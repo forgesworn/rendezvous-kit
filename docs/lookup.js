@@ -117,6 +117,7 @@ export async function namedPlaces(rows, search, text, near) {
   return items.map((p) => {
     const km = centre ? distanceFromCoords(centre.lat, centre.lon, p.lat, p.lon) / 1000 : null
     const hint = [p.venueType.replaceAll('_', ' '), nearbyTown(rows, p)]
+    if (p.alias) hint.unshift(p.alias)
     if (km != null) hint.push(km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(km < 100 ? 1 : 0) + ' km')
     return { ...p, hint: hint.join(' · ') }
   })

@@ -12,7 +12,7 @@ const { streets, numbers } = await buildStreets([
   'Example Street\t\t5151200\t-12600',
   'Example Street\t24A\t5151234\t-12612',
 ])
-function pack(id) {
+function pack(id, name = 'Harbour Hall') {
   const header = Buffer.alloc(16)
   header.write('RVA1')
   header.writeUInt32LE(+id, 4)
@@ -23,13 +23,14 @@ function pack(id) {
       header,
       streets,
       numbers,
-      Buffer.from(JSON.stringify([['Harbour Hall', 'museum', 5151240, -12600]])),
+      Buffer.from(JSON.stringify([[name, 'museum', 5151240, -12600, null, null, ['Maritime Gallery']]])),
     ]),
   )
   return { bytes, meta: { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }
 }
 const london = pack('29'),
   other = pack('42')
+const previous = pack('29', 'Old Gallery')
 let browser
 try {
   browser = await chromium.launch()
@@ -69,12 +70,17 @@ try {
         issues.push(url)
         return r.abort()
       }
+      if (url === site + 'map/areas-20261212.js')
+        return r.fulfill({
+          contentType: 'text/javascript',
+          body: 'export const areas=' + JSON.stringify({ 29: previous.meta }),
+        })
       if (url === site + 'map/areas.js')
         return r.fulfill({
           contentType: 'text/javascript',
           body: 'export const areas=' + JSON.stringify({ 29: london.meta, 42: other.meta }),
         })
-      if (url.startsWith('https://dl.forgesworn.dev/rendezvous/search/20261212/areas/')) {
+      if (url.startsWith('https://dl.forgesworn.dev/rendezvous/search/20261213/areas/')) {
         files.push(url.split('/').pop())
         if (req.headers().referer) issues.push('area referrer')
         return r.fulfill({
@@ -139,10 +145,10 @@ try {
       ['Harbour Hall'],
     )
     await number.click()
-    await el('to').fill('Harbour Hall, London')
+    await el('to').fill('Maritime Gallery, London')
     await page
       .locator('#to-list button')
-      .filter({ hasText: /Harbour Hall/ })
+      .filter({ hasText: /Harbour HallMaritime Gallery/ })
       .first()
       .click()
     await click('custom')
@@ -181,6 +187,17 @@ try {
         const probe = await caches.open('persistence-test')
         await probe.put('/probe', new Response('retained'))
       })
+      if (width === 390) {
+        // Upgrade a saved copy from before version headers were added.
+        await page.evaluate(async (bytes) => {
+          const scope = new URL('./', location.href)
+          const cache = await caches.open('rendezvous-region:' + scope.href)
+          await cache.put(
+            new URL('saved-search-area', scope),
+            new Response(new Uint8Array(bytes), { headers: { 'X-Region': '29' } }),
+          )
+        }, Array.from(previous.bytes))
+      }
       await page.goto(site + '#route')
       await page.reload()
       await el('solo').waitFor()
@@ -197,6 +214,7 @@ try {
         await confirm(true)
       }
       await number.waitFor()
+      if (width === 390 && !evicted) assert.match(await el('area-status').textContent(), /Earlier edition/)
       console.log(
         width,
         evicted ? 'Renewed consent after browser eviction' : 'Reopened verified area without downloading',

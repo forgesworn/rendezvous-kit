@@ -23,9 +23,20 @@ const major = new Set([
   'bus_station',
   'square',
   'pedestrian_area',
+  'monument',
+  'castle',
+  'statue',
+  'theme_park',
+  'zoo',
+  'aquarium',
 ])
 // Keep every exact namesake so distance and entrance selection stay meaningful.
-const labels = new Set(venues.filter((row) => major.has(row[1])).map((row) => foldName(row[0])))
+const labels = new Set()
+for (const row of venues) {
+  if (!major.has(row[1])) continue
+  labels.add(foldName(row[0]))
+  for (const alias of row[6] ?? []) labels.add(foldName(alias))
+}
 const landmarks = venues.filter((row) => labels.has(foldName(row[0])))
 const grid = new Map()
 function bin(y, x) {
