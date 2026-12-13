@@ -1,6 +1,6 @@
 import { installShell, forgetJourney } from './saved.js'
 import { overview, pathsFromTile } from './overview.js'
-import { prepareDirectory, namedPlaces } from './lookup.js'
+import { prepareDirectory, namedPlaces, streetQuery, streetResults } from './lookup.js'
 import { home, towns, postcode, fromPack } from './places.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
@@ -33,14 +33,14 @@ export function endpoint(id) {
     throw Error('Use an HTTPS service without credentials.')
   return url
 }
-export async function read(url, options = {}) {
+export async function read(url, options = {}, timeoutMs = 15000) {
   const res = await fetch(url, {
     credentials: 'omit',
     redirect: 'error',
     ...options,
     signal: options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)])
-      : AbortSignal.timeout(15000),
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs),
   })
   if (!res.ok) throw Error('Service unavailable (' + res.status + ').')
   return res
@@ -74,17 +74,129 @@ export const region = read('./map/overview.json.gz')
 const cities = read('./map/cities.json.gz')
   .then(unpack)
   .catch(() => [])
-let directory
-/** Every search uses the same public file, even after panning or changing the radius. */
-async function searchDirectory(options) {
-  directory ??= read('./map/venues.json.gz')
-    .then((res) => res.arrayBuffer())
-    .then(prepareDirectory)
-    .catch(() => {
-      directory = null
-      throw Error('Could not load the place list. Try again or use a saved map.')
-    })
-  return (await directory)(options)
+const directories = new Map()
+/** Fixed public files, independent of the query and viewport. */
+async function searchDirectory(options, kind = 'venues') {
+  if (!directories.has(kind)) {
+    const url = kind === 'streets' ? './map/streets.bin.gz' : './map/venues.json.gz'
+    const loading = read(url, {}, kind === 'streets' ? 120000 : 15000)
+      .then((res) => res.arrayBuffer())
+      .then((buffer) => prepareDirectory(buffer, kind))
+      .catch(() => {
+        directories.delete(kind)
+        throw Error('Could not load the place list. Try again or use a saved map.')
+      })
+    directories.set(kind, loading)
+  }
+  return (await directories.get(kind))(options)
+}
+
+// Cache the same public bytes for everyone. No query, point or search history
+// is part of the URL, cache key or stored value.
+const numbersKey = 'rendezvous-numbers:' + new URL('./', import.meta.url).href
+const numbersUrl = home + 'search/20261212/numbers.bin.gz'
+let numberIndex, numberJob
+async function numberFile(allowDownload) {
+  const active = numberJob
+  let stored
+  try {
+    if (await globalThis.caches?.has(numbersKey)) {
+      const cache = await caches.open(numbersKey)
+      stored = await cache.match(numbersUrl)
+    }
+  } catch {
+    // Some private browsing sessions disable Cache Storage.
+  }
+  if (!stored && !allowDownload) return null
+  const res =
+    stored ??
+    (await read(
+      numbersUrl,
+      { cache: 'no-store', referrerPolicy: 'no-referrer', signal: active.signal },
+      180000,
+    ))
+  const bytes = await res.arrayBuffer()
+  active.signal.throwIfAborted()
+  const copy = !stored ? new Response(bytes) : null
+  let index
+  try {
+    index = await prepareDirectory(bytes, 'numbers')
+  } catch (error) {
+    if (stored) await caches.delete(numbersKey).catch(() => {})
+    throw error
+  }
+  if (copy && !active.signal.aborted) {
+    try {
+      const cache = await globalThis.caches?.open(numbersKey)
+      await cache?.put(numbersUrl, copy)
+    } catch {
+      // The open index remains usable in this tab without persistent storage.
+    }
+  }
+  if (active.signal.aborted) {
+    index.close?.()
+    active.signal.throwIfAborted()
+  }
+  return index
+}
+async function numbers(allowDownload) {
+  if (!numberIndex) {
+    numberJob = new AbortController()
+    const job = numberJob
+    numberIndex = numberFile(allowDownload).then(
+      (value) => {
+        if (!value && numberJob === job) numberIndex = null
+        return value
+      },
+      (error) => {
+        if (numberJob === job) numberIndex = null
+        throw error
+      },
+    )
+  }
+  return numberIndex
+}
+async function forgetNumbers() {
+  numberJob?.abort()
+  const closing = numberIndex
+  numberIndex = null
+  numberJob = null
+  const index = await closing?.catch(() => null)
+  index?.close?.()
+  await globalThis.caches?.delete(numbersKey)
+}
+
+/** Merge venue and street results without sending text to a geocoder. */
+export async function localMatches(text, near, hasLocality, allowDownload = false) {
+  const rows = await cities
+  const options = streetQuery(rows, text, near)
+  const places = localNames(text, near).catch(() => null)
+  // Only start a cold street download for an address, a road suffix or
+  // a named locality with no matching venue. Reuse a warm index for prefixes.
+  const useStreet =
+    options &&
+    (options.likely ||
+      (!hasLocality && (options.metres || directories.has('streets')) && !(await places)?.length))
+  if (!useStreet) {
+    const venues = await places
+    return { items: venues ?? [], unavailable: !venues }
+  }
+  const street = searchDirectory(options, 'streets').catch(() => null)
+  const index = options.number ? await numbers(allowDownload) : null
+  const numbered = index ? streetResults(rows, options, await index(options)) : []
+  const venues = (await places) ?? []
+  const pins = await street
+  const streets = numbered.length ? [] : streetResults(rows, options, pins ?? [])
+  // A park or landmark can share its full name with a road elsewhere.
+  // Keep exact venue hits ahead of unqualified roads and approximate pins.
+  const exact = (venue) => venue.name.localeCompare(text, 'en', { sensitivity: 'base' }) === 0
+  const preferred = (venue) => options.number || (!options.metres && exact(venue))
+  return {
+    items: [...numbered, ...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))],
+    offer: !!options.number && !index,
+    missing: !!index && !numbered.length,
+    unavailable: !pins && !numbered.length && !venues.length,
+  }
 }
 export async function localVenues(centre, types, metres, signal) {
   signal.throwIfAborted()
@@ -494,12 +606,17 @@ export function installMap(map) {
     message('Saved the planner and map. Reopen this address and choose Open saved.')
   })
   $('load').onclick = run(async () => showFile(await savedArea()))
+  $('forget-numbers').onclick = run(async () => {
+    await forgetNumbers()
+    message('Deleted the house number file.')
+  })
   $('forget').onclick = run(async () => {
     const scope = new URL('./', location.href).href
     const reg = await navigator.serviceWorker?.getRegistration(scope)
     if (reg?.scope === scope) await reg.unregister()
     for (const key of await caches.keys()) if (key.startsWith('rendezvous-shell:')) await caches.delete(key)
     await forgetJourney()
+    await forgetNumbers()
     if (file) close()
     try {
       await forgetArea()

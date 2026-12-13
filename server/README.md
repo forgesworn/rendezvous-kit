@@ -30,6 +30,31 @@ The join checks the exact OpenStreetMap way or relation and its name. It uses on
 
 The fifth column is optional and contains latitude, longitude (both in hundred-thousandths of a degree) and type for each entrance. The optional sixth column uses the overview’s signed delta format relative to the original pin, with longitude first. Complete outer segments of at most 512 vertices in total are retained for orientation. The web build needs no extra service or runtime package. Keep the ODbL notice and update the source dates in `docs/credits.txt` with each rebuild.
 
+### Local street and house number search
+
+Use the same two original PBFs as the entrance build. From the repository root, with osmium-tool, pyosmium, GNU sort and Node installed, create a fresh build directory. Keep intermediate files outside the public tree.
+
+~~~sh
+mkdir build/streets
+for f in build/osm/*.osm.pbf; do
+  prefix=build/streets/$(basename "$f" .osm.pbf)
+  osmium tags-filter -R -o "$prefix.raw.osm.pbf" "$f" \
+    w/highway=primary,secondary,tertiary,unclassified,residential,pedestrian,living_street,road,service,trunk,footway,cycleway,track \
+    n/addr:housenumber w/addr:housenumber
+  python3 -B server/streets.py "$prefix.raw.osm.pbf" "$f" > "$prefix.tsv"
+done
+LC_ALL=C sort -u -S 850M --parallel=2 -T build/streets build/streets/*.tsv > build/streets/sorted.rows
+node --max-old-space-size=2500 scripts/build-streets.mjs build/streets/sorted.rows build/streets
+sha256sum build/streets/*.bin.gz
+cp build/streets/streets.bin.gz docs/map/
+node scripts/build-map.mjs
+node scripts/offline.mjs
+~~~
+
+Road points use the midpoint of a middle segment on each named way with selected highway tags. The builder thins nearby points with the same name to roughly 400 m spacing. House points need both addr:street and a simple addr:housenumber. Ways use a segment midpoint, nodes their actual position. The data excludes units, ranges and interpolation. Treat locality labels as approximate. See the [Map Kit format](../map-kit/README.md#searching-a-street-or-house-number-file) and keep the ODbL notices current.
+
+Publish only `numbers.bin.gz` under `search/20261212/` beside `site/`. Check both SHA-256 digests and the printed point counts. Serve the gzip bytes unchanged without Content-Encoding. Use a new date for every update and keep the previous file for saved planners and rollback. Update the URL in `docs/maps.js`, tests, download sizes and `docs/credits.txt` before regenerating the offline manifest. The house file has separate consent and cache storage. Do not add it to the offline manifest. Validate the Caddy import before switching the deployment. Test both site origins. To roll back, restore the previous site and retain the versioned files.
+
 ## Services
 
 The example systemd units expect Node 22 or later and go-pmtiles. Configure the working directory, archive, public map URL and approved Pages origin for your host. Copy `map.json` next to `site/` and `postal/`. Import `routes.caddy` inside the HTTPS site's route before any catch-all handler. Disable access logging for the site and upstream services. Validate Caddy before reloading it. Keep loopback ports 18570 to 18572 private. Configure the matching URLs in the planner and regenerate the offline manifest after edits.

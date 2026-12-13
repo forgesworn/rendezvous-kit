@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import { buildStreets } from './build-streets.mjs'
+import { openDirectory } from '../docs/directory.js'
+import { streetQuery, streetResults } from '../docs/lookup.js'
+
+const cities = JSON.parse(gunzipSync(readFileSync('docs/map/cities.json.gz')))
+const { streets, numbers } = await buildStreets([
+  'Harbour Street\t\t5151400\t-14000',
+  'Harbour Street\t\t5151600\t-17000',
+  'Harbour Street\t\t5396000\t-108000',
+  'Harbour Street\t42B\t5151405\t-14004',
+  'Harbour Street\t42B\t5396005\t-108004',
+])
+const roads = await openDirectory(gzipSync(streets), 'streets')
+const houses = await openDirectory(gzipSync(numbers), 'numbers')
+for (const q of ['Harbour Street, London', 'Harbour St London', 'Harbour Street, London, UK']) {
+  const options = streetQuery(cities, q)
+  const hits = streetResults(cities, options, roads(options))
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].kind, 'street')
+  assert.match(hits[0].name, /Harbour Street, London/)
+  assert.ok(hits[0].lat < 52)
+}
+assert.equal(streetQuery(cities, 'Harbour St, Lond'), null)
+assert.equal(streetQuery(cities, 'SW1A 0AA'), null)
+const address = streetQuery(cities, '42B Harbour St, York')
+assert.equal(address.number, '42B')
+const results = streetResults(cities, address, houses(address))
+assert.equal(results.length, 1)
+assert.equal(results[0].kind, 'number')
+assert.equal(results[0].lat, 53.96005)
+assert.equal(roads(address).length, 1)
+assert.equal(houses({ ...address, number: '42' }).length, 0)
+assert.deepEqual(houses(streetQuery(cities, '42B Harbour St, Dublin')), [])
+assert.deepEqual(houses(streetQuery(cities, '42B Harbour Rd, York')), [])
+console.log('Street and exact house results stay inside the requested town search area')
+
+const file = readFileSync('docs/map/streets.bin.gz')
+assert.ok(file.length < 11e6)
+const live = await openDirectory(file, 'streets')
+for (const [q, name] of [
+  ['Baker St, London', 'Baker Street'],
+  ['Princes St Edinburgh', 'Princes Street'],
+  ['Royal Avenue, Belfast', 'Royal Avenue'],
+  ['O’Connell Street Upper, Dublin', "O'Connell Street Upper"],
+]) {
+  const o = streetQuery(cities, q)
+  const hits = streetResults(cities, o, live(o))
+  assert.equal(hits[0].street, name)
+  assert.equal(hits[0].kind, 'street')
+  if (name === 'Baker Street') {
+    assert.ok(hits.length > 1)
+    assert.notEqual(hits[0].name, hits[1].name)
+  }
+}
+console.log('Bundled streets match public landmarks and distinguish distant namesakes')

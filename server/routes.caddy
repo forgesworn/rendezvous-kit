@@ -39,6 +39,11 @@ handle_path /rendezvous/* {
 			root * /opt/bulk/rendezvous
 			file_server
 		}
+		@numbers path_regexp rvnumbers ^/search/[0-9]{8}/numbers\.bin\.gz$
+		handle @numbers {
+			root * /opt/bulk/rendezvous
+			file_server
+		}
 		handle /map.json {
 			root * /opt/bulk/rendezvous
 			file_server

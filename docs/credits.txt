@@ -29,6 +29,10 @@ Entrance and boundary data © OpenStreetMap contributors under ODbL 1.0 via Geof
 Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026.
 https://download.geofabrik.de/europe/great-britain.html
 https://download.geofabrik.de/europe/ireland-and-northern-ireland.html
+Street and house number databases © OpenStreetMap contributors under ODbL 1.0 from the
+same 12 December 2026 Geofabrik extracts. Machine-readable RVS1 data is available at
+map/streets.bin.gz and https://dl.forgesworn.dev/rendezvous/search/20261212/numbers.bin.gz
+See map/streets.js for the reader and server/README.md for the build steps.
 Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
 https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.
 UK postcodes from GeoNames GB_full.csv.zip, split into postcode areas.

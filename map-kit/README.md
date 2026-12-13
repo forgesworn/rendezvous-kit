@@ -25,6 +25,25 @@ Build once and keep the source rows unchanged. The function returns original row
 
 The index stores a folded string and one posting per distinct two-character word prefix in each name. It scans the smallest relevant posting list and keeps only the top results. For large directories, build and query it in a worker. This optional JavaScript module has no data, storage or network dependency. The Rust, Wasm, Swift and Kotlin projections are unchanged.
 
+### Searching a street or house number file
+
+~~~js
+import { streetSearch } from '@forgesworn/map-kit/streets'
+
+const streets = streetSearch(streetBytes)
+const houses = streetSearch(houseBytes)
+const roads = streets('Baker St', { rank: distanceInMetres, limit: 4 })
+const points = houses('Baker Street', { number: '221B', rank: distanceInMetres })
+~~~
+
+Supply uncompressed RVS1 files as immutable Uint8Array values. Data is separate from the library. A rank function receives latitude and longitude in degrees. Smaller values win and non-finite values exclude a point. Without a rank, ties follow file order. Results contain name, lat, lon and an optional number. The default limit is 6 and the maximum is 100.
+
+Search uses binary search on folded street names. It expands common road suffixes and prefers exact names. Prefixes of four or more characters work for streets. Number searches require the full street and one number of up to six digits with an optional letter. No interpolation is attempted.
+
+The Rust module `streets` exposes `Index::new(&bytes)` and `row(i)` for allocation-free access to labels and point iterators. Both readers check row contents as they are used. Keep the input trusted. The JS search layer handles name folding and ranking. The mobile bindings still expose only tile and segment projections.
+
+RVS1 begins with the four ASCII magic bytes, a little-endian u32 row count and count + 1 absolute u32 offsets including the end of the file. Rows are ordered by `streetKey`. Each contains a one-byte UTF-8 byte length, the printed label and one or more points. Each point stores three unsigned base-128 varints, least significant group first. The first is zero for a street or 1 + 27 × house number + letter (0 for none, A through Z are 1 through 26). The other two encode zigzag latitude and longitude deltas in hundred-thousandths of a degree relative to the previous point, starting at zero for each row.
+
 ### Following a road shape
 
 ```js

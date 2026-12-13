@@ -244,7 +244,7 @@
                       id="from"
                       type="search"
                       autocomplete="off"
-                      placeholder="Town or place"
+                      placeholder="Town, street or place"
                       maxlength="140"
                       role="combobox"
                       aria-controls="from-list"
@@ -332,8 +332,8 @@
                 </div>
                 <button id="use-place" hidden>Use this destination for my group</button>
                 <p id="solo-note">
-                  Try a town, a UK postcode or a place name followed by a comma and town. Tap the map to drop
-                  a pin.
+                  Try a UK postcode, a town or a street followed by a comma and town. Add a house number to
+                  check for a mapped address. Tap the map to drop a pin.
                 </p>
               </section>
               <div id="sample">
@@ -361,7 +361,7 @@
                     aria-autocomplete="list"
                     aria-expanded="false"
                     type="search"
-                    placeholder="Town, place or UK postcode"
+                    placeholder="Town, street or UK postcode"
                     autocomplete="off"
                     maxlength="140"
                   /><button id="locate" aria-label="Use my location" title="Add my location">◎</button>
@@ -378,7 +378,7 @@
                   /><button id="add">Add</button>
                 </div>
                 <p id="guidance" role="status">
-                  Search a place offline or tap the map. Add up to five people.
+                  Try a street and town or tap the map. Add up to five people.
                 </p>
                 <div id="people"></div>
                 <div class="row" id="plus">
@@ -670,8 +670,8 @@
       <h3>Offline street maps</h3>
       <p>
         Try Harrogate or load a Protomaps vector archive. Save the planner and one map on this device for
-        offline use. Saving replaces the previous map. Delete saved removes the planner, map and saved
-        journey.
+        offline use. Saving replaces the previous map. Delete saved removes the planner, map, saved journey
+        and any downloaded house number file.
       </p>
       <div class="links">
         <button id="town">Load Harrogate · 3.3 MB</button
@@ -682,6 +682,7 @@
         <button id="save">Save offline</button><button id="load">Open saved</button
         ><button id="forget">Delete saved</button>
       </div>
+      <button id="forget-numbers" class="wide">Delete house numbers</button>
       <output id="stored" role="status"></output>
       <details>
         <summary>Download this area</summary>

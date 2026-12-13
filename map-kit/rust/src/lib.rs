@@ -93,3 +93,6 @@ pub extern "system" fn Java_dev_forgesworn_map_MapKit_projection(
 ) -> f64 {
     map_project(lat, lon, a_lat, a_lon, b_lat, b_lon)
 }
+
+/// Borrowed street and house number indexes.
+pub mod streets;

@@ -1,4 +1,4 @@
-import { address, localSearch, localNames, permission, endpoint } from './maps.js'
+import { address, localSearch, localMatches, permission, endpoint } from './maps.js'
 import { home, postcode } from './places.js'
 const $ = (id) => document.getElementById(id)
 /** Collapse or expand the map and a touch-draggable results sheet. */
@@ -85,6 +85,7 @@ export function placeField(field, results, status, { select, hint, change, near,
       b.setAttribute('aria-selected', 'false')
       b.tabIndex = -1
       b.textContent = point.name
+      if (point.kind) b.dataset.kind = point.kind
       if (point.locality) b.dataset.locality = 'true'
       if (point.hint) {
         const detail = document.createElement('small')
@@ -99,6 +100,7 @@ export function placeField(field, results, status, { select, hint, change, near,
         b.append(detail)
       }
       b.onclick = () => {
+        if (point.run) return point.run()
         reset()
         if (point.lookup) point.lookup()
         else select(point)
@@ -144,19 +146,52 @@ export function placeField(field, results, status, { select, hint, change, near,
     if (key !== epoch) return
     draw(places.map((p) => ({ ...p, locality: true })))
     if (places.length) status.textContent = 'Local matches · Choose a place.'
-    timer = setTimeout(async () => {
+    const point = near?.()
+    async function show(allowDownload = false) {
       try {
-        const venues = await localNames(q, near?.())
+        const { items, offer, missing, unavailable } = await localMatches(
+          q,
+          point,
+          !!places.length,
+          allowDownload,
+        )
         if (key !== epoch) return
-        draw(venues, true)
-        status.textContent = results.children.length
-          ? 'Local matches · Choose a place.'
-          : 'No local match. Try a town, a UK postcode or a map pin.'
+        if (offer)
+          items.unshift({
+            name: 'Check house number',
+            kind: 'lookup',
+            hint: 'Get the 20.9 MB file · Search on this device',
+            async run() {
+              if (
+                !(await permission(
+                  'Load house numbers?',
+                  'dl.forgesworn.dev on Hetzner receives your IP and a request for the same 20.9 MB file for all of Britain and Ireland. Your search stays on this device. This browser will keep the file if space allows. Remove it in Maps & offline.',
+                ))
+              )
+                return
+              if (key !== epoch) return
+              clearOptions()
+              status.textContent = 'Loading house numbers…'
+              await show(true)
+            },
+          })
+        draw(items, true)
+        status.textContent = missing
+          ? 'No mapped number here. Check the street or use a pin.'
+          : unavailable
+            ? 'Place list unavailable. Try a town, UK postcode or pin.'
+            : offer
+              ? 'Check the number or choose a street pin.'
+              : results.children.length
+                ? 'Local matches · Choose a place.'
+                : 'No local match. Try a town, a UK postcode or a map pin.'
       } catch {
-        if (key === epoch && !places.length)
-          status.textContent = 'Place list unavailable. Try a town or a map pin.'
+        if (key !== epoch) return
+        if (allowDownload) await show(false)
+        if (key === epoch) status.textContent = 'House numbers unavailable. Try again or use a street pin.'
       }
-    }, 140)
+    }
+    timer = setTimeout(() => show(), 140)
   }
   field.onkeydown = (e) => {
     if (e.isComposing) return
@@ -253,7 +288,7 @@ export function placeControls(add, isActive, near) {
       epoch++
       if (isActive()) add(point.lat, point.lon, undefined, point.name)
     },
-    hint: 'Search a place offline or tap the map. Add up to five people.',
+    hint: 'Try a street and town or tap the map. Add up to five people.',
     near,
     online: $('online'),
   })
