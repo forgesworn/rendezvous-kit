@@ -1,10 +1,12 @@
 import { prepareDirectory } from './lookup.js'
 import { regionFor } from './regions.js'
 import { areas } from './map/areas.js'
+import { areas as previous } from './map/areas-20261212.js'
 import { home, towns } from './places.js'
 
 // A single fixed key stores only the public pack and grid identifier.
 // No typed location, selection history or coordinates are persisted.
+const edition = '20261213'
 const scope = new URL('./', import.meta.url)
 const store = 'rendezvous-region:' + scope.href
 const key = new URL('saved-search-area', scope).href
@@ -40,11 +42,13 @@ export function regionCentre(rows, id) {
   const town = primaryTown(rows, id)
   return town ? { lat: town[2], lon: town[3] } : undefined
 }
-async function open(id, bytes) {
-  const find = await prepareDirectory(bytes, { region: id, entry: areas[id] })
+async function open(id, bytes, earlier = false) {
+  const entry = earlier ? previous[id] : areas[id]
+  const find = await prepareDirectory(bytes, { region: id, entry })
   const section = (name) => (args) => find({ ...args, section: name })
   return {
     id,
+    earlier,
     streets: section('streets'),
     numbers: section('numbers'),
     venues: section('venues'),
@@ -57,7 +61,11 @@ async function restore(token) {
     if (!cached || token !== generation) return
     const id = cached.headers.get('X-Region')
     if (!Object.hasOwn(areas, id)) return
-    const area = await open(id, await cached.arrayBuffer())
+    // The first edition had no version header. Check its original digest
+    // and let the owner choose when to replace it, even when online.
+    const version = cached.headers.get('X-Area-Version')
+    if (version !== null && version !== edition) return
+    const area = await open(id, await cached.arrayBuffer(), version === null)
     if (token !== generation) area.close()
     else active = area
   } catch {
@@ -101,7 +109,7 @@ export async function chooseRegion(region, permission, progress) {
   progress?.()
   let next
   try {
-    const url = home + 'search/20261212/areas/' + id + '.bin.gz'
+    const url = home + 'search/' + edition + '/areas/' + id + '.bin.gz'
     const res = await fetch(url, {
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
@@ -112,7 +120,7 @@ export async function chooseRegion(region, permission, progress) {
     if (!res.ok) throw Error('Area unavailable')
     const bytes = await res.arrayBuffer()
     controller.signal.throwIfAborted()
-    const copy = new Response(bytes, { headers: { 'X-Region': id } })
+    const copy = new Response(bytes, { headers: { 'X-Region': id, 'X-Area-Version': edition } })
     next = await open(id, bytes)
     if (token !== generation) return false
     try {
@@ -163,7 +171,11 @@ export function installSearchArea(cities, permission) {
     if (saved !== active || download || saved.temporary) return
     const primary = primaryTown(rows, saved.id)
     if (primary) regionInfo(rows, { lat: primary[2], lon: primary[3] })
-    report('Saved · ' + bounds(saved.id) + ' · ' + measure(saved.id))
+    report(
+      saved.earlier
+        ? 'Earlier edition · ' + bounds(saved.id) + '. Choose a town to update the area.'
+        : 'Saved · ' + bounds(saved.id) + ' · ' + measure(saved.id),
+    )
   })
   $('clear-area').onclick = () =>
     clearRegion().catch(() => report('Could not delete the search area. Check browser storage.'))

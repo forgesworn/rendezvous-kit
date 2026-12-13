@@ -69,6 +69,8 @@ const stations = await openDirectory(
       ...Array.from({ length: 8 }, () => ['Harbour', 'cafe', 5100100, -10000]),
       ['Harbour', 'bus_station', 5100101, -10000],
       ['Harbour', 'railway_station', 5100102, -10000],
+      ['Bay City Bus Station', 'bus_station', 5100102, -10000],
+      ['Bay', 'station', 5100102, -10000, null, null, ['Bay Railway Station']],
       ['Civic Station', 'museum', 5100103, -10000],
       ['Civic', 'station', 5100104, -10000],
       ['West', 'station', 5100105, -10000],
@@ -84,6 +86,10 @@ assert.deepEqual(
   stations({ query: 'Harbour Bus Station' }).map((p) => p.venueType),
   ['bus_station'],
 )
+assert.deepEqual(
+  stations({ query: 'Bay Station' }).map((p) => p.name),
+  ['Bay', 'Bay City Bus Station'],
+)
 assert.equal(stations({ query: 'Civic Station' })[0].venueType, 'museum')
 assert.deepEqual(stations({ query: 'Harb Station' }), [])
 assert.deepEqual(stations({ query: 'West Bus Station' }), [])
@@ -91,3 +97,20 @@ assert.deepEqual(stations({ query: 'West Station Road' }), [])
 console.log(
   fastCases.length + ' example streets, museum entrances and public squares agree with the full directories',
 )
+
+for (const [query, name, kind] of [
+  ['Brighton Palace Pier, Brighton', 'Brighton Pier', 'attraction'],
+  ['Brighton Marine Palace and Pier, Brighton', 'Brighton Pier', 'attraction'],
+  ['Angel of the North, Gateshead', 'Angel of the North', 'statue'],
+]) {
+  const [hit] = await namedPlaces(towns, local, query)
+  assert.equal(hit?.name, name, query)
+  assert.equal(hit.venueType, kind)
+  assert.deepEqual(hit, (await namedPlaces(towns, venues, query))[0])
+  if (kind === 'attraction') {
+    assert.match(hit.hint, /Pier/)
+    assert.equal(hit.lat, 50.8168)
+    assert.equal(hit.lon, -0.13682)
+  } else assert.ok(hit.lat > 54.91 && hit.lat < 54.92 && hit.lon < -1.58 && hit.lon > -1.6)
+}
+assert.deepEqual(await namedPlaces(towns, local, 'Brighton Palace Pier, Leeds'), [])

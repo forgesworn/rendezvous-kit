@@ -76,25 +76,32 @@ export async function openDirectory(buffer, kind = 'venues') {
   let find
   return ({ query, centre, types, metres }) => {
     if (query == null) return withinRadius(rows, centre, types, metres)
-    find ??= createNameIndex(rows, (row) => row[0])
+    find ??= createNameIndex(
+      rows,
+      (row) => row[0],
+      (row) => row[6],
+    )
     const rank = centre
       ? ([, , y, x]) => {
           const distance = distanceFromCoords(centre.lat, centre.lon, y / 1e5, x / 1e5)
           return metres && distance > metres ? Infinity : distance
         }
       : ([, type]) => (['attraction', 'museum', 'station'].includes(type) ? 0 : 1)
-    const hits = find(query, { rank })
-    const stations = stationMatches(find, query, rank).filter((i) => !hits.includes(i))
+    const results = find.matches(query, { rank })
+    const stations = stationMatches(find, query, rank)
+    // A partial alias can already contain this station. Promote it once,
+    // below literal matches but above partial bus or coach station names.
+    const hits = results.filter((r) => !stations.includes(r.index) || r.exact).map((r) => r.index)
     if (stations.length) {
-      // Keep literal matches first and retain other partial names below the stations.
-      const key = foldName(query)
-      const index = hits.findIndex((i) => foldName(rows[i][0]) !== key)
-      hits.splice(index < 0 ? hits.length : index, 0, ...stations)
+      const exact = results.filter((r) => r.exact).length
+      hits.splice(exact, 0, ...stations.filter((i) => !hits.includes(i)))
     }
     return hits.slice(0, 6).map((i) => {
       const [name, venueType, y, x, entries, outline] = rows[i]
       const point = { name, venueType, lat: y / 1e5, lon: x / 1e5 }
       if (stations.includes(i)) point.stationMatch = true
+      const match = results.find((r) => r.index === i)
+      if (match && match.name !== name && (match.exact || !point.stationMatch)) point.alias = match.name
       const access = accessPoints(point, entries)
       if (access) {
         point.access = access

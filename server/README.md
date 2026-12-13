@@ -22,7 +22,10 @@ python3 server/entrances.py build/sources.json.gz build/venues.json.gz \
 for region in great-britain ireland-and-northern-ireland; do
   osmium tags-filter -o "build/$region.areas.osm.pbf" "maps/$region.osm.pbf" nw/place=square w/highway=pedestrian
 done
-python3 -B server/squares.py build/venues.json.gz docs/map/venues.json.gz build/*.areas.osm.pbf
+python3 -B server/squares.py build/venues.json.gz build/squares.json.gz build/*.areas.osm.pbf
+python3 -B server/landmarks.py build/squares.json.gz build/sources.json.gz docs/map/venues.json.gz \
+  maps/great-britain.osm.pbf maps/ireland-and-northern-ireland.osm.pbf
+node scripts/build-first-search.mjs
 node scripts/offline.mjs
 npm run check:map
 ```
@@ -31,9 +34,11 @@ The first step extracts named points at maximum zoom, skips tile buffers and sor
 
 The join checks the exact OpenStreetMap way or relation and its name. It uses only tagged nodes on that way, outer or outline members, or explicit entrance members. Unrelated nearby buildings and inner courtyards are excluded. It filters restricted tags and requires positive access or foot access for gates. It keeps up to eight distinct points within 1 km. Only a unique main entrance defaults to a new pin in Directions. The data cannot establish present-day access or suitability for a particular vehicle.
 
-The last step includes named squares and closed pedestrian areas, including markets without a named road through them. Keep the node references when filtering. A square can use a mapped node. A closed way uses the midpoint of a boundary segment. The filter excludes indoor spaces, buildings and restricted access tags. Check the actual public access before travelling. Rebuilding replaces only the square and pedestrian area categories.
+The squares step includes named squares and closed pedestrian areas, including markets without a named road through them. Keep the node references when filtering. A square can use a mapped node. A closed way uses the midpoint of a boundary segment. The filter excludes indoor spaces, buildings and restricted access tags. Check the actual public access before travelling. Rebuilding replaces only the square and pedestrian area categories.
 
 The fifth column is optional and contains latitude, longitude (both in hundred-thousandths of a degree) and type for each entrance. The optional sixth column uses the overview’s signed delta format relative to the original pin, with longitude first. Complete outer segments of at most 512 vertices in total are retained for orientation. The web build needs no extra service or runtime package. Keep the ODbL notice and update the source dates in `docs/credits.txt` with each rebuild.
+
+The landmarks step joins alternate spellings by object type, ID and mapped name. The optional seventh field holds up to eight names. The builder uses local OSM tags, including the article title in a language-tagged wikipedia field when it shares a word with the place. It never retrieves articles. The file also includes selected named artwork, monuments, castles, zoos, aquariums and theme parks. These use a node or a boundary segment as a reference point and do not imply public access. Rebuild search areas after any directory change.
 
 ### Local street and house number search
 
@@ -76,7 +81,7 @@ npm run check:map
 
 Each number in `docs/map/areas.js` identifies a populated cell spanning 1° north and 2° east. The south-west corner of cell 10 is 49°N, 11°W. Number cells eastwards in rows of seven, moving north one degree per row. Include 0.24° latitude and 0.50° longitude on each side for a 25 km search around any point in the cell. Each gzip payload starts with ASCII RVA1 and three unsigned little-endian 32-bit integers giving the cell number, street byte length and number byte length. The two RVS1 indexes are followed by the venue JSON. The browser checks the compressed size and SHA-256 against the bundled catalogue before opening a file.
 
-Deploy only `build/areas/*.bin.gz` to `search/20261212/areas/` alongside the national numbers file. Validate the Caddy import and compare every hosted digest against the catalogue before switching the site. Never reuse a URL for changed bytes. Retain older versions for saved installations. Use the same rollback procedure as for the numbers file. An obsolete, incomplete or evicted regional cache falls back to the national search without requesting another region.
+Deploy only `build/areas/*.bin.gz` to `search/20261213/areas/`. The unchanged national numbers file keeps its original URL. Keep the earlier catalogue in `docs/map/areas-20261212.js` for saved copies. The 20261213 edition still uses the 12 December source files. Validate the Caddy import and compare every hosted digest against the catalogue before switching the site. Never reuse a URL for changed bytes. Retain older versions for saved installations. Use the same rollback procedure as for the numbers file. An obsolete, incomplete or evicted regional cache falls back to the national search without requesting another region.
 
 ## Services
 
@@ -99,3 +104,7 @@ On the routing host, `node server/check-arrivals.mjs` checks more destinations u
 Run `node server/check-arrivals.mjs docs/map/venues.json.gz --walks` on the same host to check final walks for cycling and driving. Use `--first-walks` instead to reverse the same sample and check walks from entrances to the road. For each gap over 15 m, the script requests one walking route, verifies a match within 15 m at both ends, excludes ferries and checks arrival after serialising and restoring the journey. Counts describe the local graph and this sample only. Parking and physical access need separate checks.
 
 When updating the map or graph, retain the previous verified copy until the browser check passes. Keep the existing local-only planner usable during maintenance.
+
+## Measuring name retrieval
+
+Run `node scripts/measure-names.mjs` offline. It searches once for each alternate name in the full directory using a 25 km radius around the source point rounded to 0.1° on both axes. The first and top six counts require the original row, even for names shared by different places. The exact label count only checks the folded spelling. These results describe retrieval from the current data. They cannot measure how many places are missing or how people search. Timings include ranking in Node and exclude downloads, unpacking and browser rendering.

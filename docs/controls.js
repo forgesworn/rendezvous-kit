@@ -218,7 +218,7 @@ export function placeField(field, results, status, { select, hint, change, near,
                 ? 'Find street instead'
                 : 'More matches',
             kind: 'more',
-            hint: 'Search the full lists on this device · up to 15.3 MB',
+            hint: 'Search the full lists on this device · up to 15.8 MB',
             async run() {
               if (loading || key !== epoch) return
               loading = true

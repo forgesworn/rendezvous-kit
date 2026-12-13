@@ -16,12 +16,15 @@ For repeated route playback use `const at = prepareRoute(path)` and `at(0.5)` fo
 ```js
 import { createNameIndex } from '@forgesworn/map-kit/names'
 
-const places = [{ name: 'City Gallery' }, { name: 'Town Hall' }]
-const find = createNameIndex(places, place => place.name)
+const places = [{ name: 'City Gallery', aliases: ['Art Hall'] }, { name: 'Town Hall' }]
+const find = createNameIndex(places, place => place.name, place => place.aliases)
 const matches = find('gal cit', { limit: 5 }).map(i => places[i])
+const details = find.matches('art hall') // [{ index: 0, name: 'Art Hall', exact: true }]
 ```
 
-Build once and keep the source rows unchanged. The function returns original row indices. It folds case, accents and punctuation, then matches word prefixes in any order. At least one prefix needs two characters. Exact matches come first, then names starting with the whole query, then other matches. Within each class a lower `rank(row, index)` wins. Use a distance as the rank or return `Infinity` to exclude a row. Ties keep input order. The default limit is 6 and the maximum is 100.
+Build once and keep the source rows unchanged. The function returns original row indices. It folds case, accents and punctuation, then matches word prefixes in any order. At least one prefix needs two characters. A name made entirely of initials also matches its complete sequence, such as `R.S.` and `R S`. Exact matches come first, then names starting with the whole query, then other matches. Within each class a lower `rank(row, index)` wins. Use a distance as the rank or return `Infinity` to exclude a row. Ties keep input order. The default limit is 6 and the maximum is 100.
+
+The optional third argument supplies alternate names for each row. All words must match within one name. The index returns each row at most once. An exact alias beats a prefix. Within each text class a primary name beats an alias, then rank and input order decide. Use `find.matches` with the same options to show which spelling matched.
 
 The index stores a folded string and one posting per distinct two-character word prefix in each name. It scans the smallest relevant posting list and keeps only the top results. For large directories, build and query it in a worker. This optional JavaScript module has no data, storage or network dependency. The Rust, Wasm, Swift and Kotlin projections are unchanged.
 
