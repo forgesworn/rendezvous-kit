@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'38cafc890607a2a615'
+const name=prefix+'5e5d7dba685ec7a8ff'
 const files=[
   "controls.js",
   "data.html",

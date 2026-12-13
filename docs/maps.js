@@ -240,19 +240,34 @@ export function installMap(map) {
     if (gl) return
     const bounds = map.getBounds(),
       taken = []
+    // Reserve room for the traveller and venue pins on the same map.
+    const pins = []
+    map.eachLayer((layer) => {
+      if (!(layer instanceof L.Marker) || !layer.options.interactive || layer.getElement()?.hidden) return
+      pins.push(map.latLngToContainerPoint(layer.getLatLng()))
+    })
     const middle = map.getCenter().lng
     for (const [name, , lat, longitude] of rows) {
       if (lat < bounds.getSouth() || lat > bounds.getNorth()) continue
       const lon = longitude + 360 * Math.round((middle - longitude) / 360)
       if (lon < bounds.getWest() || lon > bounds.getEast()) continue
       const p = map.latLngToContainerPoint([lat, lon])
-      if (p.x > map.getSize().x - 85 || p.y < 48 || p.y > map.getSize().y - 48) continue
-      if (taken.some((q) => Math.abs(q.x - p.x) < 105 && Math.abs(q.y - p.y) < 42)) continue
+      const right = p.x + 18 + name.length * 7.5
+      if (right > map.getSize().x || p.y < 48 || p.y > map.getSize().y - 60) continue
+      if (pins.some((q) => q.x > p.x - 23 && q.x < right + 20 && Math.abs(q.y - p.y - 8) < 30)) continue
+      if (
+        taken.some(
+          (q) =>
+            (q.x < right && p.x < q.right && Math.abs(q.y - p.y) < 36) ||
+            (q.name === name && Math.hypot(p.x - q.x, p.y - q.y) < 360),
+        )
+      )
+        continue
       const tag = document.createElement('span')
       tag.textContent = name
       const icon = L.divIcon({ className: 'town', iconSize: [1, 1], html: tag })
       L.marker([lat, lon], { icon, interactive: false, pane: 'localities', keyboard: false }).addTo(labels)
-      taken.push(p)
+      taken.push({ x: p.x, y: p.y, right, name })
       if (taken.length >= 38) break
     }
   }
