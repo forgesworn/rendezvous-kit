@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#fbf8ef" />
     <meta
       name="description"
-      content="Find a fair meeting point by travel time. Explore eight trips around Britain, change how each person travels and compare meeting spots."
+      content="Find a fair meeting point by travel time. Explore trips across the world, change how each person travels and compare meeting spots."
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="rendezvous-kit · Meet in the middle." />
@@ -32,7 +32,7 @@
     <main>
       <section class="intro wrap">
         <div class="story">
-          <p class="overline"><span class="star">✳</span> A TypeScript library for maps</p>
+          <p class="overline"><span class="star">✳</span> Group travel · Local and live routes</p>
           <h1>Meet in<br />the <em>middle.</em></h1>
           <p class="summary">
             Find a place that works for everyone. Compare journeys by foot, bike or car and see who travels
@@ -191,10 +191,17 @@
                 ><button id="forward" aria-label="Next scenario">→</button>
               </div>
               <p id="description"></p>
+              <div class="minute-row">
+                <label for="budget">Time limit</label><output id="budget-value"></output>
+              </div>
+              <input type="range" min="1" max="120" id="budget" value="15" />
             </div>
             <div id="group" hidden>
               <div class="row"><b>Travellers</b><button id="clear">Start over</button></div>
-              <p>Tap the map to add people, or drag their pins. Set each journey’s time limit in minutes.</p>
+              <p>
+                Tap the map to add people, or drag their pins. Set each time limit in minutes. Raise the
+                weight to give a traveller more influence.
+              </p>
               <div id="people"></div>
               <div class="switch">
                 <input
@@ -205,6 +212,9 @@
               </div>
               <label class="check"
                 ><input type="checkbox" id="coarse" /> Use approximate starts (up to 6 characters)</label
+              >
+              <label class="check"
+                ><input type="checkbox" id="cautious" /> Use the longer end of estimated time ranges</label
               >
               <p>
                 Local estimates use straight lines. Roads, service times and barriers can change actual
@@ -223,6 +233,23 @@
             <button id="adapt" class="wide">Edit these starting points →</button>
           </aside>
         </div>
+        <section class="insights" aria-label="Journey comparison">
+          <div class="play-controls">
+            <button id="play" disabled>▷ Play journeys</button>
+            <input
+              type="range"
+              aria-label="Journey playback"
+              id="progress"
+              min="0"
+              max="1000"
+              value="0"
+              disabled
+            />
+            <output id="clock">0 min</output>
+          </div>
+          <p id="reason"></p>
+          <div id="comparison"></div>
+        </section>
         <div class="caption-row">
           <p>
             Street tiles load from OpenStreetMap. Switch streets off to keep subsequent map changes local.
@@ -230,9 +257,61 @@
           <a href="live.html">Live routing &amp; venue search ↗</a>
         </div>
       </section>
+      <section class="wrap" id="together">
+        <div class="invitation">
+          <div>
+            <p class="overline">Geohash Kit × Rendezvous Kit</p>
+            <h2>Share an area,<br /><em>keep your pin.</em></h2>
+            <p>
+              Try a group plan with approximate starts. Each person shares up to six geohash characters, a
+              travel mode, time limit and weight. People with the link can see those areas.
+            </p>
+            <button class="primary" id="make-local">Try a private group →</button>
+          </div>
+          <div class="ballot">
+            <div class="row">
+              <strong>Group shortlist</strong><button id="share-plan">Copy plan link ↗</button>
+            </div>
+            <p>
+              Vote together on this screen. Votes stay here. Shared links reopen the plan with street tiles
+              off.
+            </p>
+            <div id="votes"></div>
+            <output id="vote-total"></output>
+            <details id="personal">
+              <summary>Estimate my own journey</summary>
+              <p>
+                Check your exact start against the selected place. This straight-line estimate stays on this
+                device and clears your input afterwards.
+              </p>
+              <input
+                id="personal-point"
+                aria-label="My latitude, longitude"
+                autocomplete="off"
+                placeholder="Latitude, longitude"
+              />
+              <div class="switch">
+                <select id="personal-mode" aria-label="My transport"></select>
+                <button id="estimate">Estimate</button>
+              </div>
+              <output id="personal-result" role="status"></output>
+            </details>
+            <details id="transfer" hidden>
+              <summary>Scan this plan on another device</summary>
+              <div id="qr"></div>
+            </details>
+            <details>
+              <summary>Preview Nostr tags</summary>
+              <p>Simulated locally. No events are published.</p>
+              <pre id="events"></pre>
+            </details>
+            <output id="share-message" role="status"></output>
+          </div>
+        </div>
+      </section>
       <section class="wrap" id="showcase">
         <div class="section-head">
-          <h2>Eight ways to meet.</h2>
+          <h2>Twelve ways to meet.</h2>
           <p>Choose a trip to see the meeting places and compare travel times.</p>
         </div>
         <div id="examples"></div>

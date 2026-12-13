@@ -40,7 +40,7 @@ Geographic midpoint tools find the centre of a triangle. **rendezvous-kit finds 
 - **Engine-agnostic** — bring your own routing engine: Valhalla, OpenRouteService, GraphHopper, or OSRM
 - **Fairness strategies** — `min_max` (minimise worst case), `min_total` (minimise sum), `min_variance` (equalise travel times)
 - **Built on geohash-kit** — leverages our spatial primitives; only runtime dependency
-- **Zero third-party dependencies** — ships with a pure-TypeScript Sutherland–Hodgman polygon intersection, Overpass API venue search, and all engine adapters
+- **Zero third-party dependencies** — uses geohash-kit for geometry and geodesy, with built-in routing adapters and Overpass venue search
 
 ## Use Cases
 
@@ -102,7 +102,34 @@ A geohash shares an approximate start. Only its centre coordinates reach routing
 The suggestion includes `travelTimeRanges` for those participants. The range adds and
 subtracts the time to travel from the cell centre to its furthest corner at a nominal speed.
 It estimates location uncertainty. Actual road times can fall outside it. Budget checks
-and rankings use the centre estimate. An online engine can still learn that centre.
+and rankings use the centre estimate by default. Set `uncertainty: 'upper'` to use
+the upper estimate for limits, scores and departures. An online engine can still learn the centre.
+
+## Explain a shortlist
+
+Use `assessVenues` with the same engine, venues and options as `rankVenues`. It includes
+reachable places that need more time. Feasible venues come first. The rest are ordered
+by the largest individual concession, then total extra minutes, then score. A missing
+journey excludes the venue. If you already have the times, the comparison is synchronous.
+
+```ts
+import { compareJourneys } from 'rendezvous-kit'
+
+const [choice] = compareJourneys(
+  [{
+    venue: { name: 'Kegworth', venueType: 'cafe', lat: 52.83, lon: -1.28 },
+    travelTimes: { Alice: 47.6, Bob: 42.9, Carol: 66 },
+  }],
+  { Alice: 60, Bob: 60, Carol: 60 },
+)
+console.log(choice.requiredLimit, choice.extraMinutes) // 66, { Carol: 6 }
+```
+
+- Give each participant a positive `weight` (default 1). Maximum and total use weighted minutes. Spread uses weighted population standard deviation. Personal limits still use actual minutes.
+- List required facilities in `participant.requires`. Only venues with all those entries in `facilities` qualify. Supply your own verified accessibility information.
+- Set `arriveBy`, `opensAt` and `closesAt` in Unix minutes. Opening time is inclusive and closing time exclusive. Arrival enables the opening check and per-person `departures`.
+- Provide `journeyDetails(context)` to supply a timetable duration, cost or carbon estimate per journey. It can return a promise. Returning `null` rules out a journey. Use `assessVenues` or `rankVenues` with a full shortlist if a timetable could put places outside the original search area within reach.
+- `objectives: { cost: 2, carbonGrams: 0.01 }` adds two minutes per currency unit and one minute per 100 grams of CO₂ equivalent to the fairness score. Use a consistent currency. Every scored journey needs each requested metric. These data come from your callback.
 
 ## Plan with a routing service
 
@@ -134,11 +161,19 @@ for (const s of suggestions) {
 ## Controlling requests
 
 - Pass `venueSearch: false` or omit `venueTypes` to skip venue requests. An empty type list also skips lookup. A routing engine can still make network requests.
-- Set `venueTypes` and supply `venueSearch: async (region, types, signal) => venues` to use a local catalogue or your own service. The function receives a search polygon, which may enclose several disconnected areas. The planner checks every returned point against all original areas and their holes.
+- Set `venueTypes` and supply `venueSearch: async (region, types, signal) => venues` to use a local catalogue or your own service. The function receives a search polygon, which may enclose several disconnected areas. A search across the international date line makes one request on each side and merges duplicate candidates. The planner checks every returned point against all original areas and their holes.
 - Set `overpassUrl` to use only that endpoint. Without a custom source or URL, online engines query public Overpass servers when types are requested. Offline engines skip that default.
 - Pass an `AbortController`'s `signal` to cancel. Custom adapters should honour the signal. `matrixBatchSize` limits origin–destination pairs per request, default 1,000. Each mode is routed separately.
 - Wrap an engine in `new CachedEngine(engine, { maxEntries: 32, ttlMs: 60000 })` for opt-in in-memory reuse. These defaults limit the number and age of reusable results. Call `clear()` to discard stored coordinates and results. Use separate instances for separate users.
 - `rankVenues` accepts an existing shortlist and uses only the matrix. `computeFairnessScore(times, strategy)` works on minutes without any engine.
+
+## Standalone routing
+
+Import the routing engines and their types from `rendezvous-kit/routing` or install the
+dependency-free `@forgesworn/routing-kit` archive attached to the [GitHub release](https://github.com/forgesworn/rendezvous-kit/releases).
+Both builds use the same adapters. Run `npm run build && npm run pack:standalone` to
+produce the archive in `artifacts/`. The shared [conformance vectors](https://github.com/forgesworn/geohash-kit/tree/main/conformance)
+check offline journey times and weighted scores with `node scripts/conformance.mjs`.
 
 ## Engine Support
 
@@ -284,7 +319,12 @@ Run any example with `npx tsx examples/<name>.ts`.
 ## Running the showcase
 
 Run `npm run demo` with Node.js 18 or newer and open http://127.0.0.1:48162/.
-The planner uses eight illustrative trips and a local estimator. Street tiles load from
+The planner has eight British examples and four international trips calculated locally.
+Compare fairness strategies, move the time limit or play back a journey. Group links and
+QR codes include approximate geohashes (up to six characters), modes, limits, weights,
+sample ID and scoring settings in the URL fragment. Anyone with the link can read them.
+Votes and personal estimates stay on the page. Nostr tags are a local preview.
+Opening a shared plan starts with streets off. Street tiles load from
 OpenStreetMap and can be switched off. The separate live route studio sends requests
 to the services it names. For library changes run `npm ci` and `npm run build:demo`.
 CI checks that the browser modules match the compiled sources and locked dependency.

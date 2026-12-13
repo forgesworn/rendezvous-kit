@@ -25,6 +25,10 @@
     "./rendezvous": {
       "types": "./dist/rendezvous.d.ts",
       "default": "./dist/rendezvous.js"
+    },
+    "./routing": {
+      "types": "./dist/routing.d.ts",
+      "default": "./dist/routing.js"
     }
   },
   "scripts": {
@@ -34,12 +38,14 @@
     "typecheck": "tsc --noEmit",
     "bench": "vitest bench",
     "demo": "node scripts/preview.mjs",
-    "build:demo": "npm run build && node scripts/build-demo.mjs"
+    "build:demo": "npm run build && node scripts/build-demo.mjs",
+    "pack:standalone": "node scripts/standalone.mjs"
   },
   "dependencies": {
-    "geohash-kit": "^1.5.1"
+    "geohash-kit": "^1.8.0"
   },
   "devDependencies": {
+    "@forgesworn/qr": "0.3.17",
     "typescript": "^6.0.2",
     "vitest": "^5.0.0"
   },
@@ -80,9 +86,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/forgesworn/rendezvous-kit.git"
+    "url": "git+https://github.com/forgesworn/rendezvous-kit.git"
   },
-  "homepage": "https://github.com/forgesworn/rendezvous-kit",
+  "homepage": "https://forgesworn.github.io/rendezvous-kit/",
   "funding": {
     "type": "lightning",
     "url": "lightning:profusemeat89@walletofsatoshi.com"

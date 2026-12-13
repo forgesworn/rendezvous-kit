@@ -15,8 +15,18 @@ export function prepare(options) {
         throw new RangeError('Invalid strategy');
     if (options.fairness !== undefined && !['min_max', 'min_total', 'min_variance'].includes(options.fairness))
         throw new RangeError('Invalid fairness strategy');
+    if (options.uncertainty !== undefined && !['centre', 'upper'].includes(options.uncertainty))
+        throw new RangeError('Invalid uncertainty policy');
+    if (options.arriveBy !== undefined && !Number.isFinite(options.arriveBy))
+        throw new RangeError('Invalid arrival');
+    for (const multiplier of Object.values(options.objectives ?? {})) {
+        if (!Number.isFinite(multiplier) || multiplier < 0)
+            throw new RangeError('Invalid objective');
+    }
     const used = new Set();
     return participants.map((p, i) => {
+        if (p.weight !== undefined && (!Number.isFinite(p.weight) || p.weight <= 0))
+            throw new RangeError('Invalid participant weight');
         const mode = p.mode ?? options.mode;
         const minutes = p.maxTimeMinutes ?? options.maxTimeMinutes;
         if (!mode || !Object.hasOwn(SPEED_KMH, mode))
@@ -48,19 +58,32 @@ export function prepare(options) {
         return { point, mode, minutes, label, radiusKm };
     });
 }
-/** Compute the longest time, sum, or population standard deviation in minutes. */
-export function computeFairnessScore(times, strategy) {
+/** Weighted maximum, total or population standard deviation in minutes. */
+export function computeFairnessScore(times, strategy, weights) {
     if (!times.length || times.some((t) => !Number.isFinite(t) || t < 0))
         throw new RangeError('Invalid travel times');
-    const total = times.reduce((sum, t) => sum + t, 0);
+    if (weights && (weights.length !== times.length || weights.some((w) => !Number.isFinite(w) || w <= 0)))
+        throw new RangeError('Invalid weights');
+    let total = 0, sum = 0, longest = 0;
+    for (let i = 0; i < times.length; i++) {
+        const w = weights?.[i] ?? 1;
+        total += times[i] * w;
+        sum += w;
+        longest = Math.max(longest, times[i] * w);
+    }
+    if (!Number.isFinite(total) || !Number.isFinite(sum))
+        throw new RangeError('Fairness score overflow');
     switch (strategy) {
         case 'min_max':
-            return Math.max(...times);
+            return longest;
         case 'min_total':
             return total;
         case 'min_variance': {
-            const mean = total / times.length;
-            return Math.sqrt(times.reduce((sum, t) => sum + (t - mean) ** 2, 0) / times.length);
+            const mean = total / sum;
+            const deviation = Math.sqrt(times.reduce((n, t, i) => n + (weights?.[i] ?? 1) * (t - mean) ** 2, 0) / sum);
+            if (!Number.isFinite(deviation))
+                throw new RangeError('Fairness score overflow');
+            return deviation;
         }
         default:
             throw new RangeError('Invalid fairness strategy');
@@ -75,6 +98,7 @@ async function travelTimes(engine, people, venues, options) {
         groups.get(mode).push(i);
     });
     const durations = venues.map(() => Array(people.length).fill(-1));
+    const distances = options.journeyDetails ? venues.map(() => Array(people.length).fill(NaN)) : null;
     for (const [mode, indices] of groups) {
         for (let start = 0; start < indices.length; start += size) {
             const rows = indices.slice(start, start + size);
@@ -85,52 +109,181 @@ async function travelTimes(engine, people, venues, options) {
                 const targets = venues.slice(j, j + width).map(({ lat, lon }) => ({ lat, lon }));
                 const matrix = await engine.computeRouteMatrix(origins, targets, mode, signal);
                 signal?.throwIfAborted();
-                for (const { originIndex: row, destinationIndex: col, durationMinutes } of matrix.entries) {
+                for (const { originIndex: row, destinationIndex: col, durationMinutes, distanceKm, } of matrix.entries) {
                     if (Number.isInteger(row) && rows[row] !== undefined && Number.isInteger(col) && targets[col]) {
                         durations[j + col][rows[row]] = durationMinutes;
+                        if (distances)
+                            distances[j + col][rows[row]] = distanceKm;
                     }
                 }
             }
         }
     }
-    return durations;
+    return { durations, distances };
 }
 /** Rank caller-supplied candidates without any venue lookup or isochrone request. */
 export async function rankVenues(engine, venues, options) {
     return score(engine, venues, options, prepare(options));
 }
 export async function score(engine, venues, options, people) {
-    for (const { lat, lon } of venues) {
+    const choices = await assess(engine, venues, options, people, true);
+    return choices.slice(0, Math.max(1, Math.min(50, Math.round(options.limit ?? 5)))).map((a) => {
+        const result = {
+            venue: a.venue,
+            travelTimes: a.travelTimes,
+            fairnessScore: a.fairnessScore,
+        };
+        if (a.travelTimeRanges)
+            result.travelTimeRanges = a.travelTimeRanges;
+        if (a.departures)
+            result.departures = a.departures;
+        if (options.objectives)
+            result.score = a.score;
+        return result;
+    });
+}
+function summary(names, times, limits) {
+    const extra = [];
+    let longest = 0, total = 0;
+    for (let i = 0; i < names.length; i++) {
+        const delta = times[i] - limits[i];
+        if (delta > 0)
+            extra.push([names[i], Math.ceil(delta)]);
+        longest = Math.max(longest, times[i]);
+        total += times[i];
+    }
+    return {
+        longest,
+        total,
+        requiredLimit: Math.ceil(longest),
+        extraMinutes: Object.fromEntries(extra),
+        feasible: !extra.length,
+    };
+}
+function compare(a, b) {
+    // Infeasible venues follow feasible ones. Minimise the group's largest
+    // concession first, then the sum of extra minutes, then the selected objective.
+    if (!a.feasible || !b.feasible) {
+        const x = Object.values(a.extraMinutes), y = Object.values(b.extraMinutes);
+        const diff = Math.max(0, ...x) - Math.max(0, ...y) || x.reduce((n, t) => n + t, 0) - y.reduce((n, t) => n + t, 0);
+        if (diff)
+            return diff;
+    }
+    return a.score - b.score;
+}
+/** Explain a recorded matrix without further routing requests. Missing journeys are excluded. */
+export function compareJourneys(records, budgets, strategy = 'min_max', weights) {
+    const names = Object.keys(budgets);
+    const limits = Object.values(budgets);
+    if (!names.length || limits.some((n) => !Number.isFinite(n) || n <= 0))
+        throw new RangeError('Invalid time limits');
+    return records
+        .flatMap(({ venue, travelTimes }) => {
+        const times = names.map((name) => (Object.hasOwn(travelTimes, name) ? travelTimes[name] : NaN));
+        if (times.some((t) => !Number.isFinite(t) || t < 0))
+            return [];
+        const score = computeFairnessScore(times, strategy, weights && names.map((n) => (Object.hasOwn(weights, n) ? weights[n] : 1)));
+        return [{ venue, travelTimes, score, fairnessScore: score, ...summary(names, times, limits) }];
+    })
+        .sort(compare);
+}
+/** Explain all reachable shortlisted venues, including those that need more minutes. */
+export async function assessVenues(engine, venues, options) {
+    return assess(engine, venues, options, prepare(options));
+}
+async function assess(engine, all, options, people, feasibleOnly = false) {
+    const { arriveBy, objectives, signal } = options;
+    const venues = all.filter(({ lat, lon, opensAt, closesAt, facilities }) => {
         if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180)
             throw new RangeError('Invalid venue coordinates');
-    }
-    const durations = await travelTimes(engine, people, venues, options);
-    const suggestions = [];
+        if (arriveBy !== undefined) {
+            if ((opensAt !== undefined && !Number.isFinite(opensAt)) ||
+                (closesAt !== undefined && !Number.isFinite(closesAt)) ||
+                (opensAt ?? -Infinity) >= (closesAt ?? Infinity))
+                throw new RangeError('Invalid opening interval');
+            if (arriveBy < (opensAt ?? -Infinity) || arriveBy >= (closesAt ?? Infinity))
+                return false;
+        }
+        return options.participants.every((p) => !p.requires || p.requires.every((f) => facilities?.includes(f)));
+    });
+    const { durations, distances } = await travelTimes(engine, people, venues, options);
     const speeds = engine.speedsKmh ?? SPEED_KMH;
-    for (const [index, times] of durations.entries()) {
-        if (times.some((t, i) => !Number.isFinite(t) || t < 0 || t > people[i].minutes))
+    const names = people.map((p) => p.label);
+    const limits = people.map((p) => p.minutes);
+    const weights = options.participants.map((p) => p.weight ?? 1);
+    const margins = people.map((p) => (p.radiusKm * 60) / speeds[p.mode]);
+    const assessments = [];
+    candidates: for (const [index, times] of durations.entries()) {
+        if (times.some((t) => !Number.isFinite(t) || t < 0))
             continue;
+        // Most callers only want feasible venues. Skip long journeys before
+        // allocating ranges and totals unless a timetable can shorten them.
+        if (feasibleOnly && !options.journeyDetails && times.some((t, i) => t > limits[i]))
+            continue;
+        const venue = venues[index];
+        let cost = 0, carbonGrams = 0;
         const ranges = [];
-        const travelTimes = Object.fromEntries(people.map(({ label, mode, radiusKm }, i) => {
-            if (radiusKm) {
-                const margin = (radiusKm * 60) / speeds[mode];
-                ranges.push([
-                    label,
-                    {
-                        minMinutes: Math.max(0, Math.floor((times[i] - margin) * 10) / 10),
-                        maxMinutes: Math.ceil((times[i] + margin) * 10) / 10,
-                    },
-                ]);
+        const scores = [];
+        for (const [i, { mode, label }] of people.entries()) {
+            signal?.throwIfAborted();
+            const detail = options.journeyDetails
+                ? await options.journeyDetails({
+                    participant: i,
+                    venue,
+                    mode,
+                    durationMinutes: times[i],
+                    distanceKm: distances[index][i],
+                    arriveBy,
+                    signal,
+                })
+                : undefined;
+            signal?.throwIfAborted();
+            if (detail === null)
+                continue candidates;
+            for (const metric of [detail?.durationMinutes, detail?.cost, detail?.carbonGrams])
+                if (metric !== undefined && (!Number.isFinite(metric) || metric < 0))
+                    throw new RangeError('Invalid journey metric');
+            times[i] = detail?.durationMinutes ?? times[i];
+            cost = detail?.cost === undefined || cost === undefined ? undefined : cost + detail.cost;
+            carbonGrams =
+                detail?.carbonGrams === undefined || carbonGrams === undefined
+                    ? undefined
+                    : carbonGrams + detail.carbonGrams;
+            let time = times[i];
+            if (margins[i]) {
+                const range = {
+                    minMinutes: Math.max(0, Math.floor((time - margins[i]) * 10) / 10),
+                    maxMinutes: Math.ceil((time + margins[i]) * 10) / 10,
+                };
+                ranges.push([label, range]);
+                if (options.uncertainty === 'upper')
+                    time = range.maxMinutes;
             }
-            return [label, Math.round(times[i] * 10) / 10];
-        }));
-        suggestions.push({
-            venue: venues[index],
-            travelTimes,
+            scores.push(time);
+        }
+        if ((objectives?.cost && cost === undefined) || (objectives?.carbonGrams && carbonGrams === undefined))
+            throw new RangeError('Missing journey metric for objective');
+        if (feasibleOnly && scores.some((t, i) => t > limits[i]))
+            continue;
+        const fairnessScore = computeFairnessScore(scores, options.fairness ?? 'min_max', weights);
+        const score = fairnessScore +
+            (cost ?? 0) * (objectives?.cost ?? 0) +
+            (carbonGrams ?? 0) * (objectives?.carbonGrams ?? 0);
+        if (!Number.isFinite(score))
+            throw new RangeError('Combined score overflow');
+        assessments.push({
+            venue,
+            travelTimes: Object.fromEntries(names.map((n, i) => [n, Math.round(times[i] * 10) / 10])),
             ...(ranges.length ? { travelTimeRanges: Object.fromEntries(ranges) } : {}),
-            fairnessScore: computeFairnessScore(times, options.fairness ?? 'min_max'),
+            ...(arriveBy !== undefined
+                ? { departures: Object.fromEntries(names.map((n, i) => [n, arriveBy - scores[i]])) }
+                : {}),
+            ...summary(names, scores, limits),
+            score,
+            fairnessScore,
+            cost,
+            carbonGrams,
         });
     }
-    suggestions.sort((a, b) => a.fairnessScore - b.fairnessScore);
-    return suggestions.slice(0, Math.max(1, Math.min(50, Math.round(options.limit ?? 5))));
+    return assessments.sort(compare);
 }

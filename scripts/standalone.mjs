@@ -1,0 +1,62 @@
+// Produce a dependency-free routing package with the exact adapter code and types.
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { strict as assert } from 'node:assert'
+import { pathToFileURL } from 'node:url'
+const { version, repository } = JSON.parse(readFileSync('package.json', 'utf8'))
+const target = resolve('artifacts')
+mkdirSync(target, { recursive: true })
+const dir = mkdtempSync(join(tmpdir(), 'routing-kit-'))
+try {
+  const pkg = {
+    name: '@forgesworn/routing-kit',
+    version,
+    type: 'module',
+    license: 'MIT',
+    sideEffects: false,
+    repository,
+    exports: { '.': { types: './routing.d.ts', default: './routing.js' } },
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
+  copyFileSync('LICENSE', join(dir, 'LICENSE'))
+  copyFileSync('node_modules/geohash-kit/LICENSE', join(dir, 'GEODESY-LICENSE'))
+  writeFileSync(
+    join(dir, 'README.md'),
+    '# @forgesworn/routing-kit\n\nSee [engine support](https://github.com/forgesworn/rendezvous-kit#engine-support). Import the engines from @forgesworn/routing-kit when using this archive.\n',
+  )
+  mkdirSync(join(dir, 'engines'))
+  for (const mod of [
+    'routing',
+    'validate',
+    'speeds',
+    'types',
+    'geodesy',
+    'geojson',
+    ...['offline', 'cached', 'osrm', 'openrouteservice', 'graphhopper', 'valhalla'].map(
+      (n) => 'engines/' + n,
+    ),
+  ]) {
+    const root = ['geodesy', 'geojson'].includes(mod) ? 'node_modules/geohash-kit/dist/' : 'dist/'
+    for (const ext of ['.js', '.d.ts']) {
+      const file = mod + ext
+      const content = readFileSync(root + file, 'utf8')
+        .replace(/^\/\/# sourceMappingURL=.*$/gm, '')
+        .replaceAll("'geohash-kit/geodesy'", "'../geodesy.js'")
+      writeFileSync(join(dir, file), content)
+    }
+  }
+  const api = await import(pathToFileURL(join(dir, 'routing.js')))
+  const engine = new api.CachedEngine(new api.OfflineEngine())
+  const { entries } = await engine.computeRouteMatrix([{ lat: 0, lon: 0 }], [{ lat: 0, lon: 0 }], 'walk')
+  assert.equal(entries[0].durationMinutes, 0)
+  console.log(
+    execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', target], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim(),
+  )
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}

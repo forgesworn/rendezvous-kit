@@ -19,7 +19,7 @@ function visit(input, output, depth = '') {
   seen.add(output)
   const code = readFileSync(input, 'utf8')
     .replace(/^\/\/# sourceMappingURL=.*$/gm, '')
-    .replace(/from 'geohash-kit\/(core|coverage)'/g, (_, name) => {
+    .replace(/from 'geohash-kit\/(core|coverage|geometry|geodesy)'/g, (_, name) => {
       visit('node_modules/geohash-kit/dist/' + name + '.js', 'docs/lib/geohash/' + name + '.js')
       return "from '" + (depth || './') + 'geohash/' + name + ".js'"
     })
@@ -31,4 +31,9 @@ function visit(input, output, depth = '') {
   emit(output, code.trimEnd() + '\n')
 }
 visit('dist/index.js', 'docs/lib/index.js')
+visit('node_modules/geohash-kit/dist/nostr.js', 'docs/lib/geohash/nostr.js')
 emit('docs/lib/geohash/LICENSE', readFileSync('node_modules/geohash-kit/LICENSE', 'utf8'))
+for (const module of ['encode', 'svg']) {
+  visit('node_modules/@forgesworn/qr/dist/' + module + '.js', 'docs/lib/qr/' + module + '.js')
+}
+emit('docs/lib/qr/LICENSE', readFileSync('node_modules/@forgesworn/qr/LICENSE', 'utf8'))

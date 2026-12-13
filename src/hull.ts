@@ -1,15 +1,10 @@
-import { convexHull } from 'geohash-kit/coverage'
+import { convexHull } from 'geohash-kit/geometry'
+import { unwrapLongitude } from 'geohash-kit/geodesy'
 import { circleToPolygon, polygonArea } from './geo.js'
 import type { LatLon, TransportMode, GeoJSONPolygon } from './types.js'
 
-/** Approximate average speeds by transport mode (km/h). */
-export const SPEED_KMH: Record<TransportMode, number> = {
-  drive: 50,
-  cycle: 15,
-  walk: 5,
-  public_transit: 30,
-}
-
+import { SPEED_KMH } from './speeds.js'
+export { SPEED_KMH } from './speeds.js'
 const EARTH_RADIUS_KM = 6371.0088
 const DEG_TO_RAD = Math.PI / 180
 
@@ -17,15 +12,16 @@ const DEG_TO_RAD = Math.PI / 180
  * Expand a convex hull outward by a distance in kilometres.
  * Each vertex is pushed radially away from the centroid.
  */
-export function bufferHull(
-  hull: [number, number][],
-  distanceKm: number,
-): [number, number][] {
-  if (hull.length === 0 || distanceKm === 0) return hull.map(p => [...p] as [number, number])
+export function bufferHull(hull: [number, number][], distanceKm: number): [number, number][] {
+  if (hull.length === 0 || distanceKm === 0) return hull.map((p) => [...p] as [number, number])
 
   // Compute centroid
-  let cx = 0, cy = 0
-  for (const [x, y] of hull) { cx += x; cy += y }
+  let cx = 0,
+    cy = 0
+  for (const [x, y] of hull) {
+    cx += x
+    cy += y
+  }
   cx /= hull.length
   cy /= hull.length
 
@@ -76,7 +72,10 @@ export function chooseStrategy(
   maxTimeMinutes: number,
   speedsKmh: Readonly<Record<TransportMode, number>> = SPEED_KMH,
 ): 'hull' | 'isochrone' {
-  const points: [number, number][] = participants.map(p => [p.lon, p.lat])
+  const points: [number, number][] = participants.map((p) => [
+    unwrapLongitude(p.lon, participants[0].lon),
+    p.lat,
+  ])
   const hull = convexHull(points)
 
   // Max theoretical travel radius
@@ -112,7 +111,10 @@ export function computeSearchHull(
   maxTimeMinutes: number,
   speedsKmh: Readonly<Record<TransportMode, number>> = SPEED_KMH,
 ): [number, number][] {
-  const points: [number, number][] = participants.map(p => [p.lon, p.lat])
+  const points: [number, number][] = participants.map((p) => [
+    unwrapLongitude(p.lon, participants[0].lon),
+    p.lat,
+  ])
   const hull = convexHull(points)
 
   // Buffer should be a small margin beyond the hull, not the full travel radius.
@@ -122,7 +124,8 @@ export function computeSearchHull(
   // Radially extending two endpoints makes a longer line. Take the hull
   // of small discs so coincident and collinear positions have area too.
   const bufferKm = Math.min(hullDiameterKm || travelRadiusKm, travelRadiusKm) * 0.3
-  const outline = hull.flatMap(point =>
-    circleToPolygon(point, bufferKm * 1000, 32).coordinates[0].slice(0,-1) as [number, number][])
+  const outline = hull.flatMap(
+    (point) => circleToPolygon(point, bufferKm * 1000, 32).coordinates[0].slice(0, -1) as [number, number][],
+  )
   return convexHull(outline)
 }

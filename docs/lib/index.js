@@ -15,3 +15,4 @@ export { searchVenues } from './venues.js';
 export { findRendezvous, rankVenues, computeFairnessScore } from './rendezvous.js';
 export { OfflineEngine } from './engines/offline.js';
 export { CachedEngine } from './engines/cached.js';
+export { assessVenues, compareJourneys } from './planner.js';

@@ -1,9 +1,13 @@
+import { internationalTrips, localArea } from './international.js'
+import { createGTagLadder } from './lib/geohash/nostr.js'
+import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import {
   OfflineEngine,
   CachedEngine,
   rankVenues,
   findRendezvous,
   computeFairnessScore,
+  compareJourneys,
   intersectPolygonsAll,
 } from './lib/index.js'
 import { decode, encode, bounds } from './lib/geohash/core.js'
@@ -117,6 +121,7 @@ new IntersectionObserver(([entry], observer) => {
   }
 }).observe($('map'))
 
+if (new URLSearchParams(location.hash.slice(1)).has('group')) $('tiles').setAttribute('aria-pressed', 'false')
 const ids = [
   'bristol',
   'london',
@@ -139,11 +144,16 @@ const strategies = {
   min_total: ['Total', 'Spend fewer minutes travelling as a group.'],
   min_variance: ['Spread', 'Make journey times as similar as possible.'],
 }
-const ll = (p) => [p.lat, p.lon]
+function approximate(p) {
+  const hash = participant(p).geohash
+  return hash ? decode(hash) : p
+}
+const meridian = () => (points.length ? approximate(points[0]).lon : 0)
+const ll = (p) => [p.lat, unwrapLongitude(p.lon, meridian())]
 const geometry = (p) => ({ type: 'Feature', properties: {}, geometry: p })
 const toggle = (id, on) => $(id).setAttribute('aria-pressed', String(on))
 function fit() {
-  const locations = [...points, ...ranked.map((r) => r.venue)]
+  const locations = [...points.map(approximate), ...ranked.map((r) => r.venue)]
   if (locations.length) map.fitBounds(locations.map(ll), { padding: [60, 75], maxZoom: 16, animate: false })
 }
 $('extent').onclick = fit
@@ -151,7 +161,7 @@ $('extent').onclick = fit
 function participant(p) {
   const { lat, lon, label, mode, maxTimeMinutes } = p
   const hash = custom && $('coarse').checked ? p.geohash?.slice(0, 6) || encode(lat, lon, 6) : p.geohash
-  return { ...(hash ? { geohash: hash } : { lat, lon }), label, mode, maxTimeMinutes }
+  return { ...(hash ? { geohash: hash } : { lat, lon }), label, mode, maxTimeMinutes, weight: p.weight ?? 1 }
 }
 function changeTo(index) {
   sample = trips[(index + trips.length) % trips.length]
@@ -179,7 +189,16 @@ $('back').onclick = () => changeTo(trips.indexOf(sample) - 1)
 $('forward').onclick = () => changeTo(trips.indexOf(sample) + 1)
 $('scenario').onchange = () => changeTo($('scenario').selectedIndex)
 $('fairness').onchange = () => update()
-$('coarse').onchange = () => update()
+$('coarse').onchange = () => update(true)
+$('cautious').onchange = () => update()
+$('budget').oninput = () => setBudget(+$('budget').value)
+function setBudget(next) {
+  budget = next
+  points.forEach((p) => {
+    p.maxTimeMinutes = budget
+  })
+  update(true)
+}
 $('clear').onclick = () => {
   points = []
   engine.clear()
@@ -246,6 +265,16 @@ function renderPeople() {
       p.mode = select.value
       update()
     }
+    const weight = document.createElement('select')
+    weight.className = 'weight'
+    weight.setAttribute('aria-label', p.label + ' journey weight')
+    for (const n of [1, 2, 3]) weight.add(new Option(n + '×', n))
+    weight.value = p.weight ?? 1
+    weight.onchange = () => {
+      p.weight = +weight.value
+      update()
+    }
+    el.querySelector('button').before(weight)
     const input = el.querySelector('input')
     input.value = p.maxTimeMinutes
     input.onchange = () => {
@@ -282,10 +311,11 @@ function drawPeople() {
     const centre = hash ? decode(hash) : p
     if (hash) {
       const b = bounds(hash)
+      const offset = unwrapLongitude(centre.lon, meridian()) - centre.lon
       L.rectangle(
         [
-          [b.minLat, b.minLon],
-          [b.maxLat, b.maxLon],
+          [b.minLat, b.minLon + offset],
+          [b.maxLat, b.maxLon + offset],
         ],
         { color: colours[i], weight: 1.5, fillOpacity: 0.17 },
       ).addTo(zones)
@@ -312,6 +342,9 @@ function drawPeople() {
 
 function choose(i) {
   selected = i
+  $('personal-result').textContent = ''
+  resetPlayer()
+  explain()
   journeys.clearLayers()
   const best = ranked[i]
   if (!best) return
@@ -387,15 +420,33 @@ async function update(refit = false) {
   $('hint').textContent = strategies[fairness][1]
   $('status').textContent = ''
   $('zones').disabled = !custom && budget !== sample.maxTimeMinutes
+  if (!custom) {
+    $('budget').max = Math.max(
+      90,
+      sample.maxTimeMinutes,
+      Math.ceil(Math.max(...sample.venues.flatMap((v) => Object.values(v.travelTimes)))),
+    )
+    $('budget').value = budget
+    $('budget-value').textContent = budget + ' min'
+  }
   $('results').replaceChildren()
   $('map-title').textContent = custom ? 'Local estimates' : 'Sample journey'
   zones.clearLayers()
   journeys.clearLayers()
   ranked = []
+  resetPlayer()
+  explain()
+  groupPanel()
   drawPeople()
   const participants = points.map(participant)
   const catalogue = sample.venues.map(({ name, venueType, lat, lon }) => ({ name, venueType, lat, lon }))
-  const options = { participants, fairness, venueTypes: sample.venueTypes, strategy: 'isochrone' }
+  const options = {
+    participants,
+    fairness,
+    venueTypes: sample.venueTypes,
+    strategy: 'isochrone',
+    uncertainty: custom && $('cautious').checked ? 'upper' : 'centre',
+  }
   $('code').textContent =
     `import { OfflineEngine, findRendezvous, type PlanningOptions } from 'rendezvous-kit'
 
@@ -421,7 +472,7 @@ console.log(results)`
         ),
       )
       if (version !== revision) return
-      const rings = areas.map((area) => area.polygon)
+      const rings = areas.map((area) => localArea(area.polygon, meridian()))
       showAreas(rings, intersectPolygonsAll(rings))
       // Use the sample venues as an optional, completely local catalogue.
       const result = await findRendezvous(engine, {
@@ -446,31 +497,33 @@ console.log(results)`
         budget +
         ' min' +
         (original ? '' : ' · Travel areas only available at the original limit.')
-      ranked = sample.venues
-        .filter((v) => Object.values(v.travelTimes).every((t) => Number.isFinite(t) && t >= 0 && t <= budget))
-        .map((v) => ({
-          venue: v,
-          travelTimes: v.travelTimes,
-          fairnessScore: computeFairnessScore(Object.values(v.travelTimes), fairness),
-        }))
-        .sort((a, b) => a.fairnessScore - b.fairnessScore)
+      const reviewed = compareJourneys(
+        sample.venues.map((venue) => ({ venue, travelTimes: venue.travelTimes })),
+        Object.fromEntries(points.map((p) => [p.label, budget])),
+        fairness,
+      )
+      ranked = reviewed.filter((r) => r.feasible)
       $('status').textContent =
         ranked.length + ' of ' + sample.venues.length + ' places within ' + budget + ' min'
-      if (!original || ranked.length < sample.venues.length) {
+      const near = reviewed.find((r) => !r.feasible)
+      if (near) {
+        const extra = Object.entries(near.extraMinutes)
+          .map(([name, n]) => name + ' +' + n + ' min')
+          .join(', ')
+        const first = document.createElement('button')
+        first.textContent = extra + ' unlocks ' + near.venue.name + ' · try ' + near.requiredLimit + ' min'
+        first.onclick = () => setBudget(near.requiredLimit)
+        $('status').append(first)
+      }
+      if (!original || near) {
         const relax = document.createElement('button')
-        const next = Math.ceil(Math.max(...sample.venues.flatMap((v) => Object.values(v.travelTimes))))
-        relax.textContent =
-          budget === sample.maxTimeMinutes ? 'Compare all at ' + next + ' min' : 'Restore original limit'
-        relax.onclick = () => {
-          budget = original ? next : sample.maxTimeMinutes
-          points.forEach((person) => {
-            person.maxTimeMinutes = budget
-          })
-          update(true)
-        }
+        const next = Math.max(...reviewed.map((r) => r.requiredLimit))
+        relax.textContent = original ? 'Compare all at ' + next + ' min' : 'Restore original limit'
+        relax.onclick = () => setBudget(original ? next : sample.maxTimeMinutes)
         $('status').append(relax)
       }
     }
+    groupPanel()
     renderResults()
     if (refit) fit()
   } catch (e) {
@@ -482,11 +535,16 @@ function preview(trip) {
   const middle = trip.venues[0]
   const k = Math.cos((middle.lat * Math.PI) / 180)
   const extent = Math.max(
-    ...coords.map((p) => Math.max(Math.abs(p.lon - middle.lon) * k, Math.abs(p.lat - middle.lat) * 1.65)),
+    ...coords.map((p) =>
+      Math.max(
+        Math.abs(unwrapLongitude(p.lon, middle.lon) - middle.lon) * k,
+        Math.abs(p.lat - middle.lat) * 1.65,
+      ),
+    ),
   )
   let lines = ''
   for (const [i, p] of coords.entries()) {
-    const x = 150 + ((p.lon - middle.lon) * k * 112) / extent,
+    const x = 150 + ((unwrapLongitude(p.lon, middle.lon) - middle.lon) * k * 112) / extent,
       y = 86 - ((p.lat - middle.lat) * 112) / extent
     lines +=
       '<circle cx="' +
@@ -533,6 +591,288 @@ for (const button of document.querySelectorAll('[data-copy],#copy-code'))
       window.prompt('Copy this text', text)
     }
   }
+const animation = L.layerGroup().addTo(map)
+let frame
+let playing = false
+const travellers = []
+function resetPlayer() {
+  cancelAnimationFrame(frame)
+  playing = false
+  animation.clearLayers()
+  travellers.length = 0
+  $('play').textContent = '▷ Play journeys'
+  $('clock').textContent = '0 min'
+  $('progress').value = 0
+  $('progress').disabled = $('play').disabled = !ranked.length
+}
+function seek(value) {
+  const choice = ranked[selected]
+  if (!choice) return
+  const end = ll(choice.venue)
+  const time = value * Math.max(...Object.values(choice.travelTimes))
+  $('clock').textContent = time.toFixed(1) + ' min'
+  $('progress').value = Math.round(value * 1000)
+  for (const [i, p] of points.entries()) {
+    const start = ll(approximate(p))
+    const fraction = Math.min(1, time / Math.max(0.01, choice.travelTimes[p.label]))
+    const position = start.map((x, j) => x + (end[j] - x) * fraction)
+    const radius = (1000 * engine.speedsKmh[p.mode] * Math.min(time, p.maxTimeMinutes)) / 60
+    if (travellers[i]) {
+      travellers[i].pin.setLatLng(position)
+      travellers[i].reach.setRadius(radius)
+      continue
+    }
+    const pin = L.circleMarker(position, {
+      radius: 7,
+      stroke: true,
+      color: 'white',
+      weight: 2,
+      fillColor: colours[i],
+      fillOpacity: 1,
+      interactive: false,
+      pane: 'tooltipPane',
+    }).addTo(animation)
+    const reach = L.circle(start, {
+      radius,
+      color: colours[i],
+      weight: 1.5,
+      opacity: 0.65,
+      fillOpacity: 0.075,
+      interactive: false,
+    }).addTo(animation)
+    travellers.push({ pin, reach })
+  }
+}
+$('play').onclick = () => {
+  if (playing) {
+    cancelAnimationFrame(frame)
+    playing = false
+    $('play').textContent = '▷ Resume'
+    return
+  }
+  const start = performance.now() - ($('progress').value >= 1000 ? 0 : $('progress').value * 7)
+  playing = true
+  $('play').textContent = 'Ⅱ Pause'
+  function tick(now) {
+    const fraction = Math.max(0, Math.min(1, (now - start) / 7000))
+    seek(fraction)
+    if (fraction < 1) frame = requestAnimationFrame(tick)
+    else {
+      playing = false
+      $('play').textContent = '↻ Replay'
+    }
+  }
+  frame = requestAnimationFrame(tick)
+}
+$('progress').oninput = () => {
+  if (playing) $('play').click()
+  seek(+$('progress').value / 1000)
+}
+function explain() {
+  const box = $('comparison')
+  box.replaceChildren()
+  const choice = ranked[selected]
+  if (!choice) {
+    $('reason').textContent = 'Adjust the limits to compare reachable places.'
+    return
+  }
+  const scores = ranked.map((r, i) => ({
+    venue: r.venue,
+    i,
+    times: points.map((p) =>
+      $('cautious').checked && custom && r.travelTimeRanges?.[p.label]
+        ? r.travelTimeRanges[p.label].maxMinutes
+        : r.travelTimes[p.label],
+    ),
+  }))
+  const weights = points.map((p) => p.weight ?? 1)
+  const times = scores[selected].times
+  const longest = Math.max(...times)
+  const who = points
+    .filter((p, i) => times[i] === longest)
+    .map((p) => p.label)
+    .join(' and ')
+  $('reason').textContent =
+    choice.venue.name +
+    ' · ' +
+    who +
+    ' ' +
+    (times.filter((v) => v === longest).length > 1 ? 'travel' : 'travels') +
+    ' longest at ' +
+    longest +
+    ' min. ' +
+    times.reduce((n, t) => n + t, 0).toFixed(1) +
+    ' min in total. Playback uses direct lines and estimated reach.'
+  for (const [id, [label]] of Object.entries(strategies)) {
+    const results = scores
+      .map((r) => ({ ...r, score: computeFairnessScore(r.times, id, weights) }))
+      .sort((a, b) => a.score - b.score)
+    const best = results[0]
+    const button = document.createElement('button')
+    button.setAttribute('aria-pressed', String($('fairness').value === id))
+    const number = document.createElement('small')
+    number.textContent = label + ' · ' + best.score.toFixed(1) + ' min'
+    const name = document.createElement('strong')
+    name.textContent = best.venue.name
+    button.append(number, name)
+    button.onclick = () => {
+      $('fairness').value = id
+      update()
+    }
+    box.append(button)
+  }
+}
+function sharedHash(p) {
+  return p.geohash?.slice(0, 6) || encode(p.lat, p.lon, 6)
+}
+function groupPanel() {
+  const list = $('votes')
+  list.replaceChildren()
+  $('vote-total').textContent = ''
+  $('share-message').textContent = ''
+  $('transfer').hidden = true
+  $('transfer').open = false
+  $('qr').replaceChildren()
+  $('personal-point').value = ''
+  $('personal-result').textContent = ''
+  $('estimate').disabled = !ranked.length
+  $('share-plan').disabled = points.length < 2
+  $('events').textContent = points
+    .map((p, i) => String.fromCharCode(65 + i) + ' ' + JSON.stringify(createGTagLadder(sharedHash(p))))
+    .join('\n')
+  if (!ranked.length) {
+    list.textContent = 'Choose a feasible group plan to start voting.'
+    return
+  }
+  const votes = new Map()
+  for (const [i, p] of points.entries()) {
+    const field = document.createElement('label')
+    field.textContent = p.label
+    const select = document.createElement('select')
+    select.add(new Option('Choose a place', ''))
+    for (const [j, r] of ranked.entries()) select.add(new Option(r.venue.name, String(j)))
+    select.onchange = () => {
+      if (!select.value) votes.delete(i)
+      else votes.set(i, Number(select.value))
+      const tally = ranked
+        .map((r, j) => ({ name: r.venue.name, n: [...votes.values()].filter((k) => k === j).length }))
+        .sort((a, b) => b.n - a.n)
+      $('vote-total').textContent = tally
+        .filter((t) => t.n)
+        .map((t) => t.name + ' · ' + t.n)
+        .join('   /   ')
+    }
+    field.append(select)
+    list.append(field)
+  }
+}
+function privateMap() {
+  toggle('tiles', false)
+  map.removeLayer(street)
+  engine.clear()
+}
+$('make-local').onclick = () => {
+  if (points.length < 2 && trips.length) changeTo(0)
+  privateMap()
+  $('coarse').checked = true
+  setView(true)
+  $('planner').scrollIntoView()
+}
+for (const [key, label] of Object.entries(modes)) $('personal-mode').add(new Option(label, key))
+$('estimate').onclick = async () => {
+  const choice = ranked[selected]
+  if (!choice) return
+  const input = $('personal-point')
+  const pair = input.value.trim().split(/[,\s]+/)
+  input.value = ''
+  const [lat, lon] = pair.map(Number)
+  if (
+    pair.length !== 2 ||
+    pair.includes('') ||
+    !Number.isFinite(lat) ||
+    Math.abs(lat) > 90 ||
+    !Number.isFinite(lon) ||
+    Math.abs(lon) > 180
+  ) {
+    $('personal-result').textContent = 'Enter latitude and longitude.'
+    return
+  }
+  // Keep the personal start out of the group, map, route cache and share link.
+  const { durationMinutes, distanceKm } = await new OfflineEngine().computeRoute(
+    { lat, lon },
+    choice.venue,
+    $('personal-mode').value,
+  )
+  $('personal-result').textContent =
+    choice.venue.name + ' · ' + distanceKm.toFixed(2) + ' km · ' + Math.ceil(durationMinutes) + ' min'
+}
+$('share-plan').onclick = async () => {
+  const version = revision
+  const url = new URL(location.href)
+  url.search = ''
+  const shared = points.map((p) => [sharedHash(p), p.mode, p.maxTimeMinutes, p.weight ?? 1])
+  url.hash = new URLSearchParams({
+    group: JSON.stringify(shared),
+    sample: sample.id ?? '',
+    fairness: $('fairness').value,
+    upper: +$('cautious').checked,
+  })
+  try {
+    await navigator.clipboard.writeText(url.href)
+  } catch {
+    window.prompt('Copy the approximate plan', url.href)
+  }
+  if (version !== revision) return
+  $('share-message').textContent =
+    'Area link ready. Names, votes and exact pins are omitted. Reopening uses local estimates, so results may change.'
+  try {
+    const { qrImage } = await import('./qr.js')
+    if (version !== revision) return
+    $('qr').replaceChildren(qrImage(url.href, 'Approximate group plan'))
+    $('transfer').hidden = false
+  } catch {
+    $('share-message').textContent += ' QR unavailable. Use the link instead.'
+  }
+}
+function restorePlan() {
+  const state = new URLSearchParams(location.hash.slice(1))
+  if (!state.has('group')) return false
+  privateMap()
+  try {
+    if (location.hash.length > 1800) throw Error()
+    const raw = JSON.parse(state.get('group'))
+    if (!Array.isArray(raw) || raw.length < 2 || raw.length > 5) throw Error()
+    const restored = raw.map((row, i) => {
+      if (!Array.isArray(row) || row.length !== 4) throw Error()
+      const [hash, mode, minutes, weight] = row
+      if (
+        typeof hash !== 'string' ||
+        !/^[0-9bcdefghjkmnpqrstuvwxyz]{1,6}$/.test(hash) ||
+        typeof mode !== 'string' ||
+        !Object.hasOwn(modes, mode) ||
+        !Number.isFinite(minutes) ||
+        minutes < 1 ||
+        minutes > 1440 ||
+        ![1, 2, 3].includes(weight)
+      )
+        throw Error()
+      const { lat, lon } = decode(hash)
+      return { lat, lon, geohash: hash, mode, maxTimeMinutes: minutes, weight, label: 'ABCDE'[i] }
+    })
+    sample = trips.find((t) => t.id === state.get('sample')) ?? trips[0] ?? { venues: [], venueTypes: [] }
+    points = restored
+    $('coarse').checked = true
+    $('cautious').checked = state.get('upper') === '1'
+    if (Object.hasOwn(strategies, state.get('fairness'))) $('fairness').value = state.get('fairness')
+    setView(true)
+    $('planner').scrollIntoView()
+    return true
+  } catch {
+    $('share-message').textContent = 'This group link is invalid.'
+    return false
+  }
+}
+
 // A missing example should leave the other trips and the local planner usable.
 const responses = await Promise.allSettled(
   ids.map(async (id) => {
@@ -543,6 +883,7 @@ const responses = await Promise.allSettled(
 )
 const trips = responses.flatMap((response) => (response.status === 'fulfilled' ? [response.value] : []))
 
+trips.push(...(await internationalTrips()))
 trips.forEach((trip, i) => {
   $('scenario').add(new Option(trip.name, trip.id))
   const card = document.createElement('button')
@@ -562,14 +903,14 @@ trips.forEach((trip, i) => {
   }
   $('examples').append(card)
 })
-if (trips.length) changeTo(0)
-else {
+if (!restorePlan() && trips.length) changeTo(0)
+else if (!trips.length) {
   sample = { venues: [], venueTypes: [] }
   $('show').disabled = true
   map.setView([51.45, -2.59], 12)
   setView(true)
 }
-if (trips.length !== ids.length) {
+if (trips.length !== ids.length + 4) {
   document.querySelector('#showcase h2').textContent = 'Sample journeys'
   document.querySelector('#showcase p').textContent =
     'Some trips could not be loaded. You can still plan with your own starting points.'

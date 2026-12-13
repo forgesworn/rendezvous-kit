@@ -1,12 +1,8 @@
-import { convexHull } from './geohash/coverage.js';
+import { convexHull } from './geohash/geometry.js';
+import { unwrapLongitude } from './geohash/geodesy.js';
 import { circleToPolygon, polygonArea } from './geo.js';
-/** Approximate average speeds by transport mode (km/h). */
-export const SPEED_KMH = {
-    drive: 50,
-    cycle: 15,
-    walk: 5,
-    public_transit: 30,
-};
+import { SPEED_KMH } from './speeds.js';
+export { SPEED_KMH } from './speeds.js';
 const EARTH_RADIUS_KM = 6371.0088;
 const DEG_TO_RAD = Math.PI / 180;
 /**
@@ -15,7 +11,7 @@ const DEG_TO_RAD = Math.PI / 180;
  */
 export function bufferHull(hull, distanceKm) {
     if (hull.length === 0 || distanceKm === 0)
-        return hull.map(p => [...p]);
+        return hull.map((p) => [...p]);
     // Compute centroid
     let cx = 0, cy = 0;
     for (const [x, y] of hull) {
@@ -63,7 +59,10 @@ function maxPairwiseDistanceKm(points) {
  * participant spread relative to travel budget.
  */
 export function chooseStrategy(participants, mode, maxTimeMinutes, speedsKmh = SPEED_KMH) {
-    const points = participants.map(p => [p.lon, p.lat]);
+    const points = participants.map((p) => [
+        unwrapLongitude(p.lon, participants[0].lon),
+        p.lat,
+    ]);
     const hull = convexHull(points);
     // Max theoretical travel radius
     const speedKmH = speedsKmh[mode];
@@ -89,7 +88,10 @@ export function chooseStrategy(participants, mode, maxTimeMinutes, speedsKmh = S
  * Buffer distance derived from transport mode and time budget.
  */
 export function computeSearchHull(participants, mode, maxTimeMinutes, speedsKmh = SPEED_KMH) {
-    const points = participants.map(p => [p.lon, p.lat]);
+    const points = participants.map((p) => [
+        unwrapLongitude(p.lon, participants[0].lon),
+        p.lat,
+    ]);
     const hull = convexHull(points);
     // Buffer should be a small margin beyond the hull, not the full travel radius.
     // The meeting point is inside the hull; the buffer catches nearby venues just outside.
@@ -98,6 +100,6 @@ export function computeSearchHull(participants, mode, maxTimeMinutes, speedsKmh 
     // Radially extending two endpoints makes a longer line. Take the hull
     // of small discs so coincident and collinear positions have area too.
     const bufferKm = Math.min(hullDiameterKm || travelRadiusKm, travelRadiusKm) * 0.3;
-    const outline = hull.flatMap(point => circleToPolygon(point, bufferKm * 1000, 32).coordinates[0].slice(0, -1));
+    const outline = hull.flatMap((point) => circleToPolygon(point, bufferKm * 1000, 32).coordinates[0].slice(0, -1));
     return convexHull(outline);
 }

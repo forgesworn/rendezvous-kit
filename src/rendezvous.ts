@@ -1,13 +1,9 @@
-import type {
-  RoutingEngine,
-  PlanningOptions,
-  RendezvousSuggestion,
-  GeoJSONPolygon,
-  Venue,
-} from './types.js'
+import type { RoutingEngine, PlanningOptions, RendezvousSuggestion, GeoJSONPolygon, Venue } from './types.js'
 import { searchVenues } from './venues.js'
 import { intersectPolygonsAll, polygonArea, boundingBox, containsPoint, interiorPoint } from './geo.js'
 import { chooseStrategy, computeSearchHull, SPEED_KMH } from './hull.js'
+import { splitAtDateline } from 'geohash-kit/geometry'
+import { unwrapLongitude } from 'geohash-kit/geodesy'
 import { prepare, score } from './planner.js'
 
 export { rankVenues, computeFairnessScore } from './planner.js'
@@ -20,6 +16,11 @@ export async function findRendezvous(
   const people = prepare(options)
   const { signal, venueSearch, overpassUrl, venueTypes = [] } = options
   const points = people.map((p) => p.point)
+  const meridian = points[0].lon
+  const local = (point: { lat: number; lon: number }) => ({
+    lat: point.lat,
+    lon: unwrapLongitude(point.lon, meridian),
+  })
   const speeds = engine.speedsKmh ?? SPEED_KMH
   // In an explicitly requested mixed hull, use the shortest reach as
   // the buffer constraint, regardless of the order of participants.
@@ -44,7 +45,17 @@ export async function findRendezvous(
       people.map((p) => engine.computeIsochrone(p.point, p.mode, p.minutes, signal)),
     )
     signal?.throwIfAborted()
-    areas = isochrones.map((iso) => iso.polygon)
+    // Keep clipping in one continuous longitude band. Only the venue queries and
+    // the final routing matrix should see canonical WGS84 longitudes.
+    areas = isochrones.map(({ polygon }, i) => {
+      const anchor = local(points[i]).lon
+      return {
+        type: 'Polygon',
+        coordinates: polygon.coordinates.map((ring) =>
+          ring.map(([lon, lat]) => [unwrapLongitude(lon, anchor), lat]),
+        ),
+      }
+    })
     components = intersectPolygonsAll(areas)
     if (!components.length) return []
   }
@@ -52,19 +63,35 @@ export async function findRendezvous(
   const region = components.length === 1 ? components[0] : envelopePolygon(components)
   let venues: Venue[] = []
   if (venueSearch !== false && venueTypes.length) {
-    if (venueSearch) venues = await venueSearch(region, venueTypes, signal)
-    else if (!engine.offline || overpassUrl !== undefined) {
-      venues = await searchVenues(region, venueTypes, overpassUrl, 200, signal)
+    const regions = splitAtDateline(region)
+    const seen = new Set<string>()
+    for (const piece of regions) {
+      signal?.throwIfAborted()
+      const found = venueSearch
+        ? await venueSearch(piece, venueTypes, signal)
+        : !engine.offline || overpassUrl !== undefined
+          ? await searchVenues(piece, venueTypes, overpassUrl, 200, signal)
+          : []
+      for (const venue of found) {
+        if (regions.length > 1) {
+          const key = JSON.stringify([venue.osmId, venue.name, venue.lat, local(venue).lon, venue.venueType])
+          if (seen.has(key)) continue
+          seen.add(key)
+        }
+        venues.push(venue)
+      }
     }
   }
   signal?.throwIfAborted()
   // The bounding box is only a query envelope. Check original holes and gaps too.
-  venues = venues.filter((v) => areas.every((area) => containsPoint(area, v)))
+  venues = venues.filter((v) => areas.every((area) => containsPoint(area, local(v))))
   if (!venues.length) {
     const largest = components.reduce((a, b) => (polygonArea(b) > polygonArea(a) ? b : a))
     const centre = interiorPoint(largest)
     if (!areas.every((area) => containsPoint(area, centre))) return []
-    venues = [{ name: 'Meeting point', ...centre, venueType: 'centroid' }]
+    venues = [
+      { name: 'Meeting point', lat: centre.lat, lon: unwrapLongitude(centre.lon), venueType: 'centroid' },
+    ]
   }
   const ranked = await score(engine, venues, options, people)
   return ranked.map((s) => ({ ...s, metadata: { strategy } }))
