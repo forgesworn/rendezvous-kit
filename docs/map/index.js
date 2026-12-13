@@ -188,10 +188,12 @@ export function prepareTrack(path) {
       if (!Number.isInteger(index) || index < 0 || index >= lengths.length) throw RangeError('Invalid vertex')
       return lengths[index]
     },
-    locate(lat, lon, previousMetres) {
+    locate(lat, lon, previousMetres, accuracy = 0) {
       check(lat, lon)
       if (previousMetres !== undefined && !Number.isFinite(previousMetres))
         throw RangeError('Invalid progress')
+      if (!Number.isFinite(accuracy) || accuracy < 0) throw RangeError('Invalid accuracy')
+      const variance = Math.min(20, accuracy) ** 2
       // Visit the nearest block first. This avoids scanning a long track
       // from its start on every fix near the destination.
       function bound(box) {
@@ -234,9 +236,15 @@ export function prepareTrack(path) {
           const f = fraction(x, y, u * scale, v)
           const square = ((x - f * u * scale) ** 2 + (y - f * v) ** 2) * degreeMetres ** 2
           const metres = lengths[i - 1] + f * (lengths[i] - lengths[i - 1])
-          // A small continuity preference disambiguates loops and crossings.
-          const penalty =
-            previousMetres === undefined ? 0 : 16 - 16 / (1 + ((metres - previousMetres) / 80) ** 2)
+          // Retain the original 4 m preference (half weight at 80 m).
+          // A wider accuracy circle can resolve more distant ambiguities.
+          // Ramp up over twice that distance to preserve local turn detail.
+          let penalty = 0
+          if (previousMetres !== undefined) {
+            const d = ((metres - previousMetres) / 80) ** 2
+            penalty = 16 - 16 / (1 + d)
+            if (variance > 16) penalty = Math.max(penalty, variance - variance / (1 + d / 4))
+          }
           const cost = square + penalty
           if (cost > best || (cost === best && i - 1 >= index)) continue
           best = cost

@@ -85,11 +85,15 @@ import { prepareTrack } from '@forgesworn/map-kit'
 
 const track = prepareTrack([[51.50, -0.12], [51.501, -0.122], [51.503, -0.121]])
 const first = track.locate(51.5002, -0.1203)
-const next = track.locate(51.501, -0.122, first.metres)
+const next = track.locate(51.501, -0.122, first.metres, 10)
 console.log(next.point, next.remainingMetres, next.offsetMetres)
 ```
 
 Supply latitude-first vertices with longitudes in [−180, 180]. The track needs at least two distinct points. The index snapshots its input, sums segment lengths and groups segments in blocks of 32. `lengthMetres` gives total length. `distanceAt(i)` gives the cumulative distance up to the original vertex at index i. A fix returns a projected point, zero-based segment index, distance along the track, remaining distance and distance from the shape. Supplying a previous distance helps with near ties on loops or crossings. The initial match favours the earlier segment. Discard location history when tracking ends.
+
+Optionally supply reported horizontal accuracy in metres after the previous distance. The matcher favours progress close to the last confirmed distance when several parts of the journey fit a noisy reading. The preference is bounded at 20 metres. Omit accuracy for the original 4 metre preference. For a distance to the nearest part of the route without any preference, omit both arguments.
+
+Rust applications can build `forgesworn_map::track::Track::new(&path)` from a slice of `[latitude, longitude]` pairs. Call `track.locate([lat, lon], Some(previous_metres), accuracy)` with an accuracy of zero for the default preference. Use `None` for the initial fix. Both implementations build an index once. Rust performs no allocation per lookup. Neither retains the supplied locations. The Swift and Kotlin interfaces are unchanged.
 
 Distances use a local equirectangular projection for short segments. Accuracy varies with the quality of the road shape and location fix. A position alone can be ambiguous at junctions, on parallel streets or where a route doubles back. Check position accuracy and offset before advancing guidance. The lookup skips distant blocks but can still scan all segments in the worst case.
 

@@ -282,10 +282,10 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
           : 'Near the end of the route'
         : steps[index].text
     const next = until == null ? null : guide.nextTurn(index)
-    const then = next
-      ? 'Then ' + (next.metres >= 1 ? 'in ' + distance(next.metres) + ' · ' : '') + next.text
-      : ''
     const turnText = $('guide-turn')
+    const followText = (turn) =>
+      turn ? 'Then ' + (turn.metres >= 1 ? 'in ' + distance(turn.metres) + ' · ' : '') + turn.text : ''
+    const then = followText(next) + (next?.after ? '\n' + followText(next.after) : '')
     if (turnText.textContent !== text + then) {
       turnText.textContent = text
       if (then) {
@@ -681,7 +681,7 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
       } else {
         recovery.clear()
         nearest = null
-        showTurn(update.step, update.until, update.pos.remainingMetres, update.minutes)
+        showTurn(update.step, update.until, update.remaining, update.minutes)
         status((guide === original ? 'Following' : 'New route') + ' · Accuracy ±' + distance(accuracy))
       }
       if (cue.prompt) voice.say(spoken)

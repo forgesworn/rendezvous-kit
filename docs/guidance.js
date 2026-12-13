@@ -110,7 +110,15 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
     nextTurn(index) {
       if (index + 1 >= last) return null
       const metres = starts[index + 1] - starts[index]
-      return metres <= closeTurnMetres[mode] ? { metres, text: steps[index + 1].text } : null
+      const limit = closeTurnMetres[mode]
+      if (metres > limit) return null
+      const next = { metres, text: steps[index + 1].text }
+      // At a tight cluster the next fix can be beyond both following turns.
+      // Keep the same total preview distance, and never preview arrival.
+      if (index + 2 < last && starts[index + 2] - starts[index] <= limit) {
+        next.after = { metres: starts[index + 2] - starts[index + 1], text: steps[index + 2].text }
+      }
+      return next
     },
     reset() {
       accepted = pending = undefined
@@ -123,8 +131,12 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
         reversing = arrival = 0
         return { state: 'uncertain' }
       }
-      const pos = track.locate(lat, lon, accepted?.metres)
-      if (pos.offsetMetres > Math.max(35, accuracy * 1.5)) {
+      const limit = Math.max(35, accuracy * 1.5)
+      let pos = track.locate(lat, lon, accepted?.metres, accuracy)
+      // A continuity preference is useful for turns. Only the closest
+      // distance to the entire route can establish a deviation.
+      if (accepted && pos.offsetMetres > limit) pos = track.locate(lat, lon)
+      if (pos.offsetMetres > limit) {
         accepted = pending = undefined
         reversing = arrival = 0
         const [y, x] = pos.point
@@ -136,28 +148,38 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
           direction: compass[Math.round(heading / 45) % 8],
         }
       }
-      if (accuracy <= 20 && pos.remainingMetres < arrivalZone && pos.offsetMetres < 16) arrival++
-      else arrival = 0
       // A noisy fix can land on the other arm of a hairpin. If a large change
       // along the route covers very little ground, wait for a second match.
       // Never use held progress to infer arrival or to move the location marker.
       const tolerance = Math.min(20, 2 * accuracy)
-      // Preview departure once. A fix on a short switchback can match the
-      // next leg even though its accuracy circle still contains the start.
-      // Only include it when the first turn will be displayed alongside it.
+      // A loop can end within a single fix's uncertainty of its start.
+      // Don't commit to a distant leg (or announce arrival) on that evidence.
       const startRadius = Math.min(accuracy, 12)
-      const departure =
+      if (
         !accepted &&
-        ((pos.metres < starts[1] && pos.metres <= startRadius) ||
-          (last > 1 &&
-            starts[1] <= closeTurnMetres[mode] &&
-            pos.metres > starts[1] + 3 &&
-            pos.metres < starts[2] &&
-            pos.metres <= Math.min(30, 3 * accuracy) &&
-            distanceFromCoords(lat, lon, ...path[0]) < Math.min(startRadius, pos.metres / 1.5)))
+        last > 1 &&
+        pos.metres > starts[1] + 3 &&
+        distanceFromCoords(lat, lon, ...path[0]) <= startRadius
+      ) {
+        const distant = pos.metres > 3 * accuracy || pos.metres >= starts[2]
+        if (distant || !pending) {
+          pending = distant ? undefined : pos
+          return {
+            state: 'following',
+            step: 0,
+            until: 0,
+            remaining: track.lengthMetres,
+            minutes: times[0],
+            pos,
+          }
+        }
+      }
+      const departure = !accepted && pos.metres < starts[1] && pos.metres <= startRadius
       const delta = accepted ? pos.metres - accepted.metres : 0
-      const ground = Math.abs(delta) > tolerance ? distanceFromCoords(...accepted.point, ...pos.point) : 0
-      const jump = Math.abs(delta) > tolerance && Math.abs(delta) > 1.5 * ground
+      // Confirm a sharp bend once the distance along the road exceeds one
+      // accuracy radius. Reversals still have to clear both accuracy circles.
+      const ground = Math.abs(delta) > tolerance / 2 ? distanceFromCoords(...accepted.point, ...pos.point) : 0
+      const jump = Math.abs(delta) > tolerance / 2 && Math.abs(delta) > 1.5 * ground
       const sameArm =
         pending &&
         (Math.abs(pos.metres - pending.metres) <= tolerance ||
@@ -177,6 +199,19 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
       } else {
         pending = jump ? pos : undefined
       }
+      // A short final leg can be narrower than the accuracy radius. Count
+      // two actual endpoint matches. One ambiguous fix between them is only
+      // tolerable on that same final leg, still within range of the endpoint.
+      const shortFinish = finalStart > 0 && arrivalZone < Math.min(accuracy, 16)
+      const nearEnd =
+        accuracy <= 20 &&
+        pos.offsetMetres < 16 &&
+        pos.metres > finalStart &&
+        (!shortFinish || distanceFromCoords(lat, lon, ...path.at(-1)) <= Math.min(16, accuracy))
+      const hit = nearEnd && pos.remainingMetres < arrivalZone
+      const arrived = hit && arrival > 0 && (!jump || sameArm)
+      // Keep the age of the last hit, dropping it after one ambiguous fix.
+      arrival = hit ? 1 : arrival === 1 && shortFinish && nearEnd ? 2 : 0
       const progress = accepted.metres
       let lo = 0,
         hi = last
@@ -194,10 +229,11 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
       const starting = departure || progress < Math.min(8, starts[1] / 2)
       const step = starting ? 0 : atTurn ? lo : hi
       return {
-        state: arrival >= 2 ? 'arrived' : 'following',
+        state: arrived ? 'arrived' : 'following',
         step,
         until: step === hi ? until : 0,
         minutes,
+        remaining: track.lengthMetres - progress,
         pos,
       }
     },

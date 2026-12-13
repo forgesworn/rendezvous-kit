@@ -86,9 +86,13 @@ export function spokenTurn(text, metres, final, next) {
   const units = (metres >= 1000 ? ' kilometre' : ' metre') + (amount === 1 ? '' : 's')
   if (final) return metres > 5 ? 'Destination in ' + amount + units + '.' : 'Near the destination.'
   const turn = metres > 5 ? 'In ' + amount + units + ', ' + text : text
-  // Valhalla may already combine consecutive manoeuvres in its verbal instruction.
-  if (!next || /\bthen\b/i.test(text)) return turn
-  const gap = Math.round(next.metres)
-  const after = gap ? 'in ' + gap + (gap === 1 ? ' metre, ' : ' metres, ') : ''
-  return turn + ' Then ' + after + next.text
+  // Valhalla may have already spoken one or both following turns.
+  if (!next) return turn
+  const included = text.match(/\bthen\b/gi)?.length ?? 0
+  const extra = (step) => {
+    const gap = Math.round(step.metres)
+    const after = gap ? 'in ' + gap + (gap === 1 ? ' metre, ' : ' metres, ') : ''
+    return ' Then ' + after + step.text
+  }
+  return turn + (included ? '' : extra(next)) + (next.after && included < 2 ? extra(next.after) : '')
 }
