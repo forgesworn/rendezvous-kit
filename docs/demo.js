@@ -12,14 +12,8 @@ import {
   computeFairnessScore as computeFairness,
 } from './lib/index.js'
 
-// QR code library — loaded dynamically to avoid CJS→ESM breakage at module init
-let _QRCode = null
-const loadQR = () =>
-  import('https://esm.sh/qrcode@1.5.4')
-    .then((mod) => {
-      _QRCode = mod.default || mod
-    })
-    .catch((e) => console.warn('QR library failed to load:', e))
+import { unwrapLongitude } from './lib/geohash/geodesy.js'
+import { localArea } from './international.js'
 
 const COLOURS = ['#856bef', '#1dade9', '#33be92', '#de881c', '#e86b94']
 const INTERSECTION_COLOUR = '#fa6544'
@@ -236,7 +230,7 @@ function init() {
     if (interactiveMode) {
       // Don't add participants while results are displayed — must Clear first
       if (!interactiveResults && interactiveParticipants.length < 5) {
-        addInteractiveParticipant(e.lngLat.lat, e.lngLat.lng)
+        addInteractiveParticipant(e.lngLat.lat, unwrapLongitude(e.lngLat.lng))
       }
     } else {
       clearSelection()
@@ -434,7 +428,7 @@ function reRenderScenario(expectedId) {
         invalidateSearch()
         const lngLat = marker.getLngLat()
         p.lat = lngLat.lat
-        p.lon = lngLat.lng
+        p.lon = unwrapLongitude(lngLat.lng)
       })
     })
   } else if (s.participants) {
@@ -558,7 +552,7 @@ function addInteractiveParticipant(lat, lon) {
     invalidateSearch()
     const lngLat = marker.getLngLat()
     participant.lat = lngLat.lat
-    participant.lon = lngLat.lng
+    participant.lon = unwrapLongitude(lngLat.lng)
   })
 
   updateParticipantList()
@@ -744,7 +738,7 @@ async function runInteractive() {
       invalidateSearch()
       const lngLat = marker.getLngLat()
       p.lat = lngLat.lat
-      p.lon = lngLat.lng
+      p.lon = unwrapLongitude(lngLat.lng)
     })
   })
 
@@ -768,8 +762,8 @@ async function runInteractive() {
         (p, i) => p.lat === origin.lat && p.lon === origin.lon && !isochrones[i],
       )
       if (i >= 0) {
-        isochrones[i] = iso.polygon
-        if (showIso) addIsochrone(i, iso.polygon)
+        isochrones[i] = localArea(iso.polygon, participants[0].lon)
+        if (showIso) addIsochrone(i, isochrones[i])
         markStep('isochrones', isochrones.filter(Boolean).length, participants.length)
       }
       return iso
@@ -791,7 +785,7 @@ async function runInteractive() {
       fairness: currentFairness,
       limit: 50,
       async venueSearch(region, types, signal) {
-        if (strategy === 'isochrone') {
+        if (strategy === 'isochrone' && !intersection.length) {
           intersection = intersectPolygonsAll(isochrones)
           addIntersection(intersection)
           markStep('intersection', intersection.length)
@@ -889,24 +883,20 @@ function showPaymentUI(bolt11, macaroon, paymentHash, paymentUrl, amountSats) {
 
   // Render QR asynchronously after panel is shown
   const renderQR = async () => {
-    if (!_QRCode) await loadQR()
     const container = panel.querySelector('.qr-placeholder')
     if (!container) return
-
-    if (_QRCode && _QRCode.toString) {
-      try {
-        const svg = await _QRCode.toString(bolt11.toUpperCase(), {
-          type: 'svg',
-          width: 280,
-          errorCorrectionLevel: 'L',
-          margin: 2,
-        })
-        container.innerHTML = `<a href="lightning:${esc(bolt11)}" class="qr-link"><div class="qr-container">${svg}</div></a>`
-      } catch (e) {
-        console.warn('QR generation failed:', e)
-        container.innerHTML = qrFallbackHtml(bolt11)
-      }
-    } else {
+    try {
+      const { qrImage } = await import('./qr.js')
+      const link = document.createElement('a')
+      link.href = 'lightning:' + bolt11
+      link.className = 'qr-link'
+      const frame = document.createElement('div')
+      frame.className = 'qr-container'
+      frame.append(qrImage(bolt11.toUpperCase(), 'Lightning invoice', 'L'))
+      link.append(frame)
+      container.replaceChildren(link)
+    } catch (e) {
+      console.warn('QR generation failed:', e)
       container.innerHTML = qrFallbackHtml(bolt11)
     }
   }
@@ -1848,20 +1838,22 @@ function displayResults() {
 
 function fitToScenario(s) {
   const bounds = new maplibregl.LngLatBounds()
-  s.participants.forEach((p) => bounds.extend([p.lon, p.lat]))
-  s.venues.forEach((v) => bounds.extend([v.lon, v.lat]))
+  const reference = s.participants[0]?.lon ?? 0
+  const extend = ([lon, lat]) => bounds.extend([unwrapLongitude(lon, reference), lat])
+  s.participants.forEach((p) => extend([p.lon, p.lat]))
+  s.venues.forEach((v) => extend([v.lon, v.lat]))
 
   // Also include isochrone extents for a good view
   for (const iso of s.isochrones) {
     for (const coord of iso.coordinates[0]) {
-      bounds.extend(coord)
+      extend(coord)
     }
   }
 
   // Include intersection extents
   for (const inter of s.intersection) {
     for (const coord of inter.coordinates[0]) {
-      bounds.extend(coord)
+      extend(coord)
     }
   }
 

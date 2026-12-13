@@ -1,23 +1,10 @@
 // geohash-kit/coverage — polygon-to-geohash coverage, GeoJSON, convex hull
 import { bounds as geohashBounds, children as geohashChildren } from './core.js';
+import { regions } from './regions.js';
+import { subdivide } from './subdivision.js';
 import { validateGeohash } from './base32.js';
-// --- Point-in-polygon (ray-casting) ---
-/**
- * Ray-casting algorithm: test whether a point [x, y] lies inside a polygon.
- * Polygon is an array of [x, y] vertices (closed automatically).
- */
-export function pointInPolygon(point, polygon) {
-    const [px, py] = point;
-    let inside = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-        const [xi, yi] = polygon[i];
-        const [xj, yj] = polygon[j];
-        if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-            inside = !inside;
-        }
-    }
-    return inside;
-}
+import { pointInPolygon, convexHull } from './planar.js';
+export { pointInPolygon, convexHull } from './planar.js';
 /**
  * Test whether all four corners of bounds lie inside the polygon.
  */
@@ -112,56 +99,30 @@ function onSegment(a, b, p) {
     return Math.min(a[0], b[0]) <= p[0] && p[0] <= Math.max(a[0], b[0]) &&
         Math.min(a[1], b[1]) <= p[1] && p[1] <= Math.max(a[1], b[1]);
 }
-/** Strip closing vertex from a ring if it duplicates the first vertex. */
-function stripClosingVertex(ring) {
-    if (ring.length > 1 &&
-        ring[0][0] === ring[ring.length - 1][0] &&
-        ring[0][1] === ring[ring.length - 1][1]) {
-        return ring.slice(0, -1);
+// --- polygonToGeohashes — recursive subdivision ---
+export { coverRadius } from './radius.js';
+function classify(cell, polygons) {
+    let result = 'outside';
+    for (const { outer, holes, box } of polygons) {
+        if (cell.maxLon < box.minLon || cell.minLon > box.maxLon ||
+            cell.maxLat < box.minLat || cell.minLat > box.maxLat)
+            continue;
+        if (!boundsOverlapsPolygon(cell, outer) || holes.some(h => boundsFullyInsidePolygon(cell, h)))
+            continue;
+        if (boundsFullyInsidePolygon(cell, outer) && !holes.some(h => boundsOverlapsPolygon(cell, h)))
+            return 'inside';
+        result = 'uncertain';
     }
-    return ring;
+    return result;
 }
-/**
- * Normalise a PolygonInput to a NormalisedPolygon with outer ring and holes.
- * - `[number, number][]` → outer ring only, no holes
- * - GeoJSON Polygon → outer ring + inner rings (holes) extracted
- * - GeoJSON MultiPolygon → not handled here (caller processes each polygon separately)
- */
-function normalisePolygonInput(input) {
-    if (Array.isArray(input)) {
-        return { outer: input, holes: [] };
-    }
-    if (input.type === 'Polygon') {
-        const ring = input.coordinates[0];
-        if (!ring || ring.length === 0) {
-            throw new Error('GeoJSON Polygon has no outer ring');
-        }
-        const outer = stripClosingVertex(ring);
-        // Extract inner rings (holes), stripping closing vertices and ignoring degenerate rings
-        const holes = [];
-        for (let i = 1; i < input.coordinates.length; i++) {
-            const holeRing = stripClosingVertex(input.coordinates[i]);
-            if (holeRing.length >= 3) {
-                holes.push(holeRing);
-            }
-        }
-        return { outer, holes };
-    }
-    throw new Error(`Unsupported input type: ${input.type}`);
+/** Conservatively classify the entire cell. Boundary contact or partial overlap is uncertain. */
+export function classifyContainment(hash, polygon, options = {}) {
+    if (!hash.length)
+        throw new RangeError('A non-empty geohash is required');
+    return classify(geohashBounds(hash), regions(polygon, options));
 }
-/**
- * Convert a polygon (array of [lon, lat] vertices) to an efficient set of
- * multi-precision geohash strings using recursive subdivision.
- *
- * Edges always subdivide to maxPrecision for a tight boundary. Interior
- * cells use the coarsest precision allowed by mergeThreshold. If the result
- * exceeds maxCells, maxPrecision is stepped down until it fits.
- *
- * Throws RangeError if the polygon cannot be covered within maxCells at
- * the given minPrecision.
- *
- * **Antimeridian:** polygons crossing ±180° longitude are not supported.
- * Split at the antimeridian and cover each half separately.
+/** Compact a polygon or union of polygons under a global cell budget, preserving holes.
+ * Set antimeridian to 'wrap' to interpret long edges as dateline crossings.
  */
 export function polygonToGeohashes(input, options = {}) {
     // Parse and validate options upfront (shared by single and multi paths)
@@ -177,219 +138,8 @@ export function polygonToGeohashes(input, options = {}) {
     const minPrecision = Math.max(1, Math.min(9, Math.round(rawMin)));
     const maxPrecision = Math.max(minPrecision, Math.min(9, Math.round(rawMax)));
     const threshold = Math.max(0, Math.min(1, rawThreshold));
-    // Handle MultiPolygon: global maxCells cap across all child polygons
-    if (!Array.isArray(input) && input.type === 'MultiPolygon') {
-        if (input.coordinates.length === 0)
-            return [];
-        // Normalise all children upfront
-        const children = input.coordinates.map((polyCoords) => normalisePolygonInput({ type: 'Polygon', coordinates: polyCoords }));
-        // Validate all children before computing
-        for (const { outer } of children) {
-            if (outer.length < 3) {
-                throw new Error('Polygon must have at least 3 vertices');
-            }
-            for (let i = 0; i < outer.length; i++) {
-                const j = (i + 1) % outer.length;
-                if (Math.abs(outer[i][0] - outer[j][0]) > 180) {
-                    throw new Error('Polygons crossing the antimeridian (±180° longitude) are not supported');
-                }
-            }
-        }
-        // Retry loop from maxPrecision down to minPrecision
-        const bailout = maxCells * 4;
-        for (let mp = maxPrecision; mp >= minPrecision; mp--) {
-            const allHashes = [];
-            let bailed = false;
-            for (const { outer, holes } of children) {
-                const result = computeGeohashes(outer, holes, minPrecision, mp, threshold, bailout);
-                if (result === null) {
-                    bailed = true;
-                    break;
-                }
-                allHashes.push(...result);
-            }
-            if (bailed)
-                continue;
-            const merged = deduplicateGeohashes(allHashes);
-            if (merged.length <= maxCells)
-                return merged;
-        }
-        // Fallback: minPrecision with threshold=0
-        const fallbackAll = [];
-        for (const { outer, holes } of children) {
-            const result = computeGeohashes(outer, holes, minPrecision, minPrecision, 0) ?? [];
-            fallbackAll.push(...result);
-        }
-        const fallback = deduplicateGeohashes(fallbackAll);
-        if (fallback.length <= maxCells)
-            return fallback;
-        throw new RangeError(`MultiPolygon requires at least ${fallback.length} cells at precision ${minPrecision}, but maxCells is ${maxCells}. ` +
-            'Increase maxCells or reduce the polygon area.');
-    }
-    const { outer: polygon, holes } = normalisePolygonInput(input);
-    // Guard: degenerate polygons
-    if (polygon.length < 3) {
-        throw new Error('Polygon must have at least 3 vertices');
-    }
-    // Guard: antimeridian-crossing polygons are not supported
-    for (let i = 0; i < polygon.length; i++) {
-        const j = (i + 1) % polygon.length;
-        if (Math.abs(polygon[i][0] - polygon[j][0]) > 180) {
-            throw new Error('Polygons crossing the antimeridian (±180° longitude) are not supported');
-        }
-    }
-    // Guard: all coordinates must be within valid geographic bounds
-    for (const [lon, lat] of polygon) {
-        if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-            throw new RangeError(`Invalid latitude in polygon: ${lat}`);
-        }
-        if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-            throw new RangeError(`Invalid longitude in polygon: ${lon}`);
-        }
-    }
-    for (const hole of holes) {
-        for (const [lon, lat] of hole) {
-            if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-                throw new RangeError(`Invalid latitude in hole: ${lat}`);
-            }
-            if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-                throw new RangeError(`Invalid longitude in hole: ${lon}`);
-            }
-        }
-    }
-    // Early bailout limit
-    const bailout = maxCells * 4;
-    // Try at requested maxPrecision, stepping down if too many cells
-    for (let mp = maxPrecision; mp >= minPrecision; mp--) {
-        const result = computeGeohashes(polygon, holes, minPrecision, mp, threshold, bailout);
-        if (result !== null && result.length <= maxCells)
-            return result;
-    }
-    // Fallback: minPrecision with threshold=0
-    const fallback = computeGeohashes(polygon, holes, minPrecision, minPrecision, 0) ?? [];
-    if (fallback.length <= maxCells)
-        return fallback;
-    throw new RangeError(`Polygon requires at least ${fallback.length} cells at precision ${minPrecision}, but maxCells is ${maxCells}. ` +
-        'Increase maxCells or reduce the polygon area.');
-}
-/**
- * Compute geohashes covering a polygon via greedy recursive subdivision.
- *
- * - Edges always subdivide to maxPrecision (tight boundary).
- * - Interior cells emit at the coarsest precision allowed by coverageThreshold.
- *   threshold 1.0 → interior at maxPrecision (uniform cells, most cells).
- *   threshold 0.0 → interior at minPrecision (coarsest blocks, fewest cells).
- * - Only fully-inside cells are emitted below maxPrecision, so no blocks
- *   extend outside the polygon boundary.
- */
-function computeGeohashes(polygon, holes, minPrecision, maxPrecision, coverageThreshold, bailout) {
-    const result = [];
-    const limit = bailout ?? Infinity;
-    const hasHoles = holes.length > 0;
-    // Pre-compute polygon AABB for fast rejection.
-    let polyMinLon = Infinity, polyMaxLon = -Infinity;
-    let polyMinLat = Infinity, polyMaxLat = -Infinity;
-    for (const [lon, lat] of polygon) {
-        if (lon < polyMinLon)
-            polyMinLon = lon;
-        if (lon > polyMaxLon)
-            polyMaxLon = lon;
-        if (lat < polyMinLat)
-            polyMinLat = lat;
-        if (lat > polyMaxLat)
-            polyMaxLat = lat;
-    }
-    /**
-     * Check if bounds are fully inside the outer polygon and not fully inside any hole.
-     * A cell is "fully inside" the effective polygon when:
-     * - all corners are inside the outer ring, AND
-     * - the cell does not overlap any hole
-     */
-    const isFullyInside = (b) => {
-        if (!boundsFullyInsidePolygon(b, polygon))
-            return false;
-        if (hasHoles) {
-            for (const hole of holes) {
-                if (boundsOverlapsPolygon(b, hole))
-                    return false;
-            }
-        }
-        return true;
-    };
-    /**
-     * Check if bounds overlap the effective polygon (outer minus holes).
-     * A cell overlaps when it overlaps the outer ring AND is not fully inside any hole.
-     */
-    const doesOverlap = (b) => {
-        if (!boundsOverlapsPolygon(b, polygon))
-            return false;
-        if (hasHoles) {
-            for (const hole of holes) {
-                if (boundsFullyInsidePolygon(b, hole))
-                    return false;
-            }
-        }
-        return true;
-    };
-    // Interior cells must reach at least this precision before being emitted.
-    // At threshold 1.0 → all cells at maxPrecision (uniform).
-    // At threshold 0.0 → interior cells as coarse as minPrecision.
-    const interiorMinPrecision = Math.ceil(minPrecision + (maxPrecision - minPrecision) * coverageThreshold);
-    // Seed: precision-1 cells filtered by AABB then polygon overlap.
-    const queue = geohashChildren('').filter((hash) => {
-        const b = geohashBounds(hash);
-        if (b.maxLon < polyMinLon || b.minLon > polyMaxLon ||
-            b.maxLat < polyMinLat || b.minLat > polyMaxLat)
-            return false;
-        return doesOverlap(b);
-    });
-    while (queue.length > 0) {
-        const hash = queue.pop();
-        const b = geohashBounds(hash);
-        if (isFullyInside(b)) {
-            if (hash.length >= interiorMinPrecision) {
-                result.push(hash);
-            }
-            else {
-                for (const child of geohashChildren(hash)) {
-                    queue.push(child);
-                }
-            }
-        }
-        else if (hash.length >= maxPrecision) {
-            // At max precision: only emit if it overlaps the effective polygon
-            if (doesOverlap(b)) {
-                result.push(hash);
-            }
-        }
-        else {
-            for (const child of geohashChildren(hash)) {
-                const cb = geohashBounds(child);
-                // Fast AABB rejection before expensive polygon checks
-                if (cb.maxLon < polyMinLon || cb.minLon > polyMaxLon ||
-                    cb.maxLat < polyMinLat || cb.minLat > polyMaxLat)
-                    continue;
-                if (isFullyInside(cb)) {
-                    if (child.length >= interiorMinPrecision) {
-                        result.push(child);
-                    }
-                    else {
-                        queue.push(child);
-                    }
-                }
-                else if (doesOverlap(cb)) {
-                    queue.push(child);
-                }
-            }
-        }
-        if (result.length > limit)
-            return null;
-    }
-    // Map coverageThreshold to merge aggressiveness:
-    // threshold 1.0 (tight) → require all 32 siblings (exact boundary)
-    // threshold 0.0 (loose) → require only 24 siblings (aggressive merge, fewer cells)
-    const minSiblings = Math.round(24 + coverageThreshold * 8);
-    return mergeCompleteSiblings(result, minPrecision, minSiblings).sort();
+    const polygons = regions(input, options);
+    return subdivide(cell => classify(cell, polygons), minPrecision, maxPrecision, Math.floor(maxCells), Math.round(24 + threshold * 8));
 }
 /**
  * Post-processing merge: bottom-up consolidation of sibling sets.
@@ -426,67 +176,17 @@ function mergeCompleteSiblings(hashes, minPrecision, minSiblings = 30) {
     return Array.from(set);
 }
 // --- geohashesToConvexHull — reconstruct editable polygon ---
-/** 2D cross product of vectors OA and OB where O is the origin. */
-function cross2D(o, a, b) {
-    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-}
-/**
- * Compute the convex hull of a set of `[x, y]` points using Andrew's
- * monotone chain algorithm. O(n log n).
- *
- * Returns the hull vertices in counter-clockwise winding order.
- * Handles edge cases: empty input, single point, two points, collinear
- * points, and duplicates (automatically deduplicated).
- */
-export function convexHull(input) {
-    // Deduplicate
-    const seen = new Set();
-    const points = [];
-    for (const p of input) {
-        const key = `${p[0]},${p[1]}`;
-        if (!seen.has(key)) {
-            seen.add(key);
-            points.push(p);
-        }
-    }
-    if (points.length <= 2)
-        return points;
-    // Sort by x then y
-    points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    // Andrew's monotone chain — lower hull
-    const lower = [];
-    for (const p of points) {
-        while (lower.length >= 2 && cross2D(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-            lower.pop();
-        }
-        lower.push(p);
-    }
-    // Upper hull
-    const upper = [];
-    for (let i = points.length - 1; i >= 0; i--) {
-        const p = points[i];
-        while (upper.length >= 2 && cross2D(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-            upper.pop();
-        }
-        upper.push(p);
-    }
-    // Remove last point of each half because it's repeated
-    lower.pop();
-    upper.pop();
-    return [...lower, ...upper];
-}
 /**
  * Compute a convex hull polygon from an array of geohash strings.
  * Collects all unique cell corners, then builds the hull using
  * Andrew's monotone chain algorithm.
  * Returns `[lon, lat][]`.
  *
- * **Antimeridian:** throws if the input hashes straddle ±180° longitude.
- * Dateline-crossing hulls cannot be consumed by planar geometry functions
- * (`pointInPolygon`, `polygonToGeohashes`). Split hash sets at the
- * antimeridian and compute separate hulls for each side.
+ * **Antimeridian:** throws by default if the input hashes straddle ±180° longitude.
+ * Set antimeridian to 'wrap' here and in polygonToGeohashes for dateline-crossing hulls.
+ * Planar pointInPolygon still requires unwrapped longitudes.
  */
-export function geohashesToConvexHull(hashes) {
+export function geohashesToConvexHull(hashes, options = {}) {
     if (hashes.length === 0)
         return [];
     // Collect unique corners from all geohash bounding boxes
@@ -511,8 +211,19 @@ export function geohashesToConvexHull(hashes) {
     if (points.length < 3)
         return points;
     // Guard: antimeridian-straddling hashes produce hulls that break planar geometry
-    const lons = points.map(p => p[0]);
-    if (Math.max(...lons) - Math.min(...lons) > 180) {
+    let min = Infinity, max = -Infinity;
+    for (const [x] of points) {
+        min = Math.min(min, x);
+        max = Math.max(max, x);
+    }
+    if (max - min > 180) {
+        if (options.antimeridian === 'wrap') {
+            const shifted = points.map(([x, y]) => [x < 0 ? x + 360 : x, y]);
+            const hull = convexHull(shifted);
+            if (hull.some(([x]) => x - hull[0][0] > 180))
+                throw new RangeError('Hull is wider than a hemisphere');
+            return hull.map(([x, y]) => [x > 180 ? x - 360 : x, y]);
+        }
         throw new Error('Geohashes straddle the antimeridian (±180° longitude). ' +
             'Split into separate sets and compute hulls independently.');
     }

@@ -1,6 +1,5 @@
-import { distanceFromCoords } from '../geohash/core.js';
-import { circleToPolygon } from '../geo.js';
-import { SPEED_KMH } from '../hull.js';
+import { distanceFromCoords, circleToPolygon } from '../geohash/geodesy.js';
+import { SPEED_KMH } from '../speeds.js';
 /** Local straight-line estimates. Does not account for roads, barriers or timetables. */
 export class OfflineEngine {
     name = 'Offline';

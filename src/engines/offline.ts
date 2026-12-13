@@ -1,6 +1,5 @@
-import { distanceFromCoords } from 'geohash-kit/core'
-import { circleToPolygon } from '../geo.js'
-import { SPEED_KMH } from '../hull.js'
+import { distanceFromCoords, circleToPolygon } from 'geohash-kit/geodesy'
+import { SPEED_KMH } from '../speeds.js'
 import type { Isochrone, LatLon, RouteGeometry, RouteMatrix, RoutingEngine, TransportMode } from '../types.js'
 
 /** Local straight-line estimates. Does not account for roads, barriers or timetables. */

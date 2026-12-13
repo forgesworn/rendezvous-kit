@@ -1071,8 +1071,10 @@ footer {
   margin-bottom: 12px;
 }
 
-.payment-panel .qr-container svg {
+.payment-panel .qr-container img {
   display: block;
+  width: 280px;
+  max-width: 100%;
 }
 
 .payment-panel .copy-btn {
@@ -1476,7 +1478,7 @@ footer {
     padding: 16px;
   }
 
-  .payment-panel .qr-container svg {
+  .payment-panel .qr-container img {
     width: 100% !important;
     height: auto !important;
     max-width: 280px;

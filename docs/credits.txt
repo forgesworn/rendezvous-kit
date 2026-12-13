@@ -3,4 +3,5 @@ Leaflet 1.9.4 — see leaflet/LICENSE
 geohash-kit — see lib/geohash/LICENSE
 Map data © OpenStreetMap contributors https://www.openstreetmap.org/copyright
 The live route view uses MapLibre GL JS, OpenFreeMap and OpenStreetMap.
-The folded map is an original illustration. The eight sample trips use illustrative venue and journey data.
+The folded map is an original illustration. The twelve sample trips use illustrative venue and journey data.
+@forgesworn/qr — see lib/qr/LICENSE

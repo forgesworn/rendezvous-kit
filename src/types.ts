@@ -47,7 +47,25 @@ export interface RouteMatrix {
 }
 
 /** Venue type for filtering. */
-export type VenueType = 'park' | 'cafe' | 'restaurant' | 'service_station' | 'library' | 'pub' | 'playground' | 'community_centre' | 'bar' | 'fast_food' | 'garden' | 'theatre' | 'arts_centre' | 'fitness_centre' | 'sports_centre' | 'escape_game' | 'swimming_pool' | string
+export type VenueType =
+  | 'park'
+  | 'cafe'
+  | 'restaurant'
+  | 'service_station'
+  | 'library'
+  | 'pub'
+  | 'playground'
+  | 'community_centre'
+  | 'bar'
+  | 'fast_food'
+  | 'garden'
+  | 'theatre'
+  | 'arts_centre'
+  | 'fitness_centre'
+  | 'sports_centre'
+  | 'escape_game'
+  | 'swimming_pool'
+  | string
 
 /** A venue found within the rendezvous zone. */
 export interface Venue {
@@ -56,6 +74,11 @@ export interface Venue {
   lon: number
   venueType: VenueType
   osmId?: string
+  /** Inclusive opening and exclusive closing time, in Unix minutes. */
+  opensAt?: number
+  closesAt?: number
+  /** Capabilities confirmed by the venue data source. */
+  facilities?: readonly string[]
 }
 
 /**
@@ -151,15 +174,37 @@ export interface RouteGeometry {
 export type Participant = (LatLon | { geohash: string; label?: string }) & {
   mode?: TransportMode
   maxTimeMinutes?: number
+  /** Positive relative travel weight. Defaults to one. */
+  weight?: number
+  /** Required facilities, such as step-free access. */
+  requires?: readonly string[]
 }
 
 /** A caller-owned venue source. Results are checked against the actual search area. */
-export type VenueSearch = (region: GeoJSONPolygon, types: VenueType[], signal?: AbortSignal) => Promise<Venue[]>
+export type VenueSearch = (
+  region: GeoJSONPolygon,
+  types: VenueType[],
+  signal?: AbortSignal,
+) => Promise<Venue[]>
 
 /** Estimated range from uncertainty in a disclosed geohash, in minutes. */
 export interface TravelTimeRange {
   minMinutes: number
   maxMinutes: number
+}
+
+/** Optional timetable and impact data for one matrix entry. Null means unreachable. */
+export type JourneyDetails = { durationMinutes?: number; cost?: number; carbonGrams?: number }
+
+/** A caller-supplied schedule, fare or emissions lookup. Times are in minutes. */
+export interface JourneyContext {
+  participant: number
+  venue: Venue
+  mode: TransportMode
+  durationMinutes: number
+  distanceKm: number
+  arriveBy?: number
+  signal?: AbortSignal
 }
 
 /** Search and ranking options for individual or shared travel constraints. */
@@ -176,6 +221,14 @@ export interface PlanningOptions {
   matrixBatchSize?: number
   signal?: AbortSignal
   fairness?: FairnessStrategy
+  /** Use the upper end of the estimated geohash range for limits and scoring. */
+  uncertainty?: 'centre' | 'upper'
+  /** Target arrival time, in Unix minutes. */
+  arriveBy?: number
+  /** Additional minutes charged per currency unit or gram of CO2 equivalent. */
+  objectives?: { cost?: number; carbonGrams?: number }
+  /** Pass a local timetable or custom lookup. Null rules out this journey. */
+  journeyDetails?: (context: JourneyContext) => JourneyDetails | null | Promise<JourneyDetails | null>
   limit?: number
   /** Pipeline strategy. 'auto' picks hull or isochrone based on participant spread. */
   strategy?: 'auto' | 'hull' | 'isochrone'
@@ -197,6 +250,10 @@ export interface RendezvousSuggestion {
   venue: Venue
   travelTimes: Record<string, number>
   fairnessScore: number
+  /** Combined objective when cost or emissions are requested. */
+  score?: number
+  /** Latest departure estimates for the requested arrival time, in Unix minutes. */
+  departures?: Record<string, number>
   /** Straight-line estimates for participants who supplied a geohash. */
   travelTimeRanges?: Record<string, TravelTimeRange>
   /** Which pipeline strategy was used. */
@@ -216,11 +273,40 @@ export interface RoutingEngine {
   readonly speedsKmh?: Readonly<Record<TransportMode, number>>
 
   /** Compute an isochrone polygon from an origin. */
-  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number, signal?: AbortSignal): Promise<Isochrone>
+  computeIsochrone(
+    origin: LatLon,
+    mode: TransportMode,
+    timeMinutes: number,
+    signal?: AbortSignal,
+  ): Promise<Isochrone>
 
   /** Compute a travel time/distance matrix between origins and destinations. */
-  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode, signal?: AbortSignal): Promise<RouteMatrix>
+  computeRouteMatrix(
+    origins: LatLon[],
+    destinations: LatLon[],
+    mode: TransportMode,
+    signal?: AbortSignal,
+  ): Promise<RouteMatrix>
 
   /** Compute a route between two points, returning the polyline and optional turn-by-turn legs. */
-  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry>
+  computeRoute(
+    origin: LatLon,
+    destination: LatLon,
+    mode: TransportMode,
+    signal?: AbortSignal,
+  ): Promise<RouteGeometry>
+}
+
+/** Comparison of a routable, open venue against each participant's budget. */
+export interface VenueAssessment extends RendezvousSuggestion {
+  feasible: boolean
+  longest: number
+  total: number
+  cost?: number
+  carbonGrams?: number
+  score: number
+  /** Smallest whole-minute common budget for this candidate. */
+  requiredLimit: number
+  /** Extra whole minutes for just the participants whose limits are exceeded. */
+  extraMinutes: Record<string, number>
 }

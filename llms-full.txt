@@ -11,11 +11,17 @@ Licence: MIT
 
 Use new OfflineEngine({ speedsKmh: { walk: 4 } }) for straight-line estimates. Defaults in km/h are walk 5, cycle 15, drive 50 and public_transit 30. No public venue requests by default. CachedEngine(engine, { maxEntries: 32, ttlMs: 60000 }) is a bounded per-instance memory cache. Call clear() to forget results.
 
-findRendezvous and rankVenues accept PlanningOptions. Set mode and maxTimeMinutes globally or individually for each participant. The existing RendezvousOptions type keeps required global defaults, venueTypes and exact coordinates. A Participant can instead supply a geohash. Only its centre is sent to routing adapters. Optional travelTimeRanges estimate uncertainty at nominal speeds. Routing and budget checks use the centre.
+findRendezvous and rankVenues accept PlanningOptions. Set mode and maxTimeMinutes globally or individually for each participant. The existing RendezvousOptions type keeps required global defaults, venueTypes and exact coordinates. A Participant can instead supply a geohash. Only its centre is sent to routing adapters. Optional travelTimeRanges estimate uncertainty at nominal speeds. Routing uses the centre. Set uncertainty to 'upper' to apply the top of the range to personal limits, scores and departure times. Date-line venue searches split into two local requests.
 
 Pass venueSearch: false or no venue types for no venue lookup. With types, pass a venueSearch(region, types, signal) callback or a single overpassUrl to avoid default public servers. Returned candidates are checked against the actual search areas, excluding holes. Pass signal for cancellation. matrixBatchSize defaults to 1000 origin–destination pairs per request. Requests are grouped by transport mode.
 
-Use rankVenues(engine, venues, options) to skip venue search and isochrones. computeFairnessScore(times, strategy) calculates the maximum, sum or population standard deviation in minutes. Missing and unreachable matrix times exclude a venue, zero remains valid.
+Use rankVenues(engine, venues, options) to skip venue search and isochrones. computeFairnessScore(times, strategy, weights?) calculates the maximum, sum or population standard deviation in minutes. Missing and unreachable matrix times exclude a venue, zero remains valid.
+
+assessVenues(engine, venues, options) includes reachable over-budget venues with feasible, requiredLimit and extraMinutes. compareJourneys(records, budgets, strategy?, weights?) accepts {venue, travelTimes} records and per-label time limits and weights without an engine. Participant weight is a positive multiplier for maximum and total and a population weight for spread. Individual limits stay in minutes.
+
+When arriveBy is supplied, opensAt is inclusive and closesAt exclusive, all in Unix minutes. Match participant requires against venue facilities. Supply journeyDetails(context) for timetable durations, cost and carbonGrams. Return null to skip an unreachable journey. Optional objectives add minutes per currency unit and per gram of CO2 equivalent. Missing requested metrics throw.
+
+rendezvous-kit/routing exports the engines without the planner. The same sources ship in the standalone @forgesworn/routing-kit GitHub release archive.
 
 ## Install
 
@@ -44,6 +50,12 @@ import { searchVenues } from 'rendezvous-kit/venues'
 ## Types
 
 ```typescript
+/** Transport mode for routing calculations. */
+type TransportMode = 'drive' | 'cycle' | 'walk' | 'public_transit'
+
+/** Fairness strategy for rendezvous scoring. */
+type FairnessStrategy = 'min_max' | 'min_total' | 'min_variance'
+
 /** A point with coordinates and optional label. */
 interface LatLon {
   lat: number
@@ -51,38 +63,17 @@ interface LatLon {
   label?: string
 }
 
-/** Standard GeoJSON polygon geometry. Coordinates are [longitude, latitude] pairs. */
+/** GeoJSON Polygon geometry. */
 interface GeoJSONPolygon {
   type: 'Polygon'
   coordinates: number[][][]
 }
 
-/** Transport mode for routing calculations. */
-type TransportMode = 'drive' | 'cycle' | 'walk' | 'public_transit'
-
-/** Fairness strategy for rendezvous scoring. */
-type FairnessStrategy = 'min_max' | 'min_total' | 'min_variance'
-
-/** Venue type for filtering. Custom strings are passed through to Overpass as amenity=<value>. */
-type VenueType =
-  | 'park'
-  | 'cafe'
-  | 'restaurant'
-  | 'service_station'
-  | 'library'
-  | 'pub'
-  | 'playground'
-  | 'community_centre'
-  | 'bar'
-  | 'fast_food'
-  | 'garden'
-  | 'theatre'
-  | 'arts_centre'
-  | 'fitness_centre'
-  | 'sports_centre'
-  | 'escape_game'
-  | 'swimming_pool'
-  | string
+/** GeoJSON LineString geometry. */
+interface GeoJSONLineString {
+  type: 'LineString'
+  coordinates: number[][]
+}
 
 /** Result of an isochrone computation. */
 interface Isochrone {
@@ -107,38 +98,70 @@ interface RouteMatrix {
   entries: MatrixEntry[]
 }
 
+/** Venue type for filtering. */
+type VenueType =
+  | 'park'
+  | 'cafe'
+  | 'restaurant'
+  | 'service_station'
+  | 'library'
+  | 'pub'
+  | 'playground'
+  | 'community_centre'
+  | 'bar'
+  | 'fast_food'
+  | 'garden'
+  | 'theatre'
+  | 'arts_centre'
+  | 'fitness_centre'
+  | 'sports_centre'
+  | 'escape_game'
+  | 'swimming_pool'
+  | string
+
 /** A venue found within the rendezvous zone. */
 interface Venue {
   name: string
   lat: number
   lon: number
   venueType: VenueType
-  osmId?: string  // e.g. 'node/123456'
+  osmId?: string
+  /** Inclusive opening and exclusive closing time, in Unix minutes. */
+  opensAt?: number
+  closesAt?: number
+  /** Capabilities confirmed by the venue data source. */
+  facilities?: readonly string[]
 }
 
-/** GeoJSON LineString geometry. */
-interface GeoJSONLineString {
-  type: 'LineString'
-  coordinates: number[][]
-}
-
-/** A single manoeuvre in a route. */
 interface RouteLeg {
   instruction: string
   distanceKm: number
   durationMinutes: number
-  type?: number              // Valhalla manoeuvre type (0-38)
+  /** Valhalla manoeuvre type (0-38). See ManoeuvreType const. */
+  type?: number
+  /** Street names along this manoeuvre. */
   streetNames?: string[]
+  /** Street names at the transition point (if different from streetNames). */
   beginStreetNames?: string[]
+  /** Natural-language verbal instruction (more detailed than instruction). */
   verbalInstruction?: string
+  /** Road is a toll road. */
   toll?: boolean
+  /** Road is a motorway/highway. */
   highway?: boolean
+  /** Manoeuvre involves a ferry. */
   ferry?: boolean
+  /** Road surface is unpaved/rough. */
   rough?: boolean
+  /** Manoeuvre passes through a gate. */
   gate?: boolean
+  /** Compass bearing (degrees) entering the manoeuvre. */
   bearingBefore?: number
+  /** Compass bearing (degrees) leaving the manoeuvre. */
   bearingAfter?: number
+  /** Index into RouteGeometry.geometry.coordinates where this manoeuvre starts. */
   beginShapeIndex?: number
+  /** Index into RouteGeometry.geometry.coordinates where this manoeuvre ends. */
   endShapeIndex?: number
 }
 
@@ -157,15 +180,37 @@ interface RouteGeometry {
 type Participant = (LatLon | { geohash: string; label?: string }) & {
   mode?: TransportMode
   maxTimeMinutes?: number
+  /** Positive relative travel weight. Defaults to one. */
+  weight?: number
+  /** Required facilities, such as step-free access. */
+  requires?: readonly string[]
 }
 
 /** A caller-owned venue source. Results are checked against the actual search area. */
-type VenueSearch = (region: GeoJSONPolygon, types: VenueType[], signal?: AbortSignal) => Promise<Venue[]>
+type VenueSearch = (
+  region: GeoJSONPolygon,
+  types: VenueType[],
+  signal?: AbortSignal,
+) => Promise<Venue[]>
 
 /** Estimated range from uncertainty in a disclosed geohash, in minutes. */
 interface TravelTimeRange {
   minMinutes: number
   maxMinutes: number
+}
+
+/** Optional timetable and impact data for one matrix entry. Null means unreachable. */
+type JourneyDetails = { durationMinutes?: number; cost?: number; carbonGrams?: number }
+
+/** A caller-supplied schedule, fare or emissions lookup. Times are in minutes. */
+interface JourneyContext {
+  participant: number
+  venue: Venue
+  mode: TransportMode
+  durationMinutes: number
+  distanceKm: number
+  arriveBy?: number
+  signal?: AbortSignal
 }
 
 /** Search and ranking options for individual or shared travel constraints. */
@@ -182,6 +227,14 @@ interface PlanningOptions {
   matrixBatchSize?: number
   signal?: AbortSignal
   fairness?: FairnessStrategy
+  /** Use the upper end of the estimated geohash range for limits and scoring. */
+  uncertainty?: 'centre' | 'upper'
+  /** Target arrival time, in Unix minutes. */
+  arriveBy?: number
+  /** Additional minutes charged per currency unit or gram of CO2 equivalent. */
+  objectives?: { cost?: number; carbonGrams?: number }
+  /** Pass a local timetable or custom lookup. Null rules out this journey. */
+  journeyDetails?: (context: JourneyContext) => JourneyDetails | null | Promise<JourneyDetails | null>
   limit?: number
   /** Pipeline strategy. 'auto' picks hull or isochrone based on participant spread. */
   strategy?: 'auto' | 'hull' | 'isochrone'
@@ -203,6 +256,10 @@ interface RendezvousSuggestion {
   venue: Venue
   travelTimes: Record<string, number>
   fairnessScore: number
+  /** Combined objective when cost or emissions are requested. */
+  score?: number
+  /** Latest departure estimates for the requested arrival time, in Unix minutes. */
+  departures?: Record<string, number>
   /** Straight-line estimates for participants who supplied a geohash. */
   travelTimeRanges?: Record<string, TravelTimeRange>
   /** Which pipeline strategy was used. */
@@ -222,16 +279,44 @@ interface RoutingEngine {
   readonly speedsKmh?: Readonly<Record<TransportMode, number>>
 
   /** Compute an isochrone polygon from an origin. */
-  computeIsochrone(origin: LatLon, mode: TransportMode, timeMinutes: number, signal?: AbortSignal): Promise<Isochrone>
+  computeIsochrone(
+    origin: LatLon,
+    mode: TransportMode,
+    timeMinutes: number,
+    signal?: AbortSignal,
+  ): Promise<Isochrone>
 
   /** Compute a travel time/distance matrix between origins and destinations. */
-  computeRouteMatrix(origins: LatLon[], destinations: LatLon[], mode: TransportMode, signal?: AbortSignal): Promise<RouteMatrix>
+  computeRouteMatrix(
+    origins: LatLon[],
+    destinations: LatLon[],
+    mode: TransportMode,
+    signal?: AbortSignal,
+  ): Promise<RouteMatrix>
 
   /** Compute a route between two points, returning the polyline and optional turn-by-turn legs. */
-  computeRoute(origin: LatLon, destination: LatLon, mode: TransportMode, signal?: AbortSignal): Promise<RouteGeometry>
+  computeRoute(
+    origin: LatLon,
+    destination: LatLon,
+    mode: TransportMode,
+    signal?: AbortSignal,
+  ): Promise<RouteGeometry>
 }
 
-/** Bounding box (from rendezvous-kit/geo). */
+/** Comparison of a routable, open venue against each participant's budget. */
+interface VenueAssessment extends RendezvousSuggestion {
+  feasible: boolean
+  longest: number
+  total: number
+  cost?: number
+  carbonGrams?: number
+  score: number
+  /** Smallest whole-minute common budget for this candidate. */
+  requiredLimit: number
+  /** Extra whole minutes for just the participants whose limits are exceeded. */
+  extraMinutes: Record<string, number>
+}
+
 interface BBox {
   minLon: number
   minLat: number

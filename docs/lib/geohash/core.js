@@ -1,5 +1,7 @@
 // geohash-kit/core — encode, decode, bounds, children, contains, matchesAny
 import { BASE32, BASE32_DECODE, validateGeohash } from './base32.js';
+import { EARTH_RADIUS_M, distanceFromCoords, midpointFromCoords } from './geodesy.js';
+export { distanceFromCoords, midpointFromCoords, midpointFromCoordsMulti } from './geodesy.js';
 // --- Encoding ---
 /** Encode latitude/longitude to a geohash string. Default precision 5 (~4.9km). */
 export function encode(lat, lon, precision = 5) {
@@ -137,7 +139,7 @@ export function neighbour(hash, direction) {
     if (newLon < -180)
         newLon += 360;
     // Clamp latitude at poles (no wrapping)
-    newLat = Math.max(-89.99999, Math.min(89.99999, newLat));
+    newLat = Math.max(-90, Math.min(90, newLat));
     return encode(newLat, newLon, hash.length);
 }
 /** Get all 8 adjacent geohash cells. */
@@ -154,19 +156,6 @@ export function neighbours(hash) {
     };
 }
 // --- Distance ---
-const EARTH_RADIUS_M = 6_371_000; // Earth mean radius in metres
-/** Haversine distance in metres between two coordinate pairs. */
-export function distanceFromCoords(lat1, lon1, lat2, lon2) {
-    if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) {
-        throw new RangeError('All coordinate arguments must be finite numbers');
-    }
-    const toRad = (deg) => (deg * Math.PI) / 180;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a = Math.sin(dLat / 2) ** 2 +
-        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-    return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 /** Haversine distance in metres between centres of two geohash cells. */
 export function distance(hashA, hashB) {
     const a = decode(hashA);
@@ -174,57 +163,6 @@ export function distance(hashA, hashB) {
     return distanceFromCoords(a.lat, a.lon, b.lat, b.lon);
 }
 // --- Midpoint ---
-/** Geographic midpoint between two coordinate pairs (spherical interpolation). */
-export function midpointFromCoords(lat1, lon1, lat2, lon2) {
-    if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) {
-        throw new RangeError('All coordinate arguments must be finite numbers');
-    }
-    const toRad = (deg) => (deg * Math.PI) / 180;
-    const toDeg = (rad) => (rad * 180) / Math.PI;
-    const φ1 = toRad(lat1);
-    const λ1 = toRad(lon1);
-    const φ2 = toRad(lat2);
-    const λ2 = toRad(lon2);
-    // Convert to Cartesian, average, convert back
-    const x1 = Math.cos(φ1) * Math.cos(λ1);
-    const y1 = Math.cos(φ1) * Math.sin(λ1);
-    const z1 = Math.sin(φ1);
-    const x2 = Math.cos(φ2) * Math.cos(λ2);
-    const y2 = Math.cos(φ2) * Math.sin(λ2);
-    const z2 = Math.sin(φ2);
-    const x = (x1 + x2) / 2;
-    const y = (y1 + y2) / 2;
-    const z = (z1 + z2) / 2;
-    const lon = toDeg(Math.atan2(y, x));
-    const hyp = Math.sqrt(x * x + y * y);
-    const lat = toDeg(Math.atan2(z, hyp));
-    return { lat, lon };
-}
-/** Geographic centroid of N coordinate pairs (spherical vector mean). */
-export function midpointFromCoordsMulti(points) {
-    if (points.length === 0)
-        throw new RangeError('Points array must not be empty');
-    const toRad = (deg) => (deg * Math.PI) / 180;
-    const toDeg = (rad) => (rad * 180) / Math.PI;
-    let x = 0, y = 0, z = 0;
-    for (const p of points) {
-        if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) {
-            throw new RangeError('All coordinate values must be finite numbers');
-        }
-        const φ = toRad(p.lat);
-        const λ = toRad(p.lon);
-        x += Math.cos(φ) * Math.cos(λ);
-        y += Math.cos(φ) * Math.sin(λ);
-        z += Math.sin(φ);
-    }
-    x /= points.length;
-    y /= points.length;
-    z /= points.length;
-    const lon = toDeg(Math.atan2(y, x));
-    const hyp = Math.sqrt(x * x + y * y);
-    const lat = toDeg(Math.atan2(z, hyp));
-    return { lat, lon };
-}
 /** Geographic midpoint between centres of two geohash cells. */
 export function midpoint(hashA, hashB) {
     const a = decode(hashA);
@@ -261,4 +199,41 @@ export function precisionToRadius(precision) {
         throw new RangeError(`Invalid precision: ${precision}`);
     const p = Math.max(1, Math.min(9, Math.round(precision)));
     return PRECISION_RADIUS_M[p];
+}
+/** Width at the centre latitude, height and greatest centre-to-corner distance on a sphere. */
+export function cellDimensions(hash) {
+    const { lat, lon, error } = decode(hash);
+    const radians = Math.PI / 180;
+    return {
+        widthMetres: 2 * error.lon * radians * EARTH_RADIUS_M * Math.cos(lat * radians),
+        heightMetres: 2 * error.lat * radians * EARTH_RADIUS_M,
+        radiusMetres: Math.max(distanceFromCoords(lat, lon, lat - error.lat, lon + error.lon), distanceFromCoords(lat, lon, lat + error.lat, lon + error.lon)),
+    };
+}
+/** Build a reusable, immutable snapshot with the same bidirectional prefix semantics as matchesAny. */
+export function createGeohashIndex(candidates) {
+    const sorted = [...new Set(candidates)].sort();
+    for (const hash of sorted)
+        validateGeohash(hash);
+    // Drop descendants so the preceding value is the only possible ancestor.
+    const keys = [];
+    for (const h of sorted) {
+        if (!keys.length || !h.startsWith(keys[keys.length - 1]))
+            keys.push(h);
+    }
+    return {
+        matches(hash) {
+            validateGeohash(hash);
+            let low = 0, high = keys.length;
+            while (low < high) {
+                const mid = Math.floor((low + high) / 2);
+                if (keys[mid] < hash)
+                    low = mid + 1;
+                else
+                    high = mid;
+            }
+            return (low < keys.length && keys[low].startsWith(hash)) ||
+                (low > 0 && hash.startsWith(keys[low - 1]));
+        },
+    };
 }

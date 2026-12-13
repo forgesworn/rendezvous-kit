@@ -887,3 +887,255 @@ footer .brand {
     transition: none !important;
   }
 }
+.minute-row,
+.play-controls,
+.ballot .row,
+#votes label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.minute-row label {
+  margin: 0 !important;
+}
+.minute-row output,
+.play-controls output {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+#budget,
+#progress {
+  cursor: pointer;
+  accent-color: var(--red);
+  padding: 0;
+  width: 100%;
+  margin: 10px 0 20px;
+}
+#progress {
+  flex: 1;
+  min-width: 64px;
+  margin: 0;
+}
+.traveller .weight {
+  flex: 0 0 54px;
+  padding: 9px 4px;
+}
+.traveller input {
+  flex: 0 0 56px;
+  padding: 10px 3px;
+}
+.traveller select:not(.weight) {
+  flex: 1;
+}
+.insights {
+  padding: 18px 22px 20px;
+  border-radius: 17px;
+  background: #e7ebde;
+  margin-top: 15px;
+}
+.play-controls {
+  gap: 22px;
+}
+#play {
+  font-size: 14px;
+  text-align: left;
+  min-width: 125px;
+}
+#clock {
+  min-width: 68px;
+  text-align: right;
+}
+#reason {
+  font-size: 14px;
+  margin: 14px 0;
+}
+#comparison {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+#comparison button {
+  display: grid;
+  gap: 5px;
+  border: 1px solid #c6cdbd;
+  border-radius: 11px;
+  padding: 15px 17px;
+  text-align: left;
+  background: #f7f8f1;
+}
+#comparison button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+#comparison small {
+  font-size: 12px;
+}
+#comparison strong {
+  font: 520 21px/1.12 var(--serif);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.invitation {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7%;
+  align-items: center;
+  padding: clamp(24px, 5vw, 76px);
+  border-radius: 24px;
+  background: radial-gradient(ellipse at top left, #2a523e, #172e25);
+  color: var(--paper);
+  margin: 76px 0;
+}
+.invitation .overline {
+  color: #fbb695;
+}
+.invitation h2 {
+  font: 540 clamp(41px, 4.5vw, 74px)/1 var(--serif);
+  letter-spacing: -0.055em;
+}
+.invitation h2 em {
+  color: #ffb795;
+}
+.invitation p:not(.overline) {
+  font-size: 15px;
+  line-height: 1.65;
+  max-width: 440px;
+  margin: 19px 0 27px;
+  color: #dbe4d6;
+}
+.invitation .primary {
+  background: #ffb795;
+  color: var(--ink);
+}
+.ballot {
+  border-radius: 17px;
+  background: #fffdf6;
+  color: var(--ink);
+  padding: clamp(19px, 2.8vw, 38px);
+  transform: rotate(1deg);
+  box-shadow:
+    0 7px 0 #d0d2bd,
+    0 13px 0 #bcc1a7;
+  min-width: 0;
+}
+.invitation .ballot p:not(.overline) {
+  font-size: 13px;
+  color: #606c60;
+  margin: 12px 0 16px;
+}
+.ballot output {
+  font-size: 13px;
+  display: block;
+  color: #284a3b;
+  font-weight: 630;
+}
+.ballot output:not(:empty) {
+  padding: 10px 0;
+}
+.ballot summary {
+  cursor: pointer;
+  font-size: 13px;
+  margin-top: 16px;
+}
+.ballot pre {
+  background: #eff1e9;
+  color: var(--ink);
+  border-radius: 7px;
+  padding: 12px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow: auto;
+}
+#votes label {
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 6px;
+}
+#votes select {
+  width: 70%;
+  font-size: 13px;
+  padding: 8px;
+}
+#share-plan {
+  font-size: 13px;
+  color: #b33420;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+@media (max-width: 850px) {
+  .invitation {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 34px;
+    margin: 45px 0;
+    padding-bottom: 40px;
+  }
+  .ballot {
+    transform: none;
+  }
+}
+@media (max-width: 600px) {
+  .insights {
+    padding: 15px;
+  }
+  #comparison {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  #comparison button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+  }
+  #comparison small {
+    font-size: 11px;
+    flex: none;
+  }
+  #comparison strong {
+    font-size: 16px;
+    text-align: right;
+  }
+  .play-controls {
+    gap: 10px;
+  }
+  #play {
+    font-size: 12px;
+    min-width: 96px;
+  }
+  #clock {
+    min-width: 50px;
+  }
+  .ballot .row {
+    flex-wrap: wrap;
+  }
+  .traveller {
+    gap: 4px;
+  }
+  .traveller select {
+    padding-inline: 3px;
+  }
+}
+#qr img {
+  display: block;
+  width: min(100%, 300px);
+  margin: 12px auto;
+}
+#personal-point {
+  width: 100%;
+  margin-bottom: 8px;
+}
+#personal .switch {
+  grid-template-columns: 1fr auto;
+}
+#personal-result {
+  display: block;
+  margin-top: 8px;
+}
