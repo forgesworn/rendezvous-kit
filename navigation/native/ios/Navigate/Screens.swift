@@ -19,8 +19,8 @@ enum Shape {
 
 final class PlanController: UIViewController, UITextFieldDelegate {
     private let trip: Trip
-    private let toField = UITextField()
-    private let fromField = UITextField()
+    private let toField = FieldView()
+    private let fromField = FieldView()
     private let toResults = stack(spacing: 4)
     private let fromResults = stack(spacing: 4)
     private let toError = label("", style: .footnote)
@@ -59,7 +59,11 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         modes.selectedSegmentIndex = ["drive", "cycle", "walk"].firstIndex(of: trip.mode) ?? 0
         modes.accessibilityLabel = "Travel by"
         modes.selectedSegmentTintColor = Palette.accentContainer
-        modes.setTitleTextAttributes([.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label], for: .normal)
+        // Segment titles cannot wrap, so they stop growing at 28 pt rather than truncate at accessibility sizes.
+        let segmentFont = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 17), maximumPointSize: 28)
+        modes.setTitleTextAttributes([.font: segmentFont, .foregroundColor: UIColor.label], for: .normal)
+        modes.setTitleTextAttributes([.font: segmentFont, .foregroundColor: UIColor.label], for: .selected)
+        modes.apportionsSegmentWidthsByContent = true
         modes.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         modes.addAction(UIAction { [unowned self] _ in
             trip.mode = ["drive", "cycle", "walk"][modes.selectedSegmentIndex]
@@ -187,7 +191,6 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         field.placeholder = "Town, postcode or coordinates"
         field.accessibilityLabel = name
         field.accessibilityIdentifier = which
-        field.borderStyle = .roundedRect
         field.font = UIFont.preferredFont(forTextStyle: .body)
         field.adjustsFontForContentSizeCategory = true
         field.autocorrectionType = .no
@@ -199,7 +202,6 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         field.clearButtonMode = .whileEditing
         field.delegate = self
         field.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-        field.layer.cornerRadius = 8
         field.addAction(UIAction { [unowned self] _ in
             edits[field, default: 0] += 1
             showError(field, "")
@@ -215,8 +217,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         let line = field === toField ? toError : fromError
         line.text = text
         line.isHidden = text.isEmpty
-        field.layer.borderColor = Palette.danger.resolvedColor(with: traitCollection).cgColor
-        field.layer.borderWidth = text.isEmpty ? 0 : 2
+        (field as? FieldView)?.invalid = !text.isEmpty
     }
 
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
@@ -643,6 +644,11 @@ final class RoutesController: UIViewController {
         if !wide {
             let band = view.bounds.height * (view.bounds.width >= 600 ? 0.35 : 0.30)
             mapHeight.constant = min(max(band, view.bounds.width >= 600 ? 200 : 160), view.bounds.width >= 600 ? 400 : 320)
+            // At accessibility sizes the map repeats nothing essential, so the list takes its height.
+            if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { mapHeight.constant = view.safeAreaInsets.top }
+            map.isHidden = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        } else {
+            map.isHidden = false
         }
     }
 
@@ -757,6 +763,17 @@ final class GuideController: UIViewController {
     private let thenGlyph = TurnView()
     private let then = UILabel()
     private let thenRow = UIStackView()
+    private let head = UIStackView()
+    private let controls = UIStackView()
+    /// The arrival time and the distance left. Below the map at normal sizes; with the panel when large text scrolls them.
+    private let info = UIStackView()
+    private let flow = UIStackView()
+    private let bannerHolder = UIView()
+    private var bannerOverMap: [NSLayoutConstraint] = []
+    private var bannerInFlow: [NSLayoutConstraint] = []
+    private var bigFlow = false
+    private let panelScroll = UIScrollView()
+    private let tripScroll = UIScrollView()
     private let caution = UIView()
     private let banner = UILabel()
     private let bannerBox = UIView()
@@ -835,7 +852,8 @@ final class GuideController: UIViewController {
         glyph.accessibilityElementsHidden = true
         thenGlyph.accessibilityElementsHidden = true
         let texts = stack([turnDistance, turnText], spacing: 2)
-        let head = UIStackView(arrangedSubviews: [glyph, texts])
+        head.addArrangedSubview(glyph)
+        head.addArrangedSubview(texts)
         head.spacing = 16
         head.alignment = .center
         thenRow.axis = .horizontal
@@ -890,6 +908,9 @@ final class GuideController: UIViewController {
         let voiceLabel = label("Voice")
         voiceLabel.textColor = Palette.guideText
         voiceSwitch.onTintColor = Palette.guideAction
+        // The off track is the outline colour, which meets 3:1 on the guidance canvas.
+        voiceSwitch.backgroundColor = Palette.outline
+        voiceSwitch.layer.cornerRadius = voiceSwitch.intrinsicContentSize.height / 2
         voiceSwitch.isOn = trip.voiceOn
         voiceSwitch.accessibilityLabel = "Voice"
         voiceSwitch.addAction(UIAction { [unowned self] _ in toggleVoice() }, for: .valueChanged)
@@ -899,35 +920,59 @@ final class GuideController: UIViewController {
         stopConfig.cornerStyle = .capsule
         stopConfig.baseBackgroundColor = Palette.guidePanel
         stopConfig.baseForegroundColor = Palette.guideInk
+        stopConfig.background.strokeColor = Palette.guideStopEdge
+        stopConfig.background.strokeWidth = 2
         stopButton = UIButton(configuration: stopConfig, primaryAction: UIAction { [unowned self] _ in stop() })
         stopButton.accessibilityIdentifier = "stop"
         stopButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
-        let controls = UIStackView(arrangedSubviews: [voiceLabel, voiceSwitch, UIView(), stopButton])
+        let voiceRow = UIStackView(arrangedSubviews: [voiceLabel, voiceSwitch, UIView()])
+        voiceRow.spacing = 12
+        voiceRow.alignment = .center
+        controls.addArrangedSubview(voiceRow)
+        controls.addArrangedSubview(stopButton)
         controls.spacing = 12
         controls.alignment = .center
-        let trip = stack([eta, remaining, arrival, controls], spacing: 8)
+        info.axis = .vertical
+        info.spacing = 8
+        for v in [eta, remaining, arrival] { info.addArrangedSubview(v) }
+        let trip = stack([info, controls], spacing: 8)
         trip.isLayoutMarginsRelativeArrangement = true
         trip.layoutMargins = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
-        for v in [panel, map, bannerBox, trip] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+        // The manoeuvre panel and the trip block each scroll when large text makes them taller than
+        // the space they have, so nothing truncates and Stop stays reachable. At normal sizes each
+        // is exactly as tall as its content, and the map takes what is left.
+        let tripHeight = fit(trip, in: tripScroll, priority: 745)
+        flow.axis = .vertical
+        flow.addArrangedSubview(panel)
+        let panelHeight = fit(flow, in: panelScroll, priority: 740)
+        _ = (tripHeight, panelHeight)
+        for v in [panelScroll, map, bannerBox, tripScroll] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
         tripStack = trip
         let g = view.safeAreaLayoutGuide
+        let mapRoom = map.heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
         portrait = [
-            panel.topAnchor.constraint(equalTo: view.topAnchor), panel.leadingAnchor.constraint(equalTo: view.leadingAnchor), panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            map.topAnchor.constraint(equalTo: panel.bottomAnchor), map.leadingAnchor.constraint(equalTo: view.leadingAnchor), map.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            map.bottomAnchor.constraint(equalTo: trip.topAnchor),
-            trip.leadingAnchor.constraint(equalTo: g.leadingAnchor), trip.trailingAnchor.constraint(equalTo: g.trailingAnchor), trip.bottomAnchor.constraint(equalTo: g.bottomAnchor),
+            panelScroll.topAnchor.constraint(equalTo: view.topAnchor), panelScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), panelScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            map.topAnchor.constraint(equalTo: panelScroll.bottomAnchor), map.leadingAnchor.constraint(equalTo: view.leadingAnchor), map.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            map.bottomAnchor.constraint(equalTo: tripScroll.topAnchor), mapRoom,
+            tripScroll.leadingAnchor.constraint(equalTo: g.leadingAnchor), tripScroll.trailingAnchor.constraint(equalTo: g.trailingAnchor), tripScroll.bottomAnchor.constraint(equalTo: g.bottomAnchor),
         ]
         landscape = [
-            panel.topAnchor.constraint(equalTo: view.topAnchor), panel.leadingAnchor.constraint(equalTo: view.leadingAnchor), panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            panel.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.55),
-            map.topAnchor.constraint(equalTo: view.topAnchor), map.leadingAnchor.constraint(equalTo: panel.trailingAnchor), map.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            map.bottomAnchor.constraint(equalTo: trip.topAnchor),
-            trip.leadingAnchor.constraint(equalTo: panel.trailingAnchor), trip.trailingAnchor.constraint(equalTo: g.trailingAnchor), trip.bottomAnchor.constraint(equalTo: g.bottomAnchor),
+            panelScroll.topAnchor.constraint(equalTo: view.topAnchor), panelScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), panelScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            panelScroll.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.55),
+            map.topAnchor.constraint(equalTo: view.topAnchor), map.leadingAnchor.constraint(equalTo: panelScroll.trailingAnchor), map.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            map.bottomAnchor.constraint(equalTo: tripScroll.topAnchor), mapRoom,
+            tripScroll.leadingAnchor.constraint(equalTo: panelScroll.trailingAnchor), tripScroll.trailingAnchor.constraint(equalTo: g.trailingAnchor), tripScroll.bottomAnchor.constraint(equalTo: g.bottomAnchor),
         ]
-        NSLayoutConstraint.activate([
+        bannerOverMap = [
             bannerBox.topAnchor.constraint(equalTo: map.topAnchor, constant: 12), bannerBox.centerXAnchor.constraint(equalTo: map.centerXAnchor),
             bannerBox.leadingAnchor.constraint(greaterThanOrEqualTo: map.leadingAnchor, constant: 16), bannerBox.trailingAnchor.constraint(lessThanOrEqualTo: map.trailingAnchor, constant: -16),
-        ])
+        ]
+        bannerInFlow = [
+            bannerBox.topAnchor.constraint(equalTo: bannerHolder.topAnchor, constant: 12), bannerBox.bottomAnchor.constraint(equalTo: bannerHolder.bottomAnchor),
+            bannerBox.leadingAnchor.constraint(equalTo: bannerHolder.leadingAnchor, constant: 16), bannerBox.trailingAnchor.constraint(equalTo: bannerHolder.trailingAnchor, constant: -16),
+        ]
+        bannerHolder.isHidden = true
+        NSLayoutConstraint.activate(bannerOverMap)
         let steps = self.trip.info["steps"] as? [[String: Any]] ?? []
         let first = steps.first
         glyph.show(glyphFor(first?["type"] as? Int, roundaboutExit: first?["roundaboutExit"] as? Int), colour: Palette.guideArrow)
@@ -960,7 +1005,56 @@ final class GuideController: UIViewController {
         ]
     }
 
+    /// Put a block in a scroll view that is as tall as the block unless something above or below it needs the room.
+    /// The preference stays below a label's own resistance to compression (750), so text is never squeezed to fit.
+    private func fit(_ block: UIView, in scroll: UIScrollView, priority: Float) -> NSLayoutConstraint {
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.alwaysBounceVertical = false
+        scroll.showsVerticalScrollIndicator = false
+        block.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(block)
+        let height = scroll.heightAnchor.constraint(equalTo: block.heightAnchor)
+        height.priority = UILayoutPriority(priority)
+        NSLayoutConstraint.activate([
+            block.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), block.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            block.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor), block.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+            height,
+        ])
+        return height
+    }
+
     private var tripStack: UIStackView!
+
+    /// At accessibility sizes the panel, any banner and the arrival time scroll together, and only
+    /// Voice and Stop are pinned, so Stop stays in view and nothing is squeezed. Otherwise the banner
+    /// floats over the map and the arrival time sits under it.
+    private func arrange(big: Bool) {
+        bigFlow = big
+        if big {
+            tripStack.removeArrangedSubview(info)
+            info.removeFromSuperview()
+            info.isLayoutMarginsRelativeArrangement = true
+            info.layoutMargins = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
+            NSLayoutConstraint.deactivate(bannerOverMap)
+            bannerBox.removeFromSuperview()
+            bannerBox.translatesAutoresizingMaskIntoConstraints = false
+            bannerHolder.addSubview(bannerBox)
+            NSLayoutConstraint.activate(bannerInFlow)
+            flow.addArrangedSubview(bannerHolder)
+            flow.addArrangedSubview(info)
+        } else {
+            flow.removeArrangedSubview(bannerHolder)
+            bannerHolder.removeFromSuperview()
+            flow.removeArrangedSubview(info)
+            info.removeFromSuperview()
+            NSLayoutConstraint.deactivate(bannerInFlow)
+            bannerBox.removeFromSuperview()
+            view.addSubview(bannerBox)
+            NSLayoutConstraint.activate(bannerOverMap)
+            info.isLayoutMarginsRelativeArrangement = false
+            tripStack.insertArrangedSubview(info, at: 0)
+        }
+    }
     private var observers: [NSObjectProtocol] = []
 
     deinit {
@@ -973,7 +1067,14 @@ final class GuideController: UIViewController {
         let size = view.bounds.size
         let next: Shape = (size.width > size.height) ? .columns : .single
         let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if big != bigFlow { arrange(big: big) }
         setFonts(sizes(size))
+        // At accessibility sizes in portrait the glyph stacks above the distance, so the text has the full width.
+        // At accessibility sizes Voice sits above a full-width Stop, so neither is squeezed.
+        controls.axis = big ? .vertical : .horizontal
+        controls.alignment = big ? .fill : .center
+        head.axis = big && next == .single ? .vertical : .horizontal
+        head.alignment = big && next == .single ? .leading : .center
         // At accessibility sizes the map repeats nothing essential, so it goes first.
         map.isHidden = big || (next == .single && size.height < 640)
         if shape != next {
@@ -1030,6 +1131,7 @@ final class GuideController: UIViewController {
     private func showBanner(_ text: String) {
         banner.text = text
         bannerBox.isHidden = text.isEmpty
+        bannerHolder.isHidden = text.isEmpty
     }
 
     private func setThen(_ step: Int, _ next: [String: Any]?) {

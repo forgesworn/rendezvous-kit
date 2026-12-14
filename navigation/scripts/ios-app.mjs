@@ -3,13 +3,19 @@
 // the source of Navigate.xcodeproj; when XcodeGen is installed the project is
 // regenerated from it first, so the committed copy stays current.
 //
-//   node navigation/scripts/ios-app.mjs [--service URL] [--check]
+//   node navigation/scripts/ios-app.mjs [--service URL] [--check [--gallery]]
 //
 // --service sets the routing and data service (default the ForgeSworn one).
 // Without --check it builds for iPhone, unsigned. --check runs the UI test on
 // the booted simulator IOS_SIMULATOR names, and only that one: it drives the
 // app from search to arrival against a mocked service on this Mac, then
 // checks everything the service received. It removes the app afterwards.
+// With --gallery it then runs GalleryTests: every design state, built by the
+// app from fixture bytes given to the real core (debug builds only), in each
+// orientation, appearance and text size, with an accessibility audit of each.
+// IOS_SIMULATOR_IPAD names a booted iPad simulator to repeat the walk on;
+// GALLERY_DEVICES (iphone, ipad) narrows it, and GALLERY_STATES, _ORIENTS, _MODES and _SIZES
+// narrow what is photographed.
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -19,14 +25,17 @@ import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
 import { bayDrives, castle, senedd } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
+import { galleryFixtures } from './gallery-fixtures.mjs'
 
 const here = fileURLToPath(new URL('..', import.meta.url))
 const ios = resolve(here, 'native/ios')
 const out = resolve(here, 'native/build/ios-app')
 const args = process.argv.slice(2)
 const check = args.includes('--check')
+const gallery = args.includes('--gallery')
+if (gallery && !check) throw Error('--gallery runs only with --check')
 const named = args.indexOf('--service') >= 0 ? args[args.indexOf('--service') + 1] : undefined
-if (args.length !== Number(check) + (named === undefined ? 0 : 2)) throw Error('usage: ios-app.mjs [--service URL] [--check]')
+if (args.length !== Number(check) + Number(gallery) + (named === undefined ? 0 : 2)) throw Error('usage: ios-app.mjs [--service URL] [--check [--gallery]]')
 if (check && named) throw Error('--check uses its own mocked service')
 const BUNDLE = 'dev.forgesworn.navigation.placeholder'
 const sim = process.env.IOS_SIMULATOR
@@ -95,18 +104,21 @@ writeFileSync(join(out, 'track.json'), JSON.stringify({
 const shots = join(out, 'screens')
 mkdirSync(shots, { recursive: true })
 
+const ipad = process.env.IOS_SIMULATOR_IPAD
+const bootedSimulators = check ? execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' }) : ''
+if (check && gallery && ipad && !bootedSimulators.includes(ipad)) throw Error('Simulator ' + ipad + ' is not booted')
 const simctl = (...argv) => { try { execFileSync('xcrun', ['simctl', ...argv], { stdio: 'ignore' }) } catch {} }
 simctl('uninstall', sim, BUNDLE)
 simctl('privacy', sim, 'reset', 'all', BUNDLE)
 simctl('ui', sim, 'appearance', 'light')
 // The simulator keeps the last position it was given, from an earlier run.
 simctl('location', sim, 'clear')
-try {
-  // Asynchronous, so the mocked service keeps answering while the test runs.
-  const log = await new Promise((done, fail) => {
-    const child = spawn('xcodebuild', ['test', ...xcodebuild, '-destination', 'id=' + sim], {
+// Asynchronous, so the mocked service keeps answering while a test runs.
+const runTests = (only, destination, extra = {}) => new Promise((done, fail) => {
+    const child = spawn('xcodebuild', ['test', ...xcodebuild, '-only-testing:NavigateUITests/' + only, '-destination', 'id=' + destination], {
       env: {
         ...process.env,
+        ...extra,
         TEST_RUNNER_NAV_MOCK: 'http://127.0.0.1:' + server.address().port + '/',
         TEST_RUNNER_NAV_TO: `${senedd.lat},${senedd.lon}`,
         TEST_RUNNER_NAV_FROM: `${castle.lat},${castle.lon}`,
@@ -118,7 +130,50 @@ try {
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (text += chunk))
     child.on('error', fail)
     child.on('close', (status) => done({ status, text }))
-  })
+})
+// ---------- Design gallery (--gallery) ----------
+async function runGallery() {
+  const calling = calls.length
+  const fixtures = join(out, 'gallery.json')
+  writeFileSync(fixtures, JSON.stringify(galleryFixtures()))
+  const wanted = (process.env.GALLERY_DEVICES ?? 'iphone,ipad').split(',')
+  for (const [device, id] of [['iphone', sim], ...(ipad ? [['ipad', ipad]] : [])].filter(([device]) => wanted.includes(device))) {
+    const dir = join(out, 'gallery')
+    mkdirSync(dir, { recursive: true })
+    simctl('privacy', id, 'reset', 'all', BUNDLE)
+    // One walk per appearance, each with its own audit file. This simulator ignores a change of system
+    // appearance, so the app is asked for dark on its own window.
+    const shots = []
+    const audits = []
+    let failed = null
+    for (const mode of (process.env.GALLERY_MODES ?? 'light,dark').split(',')) {
+      const walk = await runTests('GalleryTests/testGallery', id, {
+        TEST_RUNNER_NAV_GALLERY: fixtures,
+        TEST_RUNNER_NAV_GALLERY_OUT: dir,
+        TEST_RUNNER_NAV_GALLERY_DEVICE: device,
+        TEST_RUNNER_GALLERY_MODES: mode,
+        ...Object.fromEntries(['GALLERY_STATES', 'GALLERY_ORIENTS', 'GALLERY_SIZES', 'GALLERY_AUDIT'].filter((k) => process.env[k]).map((k) => ['TEST_RUNNER_' + k, process.env[k]])),
+      })
+      writeFileSync(join(out, 'gallery-' + device + '-' + mode + '.log'), walk.text)
+      shots.push(...walk.text.split('\n').filter((l) => l.startsWith('  gallery ')).map((l) => l.slice(10)))
+      const audit = readFileSync(join(dir, 'audit-' + device + '-' + mode + '.txt'), 'utf8')
+      audits.push([mode, audit.startsWith('Every')])
+      if (walk.status !== 0 && !failed) failed = 'The gallery test failed in ' + mode + ' (see native/build/ios-app/gallery-' + device + '-' + mode + '.log and gallery/audit-' + device + '-' + mode + '.txt)'
+    }
+    // A shot must be the shape its name says: a tall "landscape" shot is a fault in the walk.
+    for (const file of shots) {
+      const bytes = readFileSync(join(dir, file))
+      assert.equal(bytes.readUInt32BE(16) > bytes.readUInt32BE(20), file.includes('-landscape-'), file + ' is not the shape its name says')
+    }
+    console.log('Gallery (' + device + '): ' + shots.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; audit: ' + audits.map(([mode, ok]) => mode + (ok ? ' every shot passes' : ' issues in audit-' + device + '-' + mode + '.txt')).join(', '))
+    for (const file of shots) console.log('  ' + file)
+    if (failed) throw Error(failed)
+  }
+  assert.equal(calls.length, calling, 'The gallery sent nothing to the service')
+}
+
+try {
+  const log = await runTests('FlowTests', sim)
   writeFileSync(join(out, 'test.log'), log.text)
   const lines = log.text.split('\n')
   for (const line of lines) if (line.startsWith('  ok  ')) console.log(line)
@@ -145,6 +200,7 @@ try {
   }, 'Only fixed headers are sent')
   assert.equal(Number(length), Buffer.byteLength(sent[0].body))
   console.log('  ok  the request carries only the two points, and every header is a fixed value')
+  if (gallery) await runGallery()
   console.log('iOS app check: passes on simulator ' + sim)
 } finally {
   simctl('uninstall', sim, BUNDLE)

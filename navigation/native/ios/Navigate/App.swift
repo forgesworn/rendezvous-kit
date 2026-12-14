@@ -24,6 +24,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         self.window = window
+        #if DEBUG
+        Gallery.run(trip, navigation)
+        #endif
     }
 }
 
@@ -159,7 +162,8 @@ final class ConsentSheet: UIViewController {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .pageSheet
         if let sheet = sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            // Large text needs the whole height, so the sheet opens at the large detent alone.
+            sheet.detents = UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory ? [.large()] : [.medium(), .large()]
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
@@ -190,24 +194,38 @@ final class ConsentSheet: UIViewController {
         verb.accessibilityIdentifier = "consent-yes"
         let buttons = UIStackView(arrangedSubviews: [notNow, verb])
         buttons.spacing = 12
-        buttons.distribution = .fillEqually
         buttons.translatesAutoresizingMaskIntoConstraints = false
+        // At accessibility sizes the buttons stack at full width and scroll with the text, so neither is
+        // cramped, and each label stays whole. Otherwise they sit side by side, pinned under the text.
+        let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if big {
+            buttons.axis = .vertical
+            buttons.distribution = .fill
+            body.addArrangedSubview(buttons)
+            body.setCustomSpacing(24, after: body.arrangedSubviews[body.arrangedSubviews.count - 2])
+        } else {
+            buttons.distribution = .fillEqually
+        }
         view.addSubview(scroll)
-        view.addSubview(buttons)
+        if !big { view.addSubview(buttons) }
         scroll.addSubview(body)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.topAnchor, constant: 28),
             scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
             scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: big ? view.safeAreaLayoutGuide.bottomAnchor : buttons.topAnchor, constant: big ? 0 : -12),
             body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             body.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
-            buttons.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            buttons.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            buttons.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
+        if !big {
+            NSLayoutConstraint.activate([
+                buttons.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+                buttons.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+                buttons.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            ])
+        }
     }
 
     private func answer(_ value: Bool) {
