@@ -618,7 +618,7 @@
   border: 2px solid #157355;
   border-radius: 50%;
 }
-#regional-trip li > :is(span,button) {
+#regional-trip li > :is(span, button) {
   display: block;
   text-align: left;
   padding: 7px 0;
@@ -629,4 +629,186 @@
 }
 #regional-trip li button:hover {
   text-decoration: underline;
+}
+#solo .solo-tools {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+#solo .solo-tools button {
+  font-size: 13px;
+  padding-inline: 4px;
+}
+#solo #add-stop,
+#stop-order button,
+#road-legs button {
+  color: #145a41;
+  background: #e3eddf;
+  font-weight: 650;
+  border-radius: 10px;
+  min-height: 42px;
+  padding: 6px 10px;
+}
+#solo .endpoint label[for^='via-'] span,
+.solo-pin.stop-pin {
+  background: #17694f;
+}
+#stops .endpoint input {
+  min-width: 0;
+  flex: 1;
+  width: 100%;
+  height: 46px;
+  padding-inline: 9px;
+  font-size: 16px;
+}
+#stops .waypoint {
+  margin: 8px 0;
+}
+.stop-actions {
+  margin: 4px -48px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: flex-end;
+}
+#stops .stop-actions button {
+  color: #185b40;
+  min-width: 40px;
+  min-height: 40px;
+  background: #f0f1ea;
+  border-radius: 10px;
+  font-size: 18px;
+}
+#stops .stop-actions button:last-child {
+  color: #913c24;
+}
+#stops .stop-actions label {
+  margin: 0 auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+#stops .stop-actions select {
+  color: #214b3f;
+  font-weight: 600;
+  border: 0;
+  background: #edf3eb;
+  border-radius: 9px;
+  font-size: 13px;
+  height: 40px;
+  padding: 0 4px;
+  width: 85px;
+}
+#solo .endpoints:has(.waypoint:not([hidden])) #reverse {
+  top: 1px;
+}
+#stop-order {
+  margin-top: 10px;
+}
+#stop-order button {
+  font-size: 13px;
+  width: 100%;
+}
+#order-result:not(:empty) {
+  margin: 8px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#order-result:empty {
+  display: none;
+}
+#road-legs {
+  padding: 0;
+  margin: 14px 0;
+  list-style: none;
+}
+#road-legs li {
+  position: relative;
+  border-left: 2px solid #96b2a3;
+  padding: 0 0 16px 18px;
+  margin-left: 6px;
+  font-size: 14px;
+}
+#road-legs li::before {
+  content: '';
+  position: absolute;
+  left: -6px;
+  top: 3px;
+  width: 10px;
+  height: 10px;
+  background: #18674c;
+  border-radius: 50%;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #18674c;
+  box-sizing: border-box;
+}
+#road-legs li:last-child {
+  border-color: transparent;
+  padding-bottom: 0;
+}
+#road-legs strong,
+#road-legs small {
+  display: block;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#road-legs small {
+  font-size: 13px;
+  margin-top: 3px;
+  color: var(--muted);
+}
+#road-legs div {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+#road-legs select {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  max-width: 100%;
+  margin-top: 6px;
+  display: block;
+  width: 100%;
+  font-size: 14px;
+  padding: 0 5px;
+  height: 42px;
+  color: var(--ink);
+  background: #fff;
+}
+#road-legs button {
+  font-size: 13px;
+}
+@media (max-width: 375px) {
+  #solo .solo-tools button {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+  #solo #add-stop {
+    padding: 5px;
+  }
+  #stops .stop-actions {
+    gap: 3px;
+  }
+  #stops .stop-actions button {
+    min-width: 36px;
+  }
+  #stops .stop-actions select {
+    width: 74px;
+  }
+}
+#road-legs .leg-menu {
+  overflow: hidden;
+  padding: 4px;
+  margin: 2px -4px -4px;
+}
+#road-legs .leg-menu select {
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -10,7 +10,8 @@ import { routerAvailable } from './recovery.js'
 import { accessNote } from './guidance.js'
 import { chooseAccess, selectedPoint, venueOutline } from './entrances.js'
 import { journeyChoices } from './choices.js'
-import { openJourney } from './journey.js'
+import { openJourney, openItinerary } from './journey.js'
+import { stopEditor, fasterOrder, roadParts, combineParts, showParts } from './stops.js'
 import { directionArrow, drawWalk, scheduledTime } from './trips.js'
 
 const $ = (id) => document.getElementById(id)
@@ -29,15 +30,112 @@ const clock = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
 })
 
-/** A personal trip owns only its two endpoints, route comparisons and map layers.
+/** A personal trip owns its stops, route comparisons and map layers.
  * No solo field, coordinate or route enters a group session or URL.
  */
 export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   const offline = new OfflineEngine()
   const layers = L.featureGroup()
-  const fields = [$('from'), $('to')]
+  const editor = stopEditor(moveStop, retime)
+  const fields = [$('from'), $('to'), ...editor.fields]
   const status = $('solo-status')
+  // The first two slots stay bound to A and B. Stops occupy subsequent slots.
   const ends = [null, null]
+  const ordered = () => [ends[0], ...ends.slice(2), ends[1]]
+  const stays = () => editor.stays(ends.length - 2)
+  const points = () => ordered().map(selectedPoint)
+  let orderRequest, proposal
+  function cancelOrder() {
+    orderRequest?.abort()
+    orderRequest = proposal = undefined
+    $('order-result').textContent = ''
+    $('apply-order').hidden = true
+    $('optimise').disabled = false
+  }
+  function replaceStops(rows) {
+    boxes.forEach((b) => b.cancel())
+    invalidate()
+    editor.write(rows)
+    ends.splice(2, ends.length - 2, ...rows.map((row) => row.point))
+    target = ends.findIndex((point) => !point)
+    if (target < 0) target = 1
+    paint()
+  }
+  function moveStop(index, delta) {
+    const rows = editor.read(ends)
+    if (!delta) rows.splice(index, 1)
+    else rows.splice(index + delta, 0, rows.splice(index, 1)[0])
+    replaceStops(rows)
+    const focus = delta ? fields[index + delta + 2] : $('add-stop')
+    focus.focus({ preventScroll: true })
+  }
+  $('add-stop').onclick = () => {
+    if (!active || picking || ends.length >= fields.length) return
+    replaceStops([...editor.read(ends), { point: null }])
+    const field = fields[ends.length - 1]
+    field.focus({ preventScroll: true })
+    field.scrollIntoView({ block: 'nearest' })
+  }
+  $('optimise').onclick = async () => {
+    if (loading || orderRequest || ends.length < 4 || !ends.every(Boolean)) return
+    const token = revision,
+      selectedMode = mode
+    const result = $('order-result')
+    cancelOrder()
+    const job = new AbortController()
+    orderRequest = job
+    $('optimise').disabled = true
+    try {
+      const url = endpoint('valhalla')
+      if (
+        !(await permission(
+          'Compare stop orders?',
+          url.host +
+            ' will receive all ' +
+            ends.length +
+            ' points, your IP and ' +
+            mode +
+            ' mode in one road time request. Stop names and times stay here. Nothing moves unless you choose the suggested order.',
+        ))
+      )
+        return
+      if (job.signal.aborted || token !== revision || mode !== selectedMode) return
+      result.textContent = 'Checking travel times…'
+      const choice = await fasterOrder(liveEngine(url, null), points(), selectedMode, job.signal)
+      if (job.signal.aborted || token !== revision || mode !== selectedMode) return
+      if (!choice) {
+        result.textContent = 'No complete order found for this mode.'
+        return
+      }
+      if (choice.saving < 60) {
+        result.textContent = 'No order saves a full minute for this mode.'
+        return
+      }
+      proposal = choice.order
+      const text = Number.isFinite(choice.saving)
+        ? 'Could save about ' + duration(Math.round(choice.saving / 60))
+        : 'An order with a route for every leg'
+      result.textContent =
+        text +
+        ' · ' +
+        proposal.map((i) => ends[i + 2].name).join(' → ') +
+        '. Check routes again after changing the order.'
+      $('apply-order').hidden = false
+    } catch {
+      if (!job.signal.aborted) result.textContent = 'Could not compare stop orders. Try again later.'
+    } finally {
+      if (orderRequest === job) {
+        orderRequest = undefined
+        $('optimise').disabled = false
+      }
+    }
+  }
+  $('apply-order').onclick = () => {
+    if (!proposal) return
+    const rows = editor.read(ends)
+    replaceStops(proposal.map((i) => rows[i]))
+    $('get-routes').focus()
+  }
   let active = false,
     target = 0,
     viewing = -1,
@@ -66,12 +164,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     placeField(field, $(field.id + '-list'), status, {
       hint: 'Search a place or tap the map.',
       near: () =>
-        ends[1 - i] ||
+        (i < 2 ? ends[1 - i] : (ends[i === 2 ? 0 : i - 1] ?? ends[1])) ||
         (map.getZoom() >= 9 ? { lat: map.getCenter().lat, lon: map.getCenter().wrap().lng } : null),
       select: (point) => choose(i, chooseAccess(point)),
       change() {
         target = i
-        boxes[1 - i].cancel()
+        boxes.forEach((box, j) => {
+          if (i !== j) box.cancel()
+        })
         ends[i] = null
         invalidate()
         paint(false)
@@ -81,11 +181,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   fields.forEach((field, i) => {
     field.onfocus = () => {
       target = i
-      boxes[1 - i].cancel()
+      boxes.forEach((box, j) => {
+        if (i !== j) box.cancel()
+      })
       field.select()
     }
   })
   function invalidate() {
+    cancelOrder()
     clearTransit()
     viewing = -1
     revision++
@@ -102,10 +205,12 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     invalidate()
     ends[i] = point
     fields[i].value = point.name
-    target = 1 - i
+    target = ends.findIndex((point) => !point)
+    if (target < 0) target = i === 1 ? 0 : 1
     paint()
     if (!ends[target]) fields[target].focus({ preventScroll: true })
-    else $('sheet').scrollTop = 0
+    else if (ends.length === 2) $('sheet').scrollTop = 0
+    else $('travel-modes').scrollIntoView({ block: 'nearest' })
   }
   function pin(lat, lon, name, i = target) {
     if (picking) return
@@ -121,7 +226,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       trip && !trip.ferry && Number.isFinite(date.getTime())
         ? (roads ? 'Leave by ' : 'Approx. departure ') +
           clock.format(date.getTime() - total(trip) * 60000) +
-          (gaps(trip)?.some(Boolean) ? ' · Allow extra time for access.' : '')
+          (trip.hasGap || gaps(trip)?.some(Boolean) ? ' · Allow extra time for access.' : '')
         : ''
   }
   $('solo-time').onchange = () => {
@@ -129,7 +234,10 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       clearTransit()
       paint(false)
       status.textContent = 'Arrival time changed. Choose Transit to check the new time.'
-    } else arrive()
+    } else {
+      arrive()
+      renderParts()
+    }
   }
   function coords(lat, lon) {
     return [lat, unwrapLongitude(lon, ends[0]?.lon ?? lon)]
@@ -282,6 +390,41 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     badges.sort((a, b) => Number(b.path === trip) - Number(a.path === trip))
     positionBadges()
   }
+  function drawPart(trip, points) {
+    const path = trip.journey ? trip.journey.path.map(([lat, lon]) => coords(lat, lon)) : points
+    const colour = colours[mode]
+    if (trip.journey) {
+      if (ends.length === 2) compare(trip)
+      L.polyline(path, { color: 'white', weight: 10, opacity: 0.95, interactive: false }).addTo(layers)
+      for (const i of [0, 1]) {
+        const walk = i ? trip.journey.walk : trip.journey.firstWalk
+        if (walk)
+          drawWalk(
+            layers,
+            walk.path.map(([lat, lon]) => coords(lat, lon)),
+            i === 0,
+          )
+        const snap = path[i ? path.length - 1 : 0]
+        if (gaps(trip)[i])
+          L.polyline([points[i], snap], {
+            color: colour,
+            dashArray: '3 6',
+            weight: 3,
+            interactive: false,
+          }).addTo(layers)
+      }
+    }
+    L.polyline(path, {
+      className: trip.journey ? 'solo-road' : 'solo-estimate',
+      interactive: options[mode]?.length > 1,
+      bubblingMouseEvents: false,
+      color: colour,
+      weight: trip.journey ? 6 : 4,
+      dashArray: trip.journey ? null : '6 8',
+    }).addTo(layers)
+    if (trip.journey && (ends.length > 2 || options[mode]?.length === 1))
+      directionArrow(map, layers, path.slice(Math.floor((path.length - 2) / 2)), colour, 'turn-arrow')
+  }
   function draw(trip) {
     leaders.clearLayers()
     doorMarkers.length = 0
@@ -298,50 +441,25 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       )
       renderTransit(stages)
     } else if (trip) {
-      const path = trip.journey ? trip.journey.path.map(([lat, lon]) => coords(lat, lon)) : points
-      const colour = colours[mode]
-      if (trip.journey) {
-        compare(trip)
-        L.polyline(path, { color: 'white', weight: 10, opacity: 0.95, interactive: false }).addTo(layers)
-        for (const i of [0, 1]) {
-          const walk = i ? trip.journey.walk : trip.journey.firstWalk
-          if (walk)
-            drawWalk(
-              layers,
-              walk.path.map(([lat, lon]) => coords(lat, lon)),
-              i === 0,
-            )
-          const snap = path[i ? path.length - 1 : 0]
-          if (gaps(trip)[i])
-            L.polyline([points[i], snap], {
-              color: colour,
-              dashArray: '3 6',
-              weight: 3,
-              interactive: false,
-            }).addTo(layers)
-        }
-      }
-      L.polyline(path, {
-        className: trip.journey ? 'solo-road' : 'solo-estimate',
-        interactive: options[mode]?.length > 1,
-        bubblingMouseEvents: false,
-        color: colour,
-        weight: trip.journey ? 6 : 4,
-        dashArray: trip.journey ? null : '6 8',
-      }).addTo(layers)
-      if (trip.journey && options[mode]?.length === 1)
-        directionArrow(map, layers, path.slice(Math.floor((path.length - 2) / 2)), colour, 'turn-arrow')
+      if (trip.parts) {
+        const pins = ordered().map((p) => coords(p.lat, p.lon))
+        trip.parts.forEach(({ selected }, i) => drawPart(selected, pins.slice(i, i + 2)))
+      } else drawPart(trip, points)
     }
     points.forEach((p, i) => {
       if (!p) return
-      const icon = L.divIcon({ className: 'solo-pin', iconSize: [32, 32], html: i ? 'B' : 'A' })
+      const icon = L.divIcon({
+        className: i >= 2 ? 'solo-pin stop-pin' : 'solo-pin',
+        iconSize: [32, 32],
+        html: i >= 2 ? String(i - 1) : i ? 'B' : 'A',
+      })
       const pinMarker = L.marker(p, {
         icon,
         draggable: true,
         title: selectedPoint(ends[i]).name,
-        alt: i ? 'Destination' : 'Start',
+        alt: i >= 2 ? 'Stop ' + (i - 1) : i ? 'Destination' : 'Start',
       }).addTo(layers)
-      pinMarker.getElement()?.classList.toggle('finish', !!i)
+      pinMarker.getElement()?.classList.toggle('finish', i === 1)
       pinMarker.on('dragend', () => {
         const ll = pinMarker.getLatLng().wrap()
         pin(ll.lat, ll.lng, undefined, i)
@@ -371,7 +489,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     const i = viewing
     viewing = -1
     paint()
-    if (i !== -1) $((i ? 'to' : 'from') + '-view').focus({ preventScroll: true })
+    if (i !== -1) $(fields[i].id + '-view').focus({ preventScroll: true })
   }
   $('access-done').onclick = finishView
   const doors = fields.map((field, i) => {
@@ -491,13 +609,51 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
     spreadDoors()
   }
+  function retime() {
+    for (const m of modes) if (trips[m]?.parts) trips[m] = combineParts(trips[m].parts, stays())
+    paint(false)
+  }
+  function renderParts() {
+    const trip = trips[mode]
+    showParts(trip, trip?.parts ? points() : [], stays(), {
+      duration,
+      distance,
+      open: openPart,
+      choose(i, choice) {
+        trip.parts[i].selected = choice
+        retime()
+        fit()
+      },
+      zoom(i) {
+        const path = trip.parts[i].selected.journey.path.map(([lat, lon]) => coords(lat, lon))
+        map.fitBounds(path, { padding: [42, 42], maxZoom: 17, animate: false })
+      },
+    })
+  }
   function paint(refit = true) {
     doors.forEach((render) => render())
     const ready = ends.every(Boolean)
-    if (ready && !roads) for (const m of modes) trips[m] = offline.measure(...ends, m)
+    const multi = ends.length > 2
+    if (ready && !roads) {
+      const pins = ordered()
+      for (const m of modes) {
+        if (!multi) trips[m] = offline.measure(...ends, m)
+        else
+          trips[m] = combineParts(
+            pins.slice(1).map((p, i) => ({ selected: offline.measure(pins[i], p, m) })),
+            stays(),
+          )
+      }
+    }
     const trip = trips[mode]
-    const same = ready && !roads && trip.distanceKm < 0.01
-    transitButton.hidden = !ready || same || !ends.every(regional)
+    const same =
+      ready &&
+      !roads &&
+      (multi ? trip.parts.some((p) => p.selected.distanceKm < 0.01) : trip.distanceKm < 0.01)
+    const navigable = !!trip?.journey || !!(roads && trip?.parts)
+    $('stop-order').hidden = ends.length < 4 || !ready || same || viewing !== -1
+    $('optimise').disabled = loading || !!orderRequest
+    transitButton.hidden = multi || !ready || same || !ends.every(regional)
     transitButton.disabled = loading || !!transitRequest
     transitButton.setAttribute('aria-pressed', String(!!selectedPlan))
     transitButton.querySelector('strong').textContent = selectedPlan
@@ -520,14 +676,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : '—'
     }
     renderChoices()
-    $('get-routes').hidden = !!trip?.journey
+    $('get-routes').hidden = navigable
     $('get-routes').disabled = !ready || same || loading
     $('get-routes').textContent = loading
       ? 'Checking routes…'
       : roads
         ? 'Try routes again'
         : 'Compare road routes'
-    $('start-trip').hidden = !trip?.journey
+    $('start-trip').hidden = !navigable
     $('solo-arrival').hidden = !ready || !trip || trip.ferry || same
     $('use-place').hidden = !ends[1] || !!ends[1].personal || !canMeet()
     if (!basemap.live())
@@ -538,11 +694,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : basemap.area()
             ? 'Offline streets'
             : 'On this device'
-    $('map-open').hidden = !trip?.journey
+    $('map-open').hidden = !navigable
     $('solo-summary').textContent = !ready
-      ? target
-        ? 'Choose a destination'
-        : 'Choose a starting point'
+      ? target >= 2
+        ? 'Choose stop ' + (target - 1)
+        : target
+          ? 'Choose a destination'
+          : 'Choose a starting point'
       : !trip
         ? title + ' unavailable'
         : (roads
@@ -551,14 +709,24 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           ' · ' +
           note
     status.textContent = !ready
-      ? 'Choose two places or tap the map.'
+      ? multi
+        ? 'Choose a place for each stop or tap the map.'
+        : 'Choose two places or tap the map.'
       : same
-        ? 'Choose two different points.'
+        ? multi
+          ? 'Consecutive points need to be at least 10 m apart.'
+          : 'Choose two different points.'
         : !roads
           ? 'Straight-line estimates · Roads and barriers excluded.'
           : !trip
             ? 'No route for this mode. Choose another or try again.'
             : 'Road route · ' + distance(trip.distanceKm) + ' · No live traffic.'
+    if (multi && ready && trip && !same) {
+      status.textContent +=
+        ' ' +
+        (trip.waiting ? 'Includes ' + duration(trip.waiting) + ' at stops.' : 'No time added at stops.') +
+        (trip.hasGap ? ' Allow extra time for access.' : '')
+    }
     if (trip?.warnings?.includes('Toll')) status.textContent += ' Includes a toll.'
     if (trip?.warnings?.includes('Rough surface')) status.textContent += ' Some surfaces may be rough.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
@@ -597,7 +765,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       const selected = point.access[point.entry]
       $('map-open').hidden = true
       $('solo-summary').textContent =
-        (picking ? '' : (viewing ? 'B' : 'A') + ' · ') + (selected.title || selected.label)
+        (picking ? '' : (viewing >= 2 ? 'Stop ' + (viewing - 1) : viewing ? 'B' : 'A') + ' · ') +
+        (selected.title || selected.label)
       status.textContent =
         'Numbers mark entrances on this map. The dot (•) marks the original pin. Check access and opening times.'
       if (picking) {
@@ -618,12 +787,14 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         ' · Arrive ' +
         scheduledTime(selectedPlan.arrival, selectedPlan.departure)
     else arrive()
+    renderParts()
     draw(trip)
     if (refit) fit()
   }
   for (const m of modes)
     $('by-' + m).onclick = () => {
       clearTransit()
+      cancelOrder()
       mode = m
       viewing = -1
       paint()
@@ -718,16 +889,22 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   $('reverse').onclick = () => {
     boxes.forEach((b) => b.cancel())
     invalidate()
-    ends.reverse()
-    const values = fields.map((f) => f.value).reverse()
-    fields.forEach((f, i) => (f.value = values[i]))
+    const rows = editor.read(ends).reverse()
+    const from = fields[0].value
+    fields[0].value = fields[1].value
+    fields[1].value = from
+    ends.splice(0, ends.length, ends[1], ends[0], ...rows.map((r) => r.point))
+    editor.write(rows)
     target = ends[0] ? 1 : 0
     paint()
   }
   function reset() {
     invalidate()
     boxes.forEach((b) => b.reset())
+    ends.splice(2)
     ends.fill(null)
+    editor.write([])
+    renderParts()
     doors.forEach((render) => render())
     target = 0
     mode = 'walk'
@@ -775,6 +952,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
   }
   $('get-routes').onclick = async () => {
     if (!ends.every(Boolean) || loading) return
+    cancelOrder()
     let token = revision
     try {
       const url = endpoint('valhalla')
@@ -782,7 +960,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         !(await permission(
           'Compare road routes?',
           url.host +
-            ' will receive both coordinates and your IP to calculate walking, cycling and driving routes. Three requests. No search text or group details.',
+            (ends.length > 2
+              ? ' will receive all ' +
+                ends.length +
+                ' route points and your IP to compare walking, cycling and driving in up to ' +
+                3 * (ends.length - 1) +
+                ' requests. No names, stop times or group details.'
+              : ' will receive both coordinates and your IP to calculate walking, cycling and driving routes. Three requests. No search text or group details.'),
         ))
       )
         return
@@ -797,10 +981,15 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       viewing = -1
       paint(wasViewing)
       status.textContent = 'Comparing road routes…'
-      const [from, to] = ends.map(selectedPoint)
+      const pins = points()
+      const [from, to] = pins
       const answers = await Promise.all(
         modes.map(async (m) => {
           try {
+            if (pins.length > 2) {
+              const parts = await roadParts(service, pins, m, signal)
+              return parts ? [m, parts] : null
+            }
             const routes = await service.computeRoutes(from, to, m, signal)
             signal.throwIfAborted()
             const paths = journeyChoices(routes, to.name, m)
@@ -820,8 +1009,10 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : 'Road routes unavailable. Times are straight-line estimates. ForgeSworn routing covers the UK.'
         return
       }
-      options = Object.fromEntries(found)
-      trips = Object.fromEntries(found.map(([m, paths]) => [m, paths[0]]))
+      options = pins.length === 2 ? Object.fromEntries(found) : {}
+      trips = Object.fromEntries(
+        found.map(([m, paths]) => [m, pins.length === 2 ? paths[0] : combineParts(paths, stays())]),
+      )
       roads = true
       if (!trips[mode]) mode = found[0][0]
       paint()
@@ -832,8 +1023,24 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       status.textContent = error.message
     }
   }
-  $('map-open').onclick = $('start-trip').onclick = () => {
+  $('map-open').onclick = $('start-trip').onclick = () => openPart(0)
+  function openPart(index) {
     const trip = trips[mode]
+    if (trip?.parts && roads) {
+      const parts = trip.parts
+      return openItinerary(
+        { version: 2, index, stays: stays(), parts: parts.map((p) => p.selected.journey) },
+        basemap.area(),
+        {
+          points: points(),
+          onPart(i, next) {
+            if (!active || trips[mode]?.parts !== parts) return
+            parts[i].selected.journey = next
+            retime()
+          },
+        },
+      )
+    }
     if (trip?.journey)
       openJourney(trip.journey, basemap.area(), {
         origin: selectedPoint(ends[0]),

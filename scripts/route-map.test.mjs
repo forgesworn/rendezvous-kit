@@ -81,3 +81,21 @@ try {
   globalThis.fetch = original
 }
 console.log('Checked route map coverage, bounded reads and offline format')
+
+// A saved trip keeps one bounded set of tiles across every selected leg.
+// Do not infer a route or request tiles in the gap between legs.
+const second = {
+  path: [
+    [51.5, 0.1],
+    [51.5, 0.12],
+  ],
+}
+const multi = { version: 2, parts: [journey, second], stays: [15], index: 1 }
+const combined = tilePlan(multi)
+assert.deepEqual(new Set(combined.keys), new Set([...tilePlan(journey).keys, ...tilePlan(second).keys]))
+const combinedTiles = new Map(combined.keys.map((k) => [k, tile]))
+assert.deepEqual(await unpackJourney(packJourney(multi, combinedTiles)), {
+  journey: multi,
+  tiles: combinedTiles,
+})
+assert.equal(tilePlan({ ...multi, parts: Array(6).fill(second) }), null)

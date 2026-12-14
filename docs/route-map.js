@@ -8,9 +8,12 @@ const mapBytes = 24 * 1024 * 1024
 
 /** Plan fixed XYZ requests from the approved journey, including its optional walks. */
 export function tilePlan(journey) {
-  const path = (journey.firstWalk?.path ?? []).concat(journey.path, journey.walk?.path ?? [])
+  const parts = journey.version === 2 ? journey.parts : [journey]
+  if (!Array.isArray(parts) || !parts.length || parts.length > 5) return null
+  const paths = parts.map((part) => (part.firstWalk?.path ?? []).concat(part.path, part.walk?.path ?? []))
   // The bounds of the ForgeSworn islands archive. Never try another source.
-  if (path.some(([lat, lon]) => lat < 49.5 || lat > 61.1 || lon < -10.8 || lon > 2.1)) return null
+  if (paths.some((path) => path.some(([lat, lon]) => lat < 49.5 || lat > 61.1 || lon < -10.8 || lon > 2.1)))
+    return null
   for (const [zoom, margin] of [
     [15, 1],
     [14, 1],
@@ -18,8 +21,14 @@ export function tilePlan(journey) {
     [13, 0],
     [12, 0],
   ]) {
-    const tiles = routeTiles(path, zoom, margin, maximum)
-    if (tiles) return { zoom, keys: tiles.map(([x, y]) => [zoom, x, y].join('/')) }
+    const keys = new Set()
+    const fits = paths.every((path) => {
+      const tiles = routeTiles(path, zoom, margin, maximum)
+      if (!tiles) return false
+      for (const [x, y] of tiles) keys.add([zoom, x, y].join('/'))
+      return keys.size <= maximum
+    })
+    if (fits) return { zoom, keys: [...keys] }
   }
   return null
 }
