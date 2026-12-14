@@ -70,6 +70,8 @@ rendezvous-kit is the only open-source library that combines isochrone intersect
 npm install rendezvous-kit
 ```
 
+The [GitHub releases](https://github.com/forgesworn/rendezvous-kit/releases) also carry versioned Rendezvous Kit and standalone Routing Kit archives. Check the version on npm before relying on newly released features.
+
 ## Plan locally
 
 ```typescript
@@ -303,7 +305,8 @@ Use OSRM with `rankVenues` or `strategy: 'hull'`. OSRM, GraphHopper and OpenRout
 | `RendezvousOptions` | Shared-default form with required `LatLon[]`, `mode`, `maxTimeMinutes` and `venueTypes` |
 | `RendezvousSuggestion` | `{ venue, travelTimes, travelTimeRanges?, fairnessScore, metadata? }` |
 | `RouteGeometry` | `{ origin, destination, mode, durationMinutes, distanceKm, geometry, legs? }` |
-| `RouteLeg` | `{ instruction, distanceKm, durationMinutes, type?, streetNames?, ... }` |
+| `RouteLeg` | `{ instruction, distanceKm, durationMinutes, type?, streetNames?, roundaboutExit?, sign?, ... }` |
+| `RouteSign` | `{ exitNumbers?, branches?, towards?, names? }` with string arrays in router order |
 | `GeoJSONLineString` | `{ type: 'LineString', coordinates: number[][] }` |
 | `BBox` | `{ minLon, minLat, maxLon, maxLat }` |
 | `Coordinate` | `{ lat, lon }` |
@@ -396,11 +399,17 @@ Compare straight-line estimates immediately. **Compare road routes** asks before
 
 **Arrive by** uses your device’s local time. Dotted ends mark gaps over 15 metres. The straight-line distance to each pin is shown separately and travel times exclude these gaps. Location tracking stops at the road endpoint. Check entrances and ferry times. **Open journey** previews the turns and offers offline saving. Returning to the group clears the personal trip. **Use this destination for my group** transfers only the chosen destination.
 
+**Open journey → All steps** lists the current stage, including the distance and estimated time from its start. Search for a street, place or exit, or choose **Signs & exits** to see signposted turns, exits and roundabouts. Select a step to frame the approach and departure on the map. The list and search work offline. They are available before following and after stopping location. Saved routes from earlier versions keep their original written instructions.
+
+The Valhalla adapter exposes the one-based exit count as `RouteLeg.roundaboutExit`. A junction identifier such as 6A belongs to `RouteLeg.sign.exitNumbers`. The other optional sign fields contain branch roads, destinations and named exits. The adapter keeps up to eight distinct labels per field from the first 16 entries and skips empty labels and labels over 120 characters. Signs depend on the router and map data. Turn symbols do not indicate individual lanes.
+
 **Check first walk** and **Check final walk** are available in **Open journey** for gaps over 15 metres at either end of a drive or cycle with the ForgeSworn router selected. Each check asks before sending the two planned points to Hetzner for one walking route. The planner checks both ends match within 15 metres and rejects ferry connections. Each confirmed walk counts towards the departure time and can be saved with the road route. Route comparisons and group rankings still use the original times. Check parking and access. Location tracking stops after each stage. Select the next stage when ready.
 
 Tap a named landmark on the local planning map to use its mapped point for a traveller, meeting point or end of a trip. Search by name to pick a mapped entrance instead. The overview includes road numbers. Street names and landmarks appear where the map has detail. Labels use the files already on your device.
 
 **Route map** in **Open journey** asks to download a fixed map along the planned route, including checked walks. Our Hetzner server receives your IP and tile addresses, which can reveal the route. Pan, zoom and follow without further tile requests. The limit is 80 tiles and 24 MiB of uncompressed data. Longer routes may show less detail or exceed the limit. Changing a walk clears the route map. Choose **Save offline** to keep the map with the directions, then **Maps & offline → Open journey** to use it. **Delete journey** removes both.
+
+**Turn map** on an intermediate preview step asks before loading up to nine street tiles around that planned turn from ForgeSworn on Hetzner. The server sees your IP and the tile addresses, which can identify the junction. A new turn map replaces the last one. These neighbourhoods are discarded when the journey closes. Use **Route map** for an offline map.
 
 **Start map** on the first walk and **Arrival map** on the other stages each ask separately before requesting up to nine street tiles around the planned start or end. The default service is on Hetzner. The map stays in memory until you close the journey. Movement and zooming trigger no further downloads. A local map archive can also provide street detail offline.
 

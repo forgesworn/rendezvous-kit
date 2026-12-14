@@ -51,9 +51,24 @@ try {
     }
   }
   const api = await import(pathToFileURL(join(dir, 'routing.js')))
+  assert.match(readFileSync(join(dir, 'routing.d.ts'), 'utf8'), /\bRouteSign\b/)
   const trip = (shape) => ({
     summary: { time: 2, length: 0.002 },
-    legs: [{ shape, maneuvers: [] }],
+    legs: [
+      {
+        shape,
+        maneuvers: [
+          {
+            type: 26,
+            roundabout_exit_count: 2,
+            instruction: 'Take the second exit.',
+            length: 0.002,
+            time: 2,
+            sign: { exit_branch_elements: [{ text: 'A1' }] },
+          },
+        ],
+      },
+    ],
   })
   const router = new api.ValhallaEngine({
     baseUrl: 'http://localhost:8002',
@@ -70,6 +85,10 @@ try {
       [0.00001, 0],
     ],
   )
+  for (const route of routes) {
+    assert.equal(route.legs[0].roundaboutExit, 2)
+    assert.deepEqual(route.legs[0].sign.branches, ['A1'])
+  }
   assert.equal(api.timetableQuery({ lat: 0, lon: 0 }, { lat: 1, lon: 1 }).read({}), null)
   const cues = new api.GuidanceCues('walk')
   assert.equal(cues.update({ state: 'following', step: 1, until: 20 }).prompt, 'near')

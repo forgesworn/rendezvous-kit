@@ -1,7 +1,7 @@
 import { decodePolyline } from './polyline.js'
 import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
-  TransportMode, LatLon, GeoJSONPolygon, RouteLeg,
+  TransportMode, LatLon, GeoJSONPolygon, RouteLeg, RouteSign,
 } from '../types.js'
 import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js'
 
@@ -230,6 +230,8 @@ type Trip = {
       type?: number
       street_names?: string[]
       begin_street_names?: string[]
+      roundabout_exit_count?: number
+      sign?: Record<string, unknown>
       verbal_pre_transition_instruction?: string
       toll?: boolean
       highway?: boolean
@@ -242,6 +244,28 @@ type Trip = {
       end_shape_index?: number
     }>
   }>
+}
+
+// Optional sign data may be absent or malformed on an otherwise usable route.
+// Bound both work and retained text when decoding third-party adapters.
+function decodeSign(raw?: Record<string, unknown>): RouteSign | undefined {
+  if (!raw || typeof raw !== 'object') return
+  const read = (elements: unknown): string[] | undefined => {
+    if (!Array.isArray(elements)) return
+    const labels = new Set<string>()
+    for (const entry of elements.slice(0, 16)) {
+      if (typeof entry?.text !== 'string' || entry.text.length > 120) continue
+      const label = entry.text.trim().replace(/\s+/g, ' ')
+      if (label) labels.add(label)
+      if (labels.size === 8) break
+    }
+    if (labels.size) return [...labels]
+  }
+  const exitNumbers = read(raw.exit_number_elements)
+  const branches = read(raw.exit_branch_elements)
+  const towards = read(raw.exit_toward_elements)
+  const names = read(raw.exit_name_elements)
+  if (exitNumbers || branches || towards || names) return { exitNumbers, branches, towards, names }
 }
 
 function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: TransportMode): RouteGeometry {
@@ -257,6 +281,9 @@ function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: Trans
     distanceKm: m.length,
     durationMinutes: m.time / 60,
     type: m.type,
+    roundaboutExit: m.roundabout_exit_count !== undefined && Number.isInteger(m.roundabout_exit_count)
+      && m.roundabout_exit_count > 0 && m.roundabout_exit_count <= 99 ? m.roundabout_exit_count : undefined,
+    sign: decodeSign(m.sign),
     streetNames: m.street_names?.length ? m.street_names : undefined,
     beginStreetNames: m.begin_street_names?.length ? m.begin_street_names : undefined,
     verbalInstruction: m.verbal_pre_transition_instruction || undefined,

@@ -1,3 +1,5 @@
+import { turnBanner, turnList } from './turn-list.js'
+import { junctionFrame, departureArrow } from './turns.js'
 import { permission, nearby, region } from './maps.js'
 import { home } from './places.js'
 import { overview } from './overview.js'
@@ -30,6 +32,7 @@ const buttonIds = [
   'guide-stop',
   'guide-prev',
   'guide-next',
+  'guide-steps',
   'guide-centre',
   'guide-fit',
   'guide-detail',
@@ -285,7 +288,29 @@ export function openJourney(
   if (layer) backdrop.routeMap(layer)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
   const neighbourhoods = new Map()
-  const mapEnd = () => (journey === plan.firstWalk ? 'Start' : 'Arrival')
+  function detailChoice() {
+    const middle = step > 0 && step < last
+    const first = !middle && journey === plan.firstWalk
+    const label = middle ? 'Turn' : first ? 'Start' : 'Arrival'
+    const [lat, lon] = middle
+      ? path[steps[step].index]
+      : first
+        ? plan.firstWalk.path[0]
+        : (plan.walk ?? plan).path.at(-1)
+    const key = [15, ...tileAt(lat, lon, 15)].join('/')
+    const loaded = middle ? [...neighbourhoods.values()].some((area) => area[key]) : neighbourhoods.has(label)
+    return { label, lat, lon, key, loaded }
+  }
+  function detailButton(live) {
+    const button = $('guide-detail')
+    if (live || layer?.zoom === 15 || !canLoadDetail()) {
+      button.hidden = true
+      return
+    }
+    const { label, loaded } = detailChoice()
+    button.hidden = loaded
+    button.textContent = label + ' map'
+  }
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
   const casing = line([], '#fff', 10)
   const routeLine = line([], '#257965', 6)
@@ -367,15 +392,27 @@ export function openJourney(
       const part = shape.slice(steps[index].index, end + 1)
       focus.setLatLngs(part)
       arrows.clearLayers()
-      if (part.length > 1) directionArrow(map, arrows, part, '#4437a6', 'turn-arrow guide-arrow')
+      turnBanner(steps[index])
+      if (part.length > 1)
+        directionArrow(
+          map,
+          arrows,
+          departureArrow(shape, guide, steps[index].index, end, mode),
+          '#4437a6',
+          'turn-arrow guide-arrow',
+        )
       turn.setLatLng(shape[steps[index].index]).addTo(map)
       if (Number.isFinite(map.getZoom())) labels.paint()
     }
     step = index
     $('guide-distance').textContent =
-      until == null ? 'Step ' + (index + 1) : until > 4 ? 'In ' + distance(until) : 'Now'
-    $('guide-index').textContent =
-      until == null ? 'of ' + steps.length : 'Step ' + (index + 1) + ' of ' + steps.length
+      until == null
+        ? 'Step ' + (index + 1) + ' of ' + steps.length
+        : until > 4
+          ? 'In ' + distance(until)
+          : 'Now'
+    $('guide-index').hidden = until == null
+    $('guide-index').textContent = until == null ? '' : 'Step ' + (index + 1) + ' of ' + steps.length
     const short = index === last && (journey === plan.firstWalk || original.endGap || guide.endGap)
     const stopNumber = hasNext ? itinerary.index + 1 : undefined
     const text = short
@@ -421,6 +458,7 @@ export function openJourney(
   }
   function preview(index, whole = false) {
     showTurn(index, null, guide.track.lengthMetres - guide.starts[index], guide.times[index])
+    detailButton(false)
     const gaps = accessNote(remainingGaps(plan, [plan.startGap, plan.endGap]))
     const walks = walkingNotes(plan)
     if (walks) {
@@ -429,12 +467,11 @@ export function openJourney(
       status(walks + ' · ' + minutes + ' min total. ' + (gaps || check))
     } else status(gaps || 'Preview · Use the arrows to check each step.')
     map.invalidateSize({ pan: false })
-    frame(whole ? shape : shape.slice(steps[index].index, (steps[index + 1]?.index ?? path.length - 1) + 1))
+    frame(whole ? shape : junctionFrame(shape, guide, steps, index, mode))
   }
   function controls(live) {
     $('guide-atlas').hidden = live || !!tiles || !canLoadDetail()
-    $('guide-detail').hidden = live || layer?.zoom === 15 || neighbourhoods.has(mapEnd()) || !canLoadDetail()
-    $('guide-detail').textContent = mapEnd() + ' map'
+    detailButton(live)
     $('guide-start').textContent =
       plan.firstWalk || plan.walk
         ? 'Follow ' + (journey === plan ? 'road route' : 'walk')
@@ -445,6 +482,7 @@ export function openJourney(
     $('guide-stop').hidden = !live
     $('guide-prev').hidden = $('guide-next').hidden = live
     $('guide-save').hidden = live
+    $('guide-steps').hidden = live
     partMenu.hidden = live || !itinerary
     $('guide-centre').hidden = true
     for (const leg of walks) {
@@ -519,6 +557,7 @@ export function openJourney(
       'guide-atlas',
       'guide-road',
       'guide-next',
+      'guide-steps',
       'guide-prev',
     ])
       $(id).disabled = value
@@ -602,34 +641,49 @@ export function openJourney(
     )
   }
   $('guide-detail').onclick = async () => {
-    const end = mapEnd()
-    const first = end === 'Start'
-    if (!canLoadDetail() || pending || neighbourhoods.has(end)) return
+    if (!canLoadDetail() || pending || watch !== undefined || $('guide-detail').hidden) return
+    const { label, lat, lon, key, loaded } = detailChoice()
+    if (loaded) return
+    const first = label === 'Start'
+    const junction = label === 'Turn'
+    const selected = step
+    const current = journey
     if (
       !(await permission(
-        first ? 'Load a start map?' : 'Load an arrival map?',
+        junction ? 'Load a map at this turn?' : first ? 'Load a start map?' : 'Load an arrival map?',
         'dl.forgesworn.dev on Hetzner will receive your IP and a fixed area around the planned ' +
-          (first ? 'start' : 'end') +
-          ' of this journey. Up to nine street tiles. No live position or map movements. This detail lasts until you close the journey.',
+          (junction ? 'turn' : first ? 'start' : 'end') +
+          ' of this journey. Up to nine street tiles. No live position or map movements.' +
+          (junction
+            ? ' Only the last turn map is kept, until you close the journey.'
+            : ' This detail lasts until you close the journey.'),
       ))
     )
       return
-    if (!canLoadDetail() || end !== mapEnd()) return
-    const [lat, lon] = first ? plan.firstWalk.path[0] : (plan.walk ?? plan).path.at(-1)
+    if (!canLoadDetail() || selected !== step || journey !== current) return
     await requestExtra(
-      first ? 'Loading the starting area…' : 'Loading the arrival area…',
-      end + ' map unavailable. You can still use the overview.',
+      junction
+        ? 'Loading streets around the turn…'
+        : first
+          ? 'Loading the starting area…'
+          : 'Loading the arrival area…',
+      label + ' map unavailable. You can still use the overview.',
       async (signal) => {
         const { detail } = await nearby({ lat, lon }, [], null, signal)
-        if (!detail[[15, ...tileAt(lat, lon, 15)].join('/')]) throw Error('Missing centre tile')
+        if (!detail[key]) throw Error('Missing centre tile')
         return () => {
-          neighbourhoods.set(end, detail)
+          neighbourhoods.set(label, detail)
           $('guide-detail').hidden = true
           backdrop.replace(Object.assign({}, ...neighbourhoods.values()))
-          if (first) stage('firstWalk')
+          if (junction) preview(selected)
+          else if (first) stage('firstWalk')
           else if (plan.walk) stage('walk')
           else preview(last)
-          status(end + ' map loaded. Street detail stays in this view until you close the journey.')
+          status(
+            junction
+              ? 'Turn map loaded. Choose another turn map to replace it.'
+              : label + ' map loaded. Street detail stays in this view until you close the journey.',
+          )
         }
       },
     )
@@ -707,11 +761,22 @@ export function openJourney(
     preview(index)
     voice.say(spoken)
   }
+  $('guide-steps').onclick = () => {
+    if (watch !== undefined || pending || signal.aborted || !dialog.open || !onward.hidden) return
+    const label =
+      journey === plan.firstWalk ? 'First walk' : journey === plan.walk ? 'Final walk' : modes[mode]
+    const entries =
+      journey === plan.firstWalk || original.endGap
+        ? steps.with(last, { ...steps[last], text: endNote(false) })
+        : steps
+    turnList({ steps: entries, guide, step, title: label + ' · ' + name, distance, signal, choose: browse })
+  }
   $('guide-prev').onclick = () => browse(step - 1)
   $('guide-next').onclick = () => browse(step + 1)
   $('guide-stop').onclick = pause
   function offerNext(label, action) {
     $('guide-start').hidden = $('guide-atlas').hidden = $('guide-detail').hidden = true
+    $('guide-steps').hidden = true
     onward.hidden = false
     onward.textContent = label
     onward.onclick = () => {
@@ -751,6 +816,8 @@ export function openJourney(
     const next = itinerary.parts[i + 1]
     const stay = itinerary.stays[i]
     const title = 'Stop ' + (i + 1) + ' of ' + (itinerary.parts.length - 1)
+    turnBanner()
+    $('guide-index').hidden = false
     $('guide-distance').textContent = title
     $('guide-index').textContent = stay ? 'Stay ' + stay + ' min' : ''
     $('guide-turn').textContent = 'Next · ' + next.name
@@ -793,6 +860,7 @@ export function openJourney(
       turn.remove()
       arrows.clearLayers()
       board.clear()
+      turnBanner()
       $('guide-distance').textContent = 'Paused'
       $('guide-time').textContent = $('guide-left').textContent = $('guide-index').textContent = ''
       status(text)
@@ -982,6 +1050,7 @@ export function openJourney(
     () => {
       cancelRequest()
       session.abort()
+      turnBanner()
       stop()
       map.remove()
       $('guide-map').replaceChildren()

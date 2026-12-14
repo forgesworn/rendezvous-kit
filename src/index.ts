@@ -14,6 +14,7 @@ export type {
   MatrixEntry,
   RouteMatrix,
   RouteLeg,
+  RouteSign,
   RouteGeometry,
   Venue,
   PlanningOptions,
