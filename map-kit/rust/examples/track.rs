@@ -30,8 +30,10 @@ fn main() {
         };
         let accuracy = fields.next().unwrap().parse().unwrap();
         let m = road.locate(fix, prior, accuracy).unwrap();
+        let [ahead_y, ahead_x] = road.point_at(m.metres + 17.).unwrap();
+        let [behind_y, behind_x] = road.point_at(m.metres - 6.).unwrap();
         println!(
-            "{} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {ahead_y} {ahead_x} {behind_y} {behind_x}",
             m.index,
             m.point[0],
             m.point[1],

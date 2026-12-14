@@ -234,7 +234,7 @@ export function directionArrow(map, highlight, path, colour, className = 'turn-a
     }
   }
   if (!length) return
-  const angle = Math.atan2(end.y - start.y, end.x - start.x)
+  const angle = Math.atan2(end.y - start.y, end.x - start.x) + (map.options.crs.rotation?.angle ?? 0)
   const centre = map.unproject(start.add(end).divideBy(2), 18)
   const icon = L.divIcon({
     className,

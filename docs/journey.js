@@ -1,3 +1,4 @@
+import { journeyCamera, metreRing, progressLine } from './guide-view.js'
 import { drawAreas } from './detours.js'
 import { laneStrip, preferred } from './lanes.js'
 import { turnBanner, turnList } from './turn-list.js'
@@ -37,6 +38,7 @@ const buttonIds = [
   'guide-next',
   'guide-steps',
   'guide-centre',
+  'guide-compass',
   'guide-fit',
   'guide-detail',
   'guide-atlas',
@@ -105,7 +107,7 @@ export function localMap(map, area, signal, id = 'guide-overview') {
 }
 
 // Derive text only from the returned route. Don't request labels for the live viewport.
-function streetLabels(map, shape, steps, arrows) {
+function streetLabels(map, shape, steps, arrows, location) {
   const anchors = []
   const labels = L.layerGroup().addTo(map)
   for (let i = 0; i + 1 < steps.length; i++) {
@@ -123,30 +125,49 @@ function streetLabels(map, shape, steps, arrows) {
       const { x, y } = map.latLngToContainerPoint(arrow.getLatLng())
       seen.push({ x, y, w: 15 })
     }
+    location.eachLayer((pin) => {
+      if (pin.options.metreRing) return
+      const { x, y } = map.latLngToContainerPoint(pin.getLatLng())
+      seen.push({ x, y, w: 12 })
+    })
     const top = $('guide-banner').offsetHeight + 32
     for (const { street, point } of anchors) {
       const pt = map.latLngToContainerPoint(point)
       const half = Math.min(94, street.length * 3.75 + 6)
-      if (pt.x - half < 5 || pt.x + half > size.x - 5 || seen.some((s) => s.name === street)) continue
-      const dy = [-26, 26, -49, 49].find((d) => {
-        const y = pt.y + d
+      if (pt.x < 0 || pt.x > size.x || pt.y < 0 || pt.y > size.y || seen.some((s) => s.name === street))
+        continue
+      const side = half + 22
+      const positions = [
+        [0, -26],
+        [0, 26],
+        [side, 0],
+        [-side, 0],
+        [0, -49],
+        [0, 49],
+      ]
+      const offset = positions.find(([dx, dy]) => {
+        const x = pt.x + dx,
+          y = pt.y + dy
         return (
+          x - half >= 5 &&
+          x + half <= size.x - 5 &&
           y > top &&
-          y < size.y - 70 &&
-          !seen.some((s) => Math.abs(pt.x - s.x) < s.w + half + 8 && Math.abs(y - s.y) < 32)
+          y < size.y - 92 &&
+          !seen.some((s) => Math.abs(x - s.x) < s.w + half + 8 && Math.abs(y - s.y) < 32)
         )
       })
-      if (!dy) continue
+      if (!offset) continue
+      const [dx, dy] = offset
       const text = document.createElement('span')
       text.textContent = street
       const icon = L.divIcon({
         className: 'guide-street',
         iconSize: [half * 2, 22],
-        iconAnchor: [half, 11 - dy],
+        iconAnchor: [half - dx, 11 - dy],
         html: text,
       })
       L.marker(point, { icon, interactive: false, keyboard: false, zIndexOffset: -500 }).addTo(labels)
-      seen.push({ name: street, x: pt.x, y: pt.y + dy, w: half })
+      seen.push({ name: street, x: pt.x + dx, y: pt.y + dy, w: half })
       if (seen.length === 8) break
     }
   }
@@ -288,6 +309,8 @@ export function openJourney(
     attributionControl: false,
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
+  const camera = journeyCamera(map, $('guide-compass'))
+  const ring = metreRing.bind(null, map)
   const backdrop = localMap(map, area, signal)
   if (layer) backdrop.routeMap(layer)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
@@ -320,7 +343,7 @@ export function openJourney(
   }
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
   const casing = line([], '#fff', 10)
-  const routeLine = line([], '#257965', 6)
+  const routeLine = progressLine(map)
   const focus = line([], '#4437a6', 7)
   const pin = (point, color) =>
     L.circleMarker(point, {
@@ -352,16 +375,16 @@ export function openJourney(
     if (!signal.aborted && dialog.open) {
       map.invalidateSize()
       if (nextShape) frame(nextShape)
+      else if (centred && here) centre()
     }
   })
   resize.observe($('guide-map'))
   signal.addEventListener('abort', () => resize.disconnect(), { once: true })
   function draw(next, prepared) {
     nextShape = undefined
-    routeLine.getElement()?.classList.remove('guide-onward')
     selectedLane = undefined
     showLanes()
-    drawAreas(marked.clearLayers(), next.detours)
+    drawAreas(marked.clearLayers(), next.detours, ring)
     guide = prepared
     guide.reset()
     cues.reset()
@@ -374,13 +397,13 @@ export function openJourney(
     shape = []
     for (const [lat, lon] of path) shape.push([lat, unwrapLongitude(lon, shape.at(-1)?.[1] ?? lon)])
     casing.setLatLngs(shape)
-    routeLine.setLatLngs(shape)
+    routeLine.draw(shape)
     focus.setLatLngs([])
     arrows.clearLayers()
     startPin.setLatLng(shape[0])
     endPin.setLatLng(shape.at(-1))
     labels?.remove()
-    labels = streetLabels(map, shape, steps, arrows)
+    labels = streetLabels(map, shape, steps, arrows, location)
     $('guide-progress').max = guide.track.lengthMetres
   }
   draw(journey, original)
@@ -466,6 +489,7 @@ export function openJourney(
     $('guide-prev').disabled = index === 0 && !between
   }
   function frame(points) {
+    camera.north()
     const height = map.getSize().y
     map.fitBounds(points, {
       animate: false,
@@ -759,6 +783,8 @@ export function openJourney(
     guide.reset()
     cues.reset()
     centred = false
+    camera.clear()
+    routeLine.reset()
     here = nearest = null
     location.clearLayers()
     controls(false)
@@ -768,18 +794,30 @@ export function openJourney(
     preview(step)
     status('Location stopped. Browse the route or restart when ready.')
   }
+  let placing = false
   function centre() {
     if (!here) return
     centred = true
     $('guide-centre').hidden = true
-    if (nearest) frame([here, nearest])
-    else map.setView(here, Math.max(map.getZoom(), 16), { animate: false })
+    placing = true
+    try {
+      if (nearest) frame([here, nearest])
+      else camera.follow(here)
+    } finally {
+      placing = false
+    }
   }
   function detach() {
     centred = false
     $('guide-centre').hidden = !here
   }
-  map.on('dragstart', detach)
+  map.on('dragstart zoomstart', () => {
+    if (!placing && centred && here) detach()
+  })
+  $('guide-compass').onclick = () => {
+    camera.toggle()
+    centre()
+  }
   $('guide-centre').onclick = centre
   $('guide-fit').onclick = () => {
     detach()
@@ -840,18 +878,17 @@ export function openJourney(
       }
       paths.push(path)
     }
-    drawAreas(marked.clearLayers(), next.detours)
+    drawAreas(marked.clearLayers(), next.detours, ring)
     nextShape = paths
     casing.setLatLngs(paths)
-    routeLine.setLatLngs(paths)
-    routeLine.getElement()?.classList.add('guide-onward')
+    routeLine.draw(paths, true)
     startPin.setLatLng(paths[0][0])
     endPin.setLatLng(paths.at(-1).at(-1))
     focus.setLatLngs([])
     turn.remove()
     arrows.clearLayers()
     labels?.remove()
-    labels = streetLabels(map, paths[next.firstWalk ? 1 : 0], next.steps, arrows)
+    labels = streetLabels(map, paths[next.firstWalk ? 1 : 0], next.steps, arrows, location)
     frame(paths)
   }
   function atStop() {
@@ -897,6 +934,8 @@ export function openJourney(
         if (cues.update({ state: 'uncertain' }).prompt && watch !== undefined) voice.say(spoken)
       }
       location.clearLayers()
+      camera.clear()
+      routeLine.reset()
       here = nearest = null
       $('guide-centre').hidden = true
       focus.setLatLngs([])
@@ -976,6 +1015,8 @@ export function openJourney(
       } else {
         recovery.clear()
         nearest = null
+        routeLine.advance(update.confirmed)
+        camera.sample(guide, update, mode, accuracy)
         showLanes(update.lane, update.lane ? 'In ' + distance(update.lane.until) : '', timestamp)
         showTurn(update.step, update.until, update.remaining, update.minutes)
         const stage = journey === plan.firstWalk ? 'firstWalk' : journey === plan.walk ? 'walk' : 'road'
@@ -995,7 +1036,7 @@ export function openJourney(
           fillOpacity: 1,
           interactive: false,
         }).addTo(location)
-      L.circle(here, {
+      ring(here, {
         radius: accuracy,
         color: '#3355c7',
         fillOpacity: 0.13,
@@ -1012,7 +1053,10 @@ export function openJourney(
         interactive: false,
       }).addTo(location)
       if (centred) centre()
-      else $('guide-centre').hidden = false
+      else {
+        $('guide-centre').hidden = false
+        labels.paint()
+      }
     }
     function offerMap(replacement) {
       endMap?.()

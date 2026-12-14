@@ -188,6 +188,27 @@ export function prepareTrack(path) {
       if (!Number.isInteger(index) || index < 0 || index >= lengths.length) throw RangeError('Invalid vertex')
       return lengths[index]
     },
+    /** Latitude and longitude at a distance in metres, clamped to the track. */
+    pointAt(metres) {
+      if (!Number.isFinite(metres)) throw RangeError('Invalid progress')
+      const last = lengths.length - 1
+      if (metres <= 0) return [latitudes[0], longitudes[0]]
+      if (metres >= lengthMetres) return [latitudes[last], longitudes[last]]
+      // Find the first vertex at or beyond the sample, skipping zero-length edges.
+      let lo = 0,
+        hi = last
+      while (lo + 1 < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (lengths[mid] < metres) lo = mid
+        else hi = mid
+      }
+      if (lengths[hi] === metres) return [latitudes[hi], longitudes[hi]]
+      const t = (metres - lengths[lo]) / (lengths[hi] - lengths[lo])
+      return [
+        latitudes[lo] + t * (latitudes[hi] - latitudes[lo]),
+        turn(longitudes[lo] + t * turn(longitudes[hi] - longitudes[lo])),
+      ]
+    },
     locate(lat, lon, previousMetres, accuracy = 0) {
       check(lat, lon)
       if (previousMetres !== undefined && !Number.isFinite(previousMetres))

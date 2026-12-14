@@ -21,7 +21,7 @@ function obstacles(map, top, boxes, used) {
     if (el.matches('.town span, .guide-street')) used.add(el.textContent)
   }
   map.eachLayer((layer) => {
-    if (layer instanceof L.CircleMarker && !(layer instanceof L.Circle)) {
+    if (layer instanceof L.CircleMarker && !(layer instanceof L.Circle) && !layer.options.metreRing) {
       const { x, y } = map.latLngToContainerPoint(layer.getLatLng())
       const size = layer.getRadius() * 2 + 10
       boxes.push(labelBox(x, y, size, size))
@@ -116,6 +116,7 @@ export function drawNames(ctx, map, top, tiles, zoom, dark, mark) {
   if (zoom < 7 || !tiles.length) return
   const { x: w, y: h } = map.getSize()
   const guide = map.getContainer().id === 'guide-map'
+  const rotation = map.options.crs.rotation
   const boxes = [],
     used = new Set(),
     queue = []
@@ -125,11 +126,19 @@ export function drawNames(ctx, map, top, tiles, zoom, dark, mark) {
     for (const [kind, name, ax, ay, bx, by] of rows) {
       if (kind === 'locality' && !guide) continue
       if (kind === 'path' && zoom < 16) continue
-      const u = x + ax * s,
+      let u = x + ax * s,
         v = y + ay * s
       const line = bx !== undefined
-      const a = line ? x + bx * s : u,
+      let a = line ? x + bx * s : u,
         b = line ? y + by * s : v
+      if (rotation) {
+        const start = rotation.screen(u, v)
+        const end = line ? rotation.screen(a, b) : start
+        u = start.x
+        v = start.y
+        a = end.x
+        b = end.y
+      }
       if (Math.max(a, u) < 0 || Math.max(b, v) < 0 || Math.min(a, u) > w || Math.min(b, v) > h) continue
       const length = line ? Math.hypot(a - u, b - v) : 0
       if (line && length < name.length * 4) continue
@@ -155,7 +164,8 @@ export function drawNames(ctx, map, top, tiles, zoom, dark, mark) {
           : labelBox(u, v, width + 16, 24)
       if (!box || box.x - box.dx < 0 || box.x + box.dx > w || box.y - box.dy < 0 || box.y + box.dy > h)
         continue
-      if (covered(tiles, z, box) || boxes.some((other) => overlaps(box, other))) continue
+      const anchor = rotation ? rotation.world(box.x, box.y) : box
+      if (covered(tiles, z, anchor) || boxes.some((other) => overlaps(box, other))) continue
       paint(ctx, dark, kind, name, box, side)
       if (marker && !guide) mark(box, name, u, v)
       boxes.push(box)
