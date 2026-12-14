@@ -1,3 +1,4 @@
+import { drawAreas } from './detours.js'
 import { driveNotice } from './drive.js'
 import { routerAvailable } from './recovery.js'
 import { endpoint, permission, placesAlong } from './maps.js'
@@ -101,6 +102,7 @@ function placeMap(signal, area, select) {
             }).addTo(shapes)
           }
         }
+      drawAreas(shapes, leg.journey.detours)
       for (const [point, color] of [
         [road[0], '#19382e'],
         [road.at(-1), '#c53f22'],
@@ -144,6 +146,7 @@ function placeMap(signal, area, select) {
 /** Search one selected route. All changes are provisional until Add stop. */
 export function alongJourney({
   avoid,
+  areas = [],
   parts,
   points,
   stays,
@@ -364,7 +367,12 @@ export function alongJourney({
     const ready = () => !signal.aborted && !request.signal.aborted && dialog.open
     try {
       const url = endpoint('valhalla')
-      if (avoid?.length && (compare ? mode === 'drive' : modes.includes('drive')) && !routerAvailable())
+      const marked = areas[leg]
+      if (
+        (avoid?.length || marked) &&
+        (compare ? mode === 'drive' : modes.includes('drive')) &&
+        !routerAvailable()
+      )
         throw Error('Driving options need ForgeSworn routing.')
       const detail = compare
         ? ' coordinates for both ends of this leg, the ' +
@@ -384,6 +392,10 @@ export function alongJourney({
             ' will receive your IP and' +
             detail +
             ' No names, search filters or stay times.' +
+            (marked && !compare
+              ? ' Both driving requests include the centres of the marked areas on this leg.'
+              : '') +
+            (marked && compare && mode === 'drive' ? ' Time estimates ignore marked areas.' : '') +
             driveNotice((compare ? mode === 'drive' : modes.includes('drive')) ? avoid : [], compare),
         )) ||
         !ready()
@@ -406,7 +418,7 @@ export function alongJourney({
         const pairs = await Promise.all(
           modes.map(async (m) => [
             m,
-            await roadParts(service, [from, via, to], m, request.signal).catch(() => null),
+            await roadParts(service, [from, via, to], m, request.signal, [marked, marked]).catch(() => null),
           ]),
         )
         if (!ready()) return

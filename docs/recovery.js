@@ -1,5 +1,6 @@
+import { areaNotice, radius } from './detours.js'
 import { driveFetch, driveNotice } from './drive.js'
-import { ValhallaEngine } from './lib/index.js'
+import { GuidanceCues, ValhallaEngine } from './lib/index.js'
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { home } from './places.js'
 import { permission } from './maps.js'
@@ -8,7 +9,7 @@ import { journeyFor, prepareGuide } from './guidance.js'
 /** Only offer supplementary routing with the planner's own service selected. */
 export const routerAvailable = () => document.getElementById('valhalla').value.trim() === home + 'api'
 
-const roadRouter = (avoid) =>
+const roadRouter = (avoid, detours) =>
   new ValhallaEngine({
     baseUrl: home + 'api',
     timeoutMs: 12000,
@@ -24,6 +25,7 @@ const roadRouter = (avoid) =>
           redirect: 'error',
         },
         avoid,
+        detours,
       )
     },
   })
@@ -31,46 +33,63 @@ const roadRouter = (avoid) =>
 /** Fixed endpoint for consented walking requests from the journey view. */
 export const router = roadRouter()
 
-// Keep the requested destination stable across detours. Only this traveller's
-// two road coordinates, mode and optional filters are passed to the routing adapter.
+// Keep the requested destination stable across detours. Include only this
+// leg's marked centres and driving options with the position and destination.
 async function newRoad(journey, sample, signal, join) {
   const [lat, lon] = journey.path.at(-1)
-  const route = await roadRouter(journey.avoid).computeRoute(
-    { lat: sample.lat, lon: sample.lon },
-    { lat, lon },
-    journey.mode,
-    signal,
-  )
+  const engine = roadRouter(journey.avoid, journey.detours)
+  const from = { lat: sample.lat, lon: sample.lon }
+  const to = { lat, lon }
+  // With marked areas the first path may be unusable. Request alternatives
+  // in the same call and validate every segment before switching guidance.
+  const routes = journey.detours
+    ? await engine.computeRoutes(from, to, journey.mode, signal)
+    : [await engine.computeRoute(from, to, journey.mode, signal)]
   signal.throwIfAborted()
-  if (journey.avoid) route.avoid = journey.avoid
-  const next = journeyFor(route, journey.name, journey.mode)
-  const guide = prepareGuide(next)
-  if (
-    // A detour must still join the next stage.
-    (join && distanceFromCoords(...next.path.at(-1), ...join) > 15) ||
-    distanceFromCoords(...next.path.at(-1), lat, lon) > 50 ||
-    distanceFromCoords(...next.path[0], sample.lat, sample.lon) > 35
-  )
-    throw Error('Route endpoints do not match')
-  return { next, guide }
+  for (const route of routes) {
+    try {
+      const next = journeyFor(
+        { ...route, avoid: journey.avoid, detours: journey.detours },
+        journey.name,
+        journey.mode,
+      )
+      const guide = prepareGuide(next)
+      if (
+        (join && distanceFromCoords(...next.path.at(-1), ...join) > 15) ||
+        distanceFromCoords(...next.path.at(-1), lat, lon) > 50 ||
+        distanceFromCoords(...next.path[0], sample.lat, sample.lon) > 35
+      )
+        continue
+      return { next, guide }
+    } catch {
+      // Invalid navigation data or a path through an excluded area.
+    }
+  }
+  throw Error('No suitable replacement')
 }
 
 /** Session-scoped opt-in. The caller supplies only accurate off-route samples. */
-export function recoverySession(
-  journey,
-  { join, auto, once, current, report, serviceLabel, replace, resetCues },
-) {
+export function recoverySession(journey, { join, auto, once, current, report, serviceLabel, replace }) {
+  // The departure timer can pause at an exclusion or during the cooldown
+  // without resetting the spoken turn or repeating an off-route prompt.
+  const departure = new GuidanceCues(journey.mode)
   let automatic = false,
     latest,
     pending,
     failed = false,
     lastRequest = -Infinity
+  const inside = () =>
+    latest &&
+    journey.detours?.some(
+      (p) => distanceFromCoords(latest.lat, latest.lon, p.lat, p.lon) <= radius + latest.accuracy,
+    )
   const usable = () =>
     current() &&
     !document.hidden &&
     routerAvailable() &&
     latest &&
     latest.accuracy <= 30 &&
+    !inside() &&
     Math.abs(Date.now() - latest.timestamp) <= 12000 &&
     navigator.onLine !== false
   function update() {
@@ -81,6 +100,10 @@ export function recoverySession(
     once.hidden = !usable() || !!pending
     if (!latest) return
     if (pending) report('Finding a new route with ForgeSworn…')
+    else if (latest.accuracy <= 30 && inside())
+      report('Near a marked area. Rerouting is paused until your position is clear.')
+    else if (failed && journey.detours)
+      report('Off route. Could not confirm a drive clear of your marked areas.')
     else if (failed) report('Off route. Could not find a new route. Check your position or try again.')
     else
       report(
@@ -97,6 +120,7 @@ export function recoverySession(
     pending = undefined
   }
   function clear() {
+    departure.reset()
     cancel()
     latest = undefined
     failed = false
@@ -129,7 +153,8 @@ export function recoverySession(
   }
   const explain =
     'dl.forgesworn.dev on Hetzner will receive your current precise position, route destination, travel mode and IP. Your group will not receive these updates. The new route lasts until you stop following.' +
-    driveNotice(journey.avoid)
+    driveNotice(journey.avoid) +
+    areaNotice(journey.detours?.length)
   auto.onclick = async () => {
     if (automatic) {
       automatic = false
@@ -148,7 +173,7 @@ export function recoverySession(
       return
     if (!current() || document.hidden || !routerAvailable()) return
     automatic = true
-    resetCues()
+    departure.reset()
     update()
   }
   once.onclick = async () => {
@@ -159,11 +184,16 @@ export function recoverySession(
   update()
   return {
     clear,
-    away(sample, deviation) {
+    away(sample) {
       latest = sample
-      if (sample.accuracy > 30) cancel()
+      if (sample.accuracy > 30 || inside()) cancel()
       update()
-      if (automatic && deviation && performance.now() - lastRequest >= 30000) void request()
+      if (!automatic || !usable() || pending || performance.now() - lastRequest < 30000) {
+        departure.reset()
+        return
+      }
+      const cue = departure.update({ state: 'away', accuracy: sample.accuracy }, sample.timestamp)
+      if (cue.deviation) void request()
     },
     end() {
       clear()

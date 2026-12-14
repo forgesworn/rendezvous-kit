@@ -127,7 +127,7 @@ Install `traffic.py` in `server/` and create `traffic/` beside `site/`, writable
 
 Import the fixed path in `routes.caddy`, validate and reload Caddy. Verify the source, credit, age and coordinates in `traffic/wales-v1.json` from both planner origins. Serve this file with no-store. It is independent of the routing gateway and its rate limit. Keep the [publisher credit](https://traffic.wales/developers) and [licence](https://traffic.wales/copyright-statement) with the data. To retire, stop and disable the timer and withdraw that path.
 
-For an `auto` route the optional `bypass` field accepts a single pair of `lat` and `lon` values. The gateway builds a fixed 16-sided ring enclosing 150 metres. The planner checks every segment against the selected point before offering the first suitable route. Check the running Valhalla version supports `exclude_polygons` when upgrading. A new search has no memory of an earlier circle.
+For an `auto` route the optional `bypass` field accepts a single object with `lat` and `lon` values or an array of one to three distinct points. The gateway builds a 16-sided ring enclosing a 150 m radius around each centre. The planner checks every segment against all selected points before offering the first suitable route. The same rule applies to routes requested during guidance. Check the running Valhalla version supports `exclude_polygons` when upgrading. Only the client retains the centres. Each driving request for the selected leg includes its own points, subject to consent. Older installed clients still send a single object.
 
 ## Checks
 

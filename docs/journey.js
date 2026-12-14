@@ -1,3 +1,4 @@
+import { drawAreas } from './detours.js'
 import { laneStrip, preferred } from './lanes.js'
 import { turnBanner, turnList } from './turn-list.js'
 import { junctionFrame, departureArrow, laneFrame } from './turns.js'
@@ -332,6 +333,7 @@ export function openJourney(
   const turn = pin(journey.path[0], '#4437a6')
   const arrows = L.layerGroup().addTo(map)
 
+  const marked = L.layerGroup().addTo(map)
   const location = L.layerGroup().addTo(map)
   let step = 0,
     watch,
@@ -356,6 +358,7 @@ export function openJourney(
     routeLine.getElement()?.classList.remove('guide-onward')
     selectedLane = undefined
     showLanes()
+    drawAreas(marked.clearLayers(), next.detours)
     guide = prepared
     guide.reset()
     cues.reset()
@@ -838,6 +841,7 @@ export function openJourney(
       }
       paths.push(path)
     }
+    drawAreas(marked.clearLayers(), next.detours)
     nextShape = paths
     casing.setLatLngs(paths)
     routeLine.setLatLngs(paths)
@@ -969,7 +973,7 @@ export function openJourney(
           ' metres ' +
           update.direction +
           ' in a straight line.'
-        recovery.away({ lat, lon, accuracy, timestamp }, cue.deviation)
+        recovery.away({ lat, lon, accuracy, timestamp })
       } else {
         recovery.clear()
         nearest = null
@@ -1018,7 +1022,6 @@ export function openJourney(
       current,
       report: status,
       serviceLabel,
-      resetCues: () => cues.reset(),
       replace(next, prepared, sample) {
         draw(next, prepared)
         move({
@@ -1052,7 +1055,11 @@ export function openJourney(
               ? 'all stages of this journey'
               : 'one route') +
           (tiles ? ' and its route map' : '') +
-          ', including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
+          ', including its start and destination.' +
+          ((itinerary?.parts ?? [plan]).some((p) => p.detours)
+            ? ' This includes the exact centres of marked areas to avoid when rerouting.'
+            : '') +
+          ' It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
       ))
     )
       return

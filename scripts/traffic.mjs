@@ -54,6 +54,15 @@ try {
           },
         })
       }
+      if (url === base + 'sources_to_targets') {
+        const body = req.postDataJSON()
+        requests.push(body)
+        return route.fulfill({
+          json: {
+            sources_to_targets: body.sources.map(() => body.targets.map(() => ({ time: 300, distance: 1 }))),
+          },
+        })
+      }
       if (url !== base + 'route') {
         errors.push(url)
         return route.abort()
@@ -74,7 +83,12 @@ try {
             {
               shape: encodeLine([
                 a,
-                { lat: (a.lat + b.lat) / 2 + (time === 900 ? 0.003 : 0), lon: (a.lon + b.lon) / 2 },
+                {
+                  lat:
+                    (a.lat + b.lat) / 2 +
+                    (time === 900 ? 0.003 : time === 1200 ? -0.003 : time === 1500 ? 0.007 : 0),
+                  lon: (a.lon + b.lon) / 2,
+                },
                 b,
               ]),
               maneuvers: [
@@ -95,7 +109,15 @@ try {
       const main = plan('High Street', 600),
         other = plan('Bridge Road', 900)
       return route.fulfill({
-        json: body.bypass ? (blocked ? main : other) : { ...main, alternates: [other] },
+        json: Array.isArray(body.bypass)
+          ? body.bypass.length === 3
+            ? plan('Third Street', 1500)
+            : { ...main, alternates: [plan('South Road', 1200)] }
+          : body.bypass
+            ? blocked
+              ? main
+              : other
+            : { ...main, alternates: [other] },
       })
     })
     const el = (id) => page.locator('#' + id),
@@ -155,8 +177,22 @@ try {
     assert.equal(requests.length, 3)
     await el('traffic-use').waitFor()
     assert.match(await el('traffic-change').innerText(), /5 min longer/)
-    await click('traffic-back')
-    assert.equal(reads, 2)
+    await click('traffic-use')
+    await click('start-trip')
+    assert.equal(await page.locator('#guide-map .avoided-area').count(), 1)
+    await click('guide-save')
+    assert.match(await el('disclosure').innerText(), /marked area/)
+    await permit(false)
+    await click('guide-close')
+    await click('road-alerts')
+    await click('traffic-undo')
+    assert.match(await el('by-drive').innerText(), /10 min/)
+    assert.equal(requests.length, 3)
+    await click('road-alerts')
+    await click('traffic-refresh')
+    await permit()
+    await result.click()
+    assert.equal(reads, 3)
     await click('traffic-check')
     assert.match(await el('disclosure').innerText(), /point to avoid/)
     await permit(false)
@@ -199,6 +235,70 @@ try {
     await click('traffic-undo')
     assert.match(await el('by-drive').innerText(), /10 min/)
     assert.equal(requests.length, 5)
+    const addArea = async (n) => {
+      await click('road-alerts')
+      assert.equal(await page.locator('#traffic-map .avoided-area').count(), n - 1)
+      await el('traffic-slider').evaluate((slider) => {
+        slider.value = 500
+        slider.dispatchEvent(new Event('input'))
+      })
+      await click('traffic-check')
+      if (n > 1) assert.match(await el('disclosure').innerText(), /previously marked/)
+      await permit()
+      await el('traffic-use').waitFor()
+      if (n > 1) assert.equal(requests.at(-1).bypass.length, n)
+      await click('traffic-use')
+    }
+    await addArea(1)
+    await addArea(2)
+    assert.match(await el('by-drive').innerText(), /20 min/)
+    await addArea(3)
+    await click('road-alerts')
+    assert.equal(await page.locator('#traffic-map .avoided-area').count(), 3)
+    assert.ok(await el('traffic-slider').isDisabled())
+    await shot('avoided')
+    await click('traffic-undo')
+    assert.match(await el('by-drive').innerText(), /20 min/)
+    await click('road-alerts')
+    assert.equal(await page.locator('#traffic-map .avoided-area').count(), 2)
+    await el('traffic-slider').evaluate((slider) => {
+      slider.value = 500
+      slider.dispatchEvent(new Event('input'))
+    })
+    assert.ok(await el('traffic-check').isEnabled())
+    await page.locator('#traffic-areas button').first().click()
+    assert.ok(
+      await el('traffic-check').isDisabled(),
+      'Inspecting an existing area must clear a provisional pin',
+    )
+    await click('traffic-remove-1')
+    assert.match(await el('by-drive').innerText(), /20 min/)
+    await click('road-alerts')
+    assert.equal(await page.locator('#traffic-map .avoided-area').count(), 1)
+    await click('traffic-close')
+    if (width === 390) {
+      await click('find-stop')
+      await el('along-hit-0').waitFor()
+      const preserved = requests.at(-1).bypass[1]
+      await click('along-compare')
+      assert.match(await el('disclosure').innerText(), /ignore marked areas/)
+      await permit()
+      await el('along-hit-0').filter({ hasText: /min/ }).waitFor()
+      assert.ok(requests.at(-1).sources)
+      assert.equal(requests.at(-1).bypass, undefined)
+      await click('along-route')
+      assert.match(await el('disclosure').innerText(), /marked areas/)
+      const beforeCheck = requests.length
+      await permit()
+      await el('along-info')
+        .filter({ hasText: /Green shows|could not/i })
+        .waitFor()
+      const checked = requests.slice(beforeCheck)
+      assert.ok(checked.length >= 5)
+      for (const request of checked)
+        assert.deepEqual(request.bypass, request.costing === 'auto' ? preserved : undefined)
+      await click('along-close')
+    }
     await click('add-stop')
     await set('via-1', '51.5, -3.2')
     await click('get-routes')
@@ -214,7 +314,19 @@ try {
     assert.equal(requests.at(-1).locations[0].lon, -3.2)
     await click('traffic-use')
     assert.match(await el('by-drive').innerText(), /25 min/)
-    assert.equal(reads, 2)
+    await click('drive-options')
+    await click('avoid-motorways')
+    await click('drive-check')
+    assert.match(await el('disclosure').innerText(), /marked area/)
+    await permit()
+    await el('drive-use').waitFor()
+    assert.equal(requests.at(-2).bypass, undefined)
+    assert.deepEqual(requests.at(-1).bypass, requests.at(-3).bypass)
+    await click('drive-use')
+    await click('part-open-2')
+    assert.equal(await page.locator('#guide-map .avoided-area').count(), 1)
+    await click('guide-close')
+    assert.equal(reads, 3)
     await click('road-alerts')
     await el('traffic-slider').focus()
     await page.keyboard.press('Home')

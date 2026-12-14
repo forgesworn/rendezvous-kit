@@ -1,3 +1,4 @@
+import { clearOf, validAreas } from './detours.js'
 import { isLaneGuidance } from './lib/index.js'
 import { turnDetails, checkTurn } from './turns.js'
 import { validAvoid } from './drive.js'
@@ -38,6 +39,7 @@ export function journeyFor(route, name, mode) {
   return {
     version: 1,
     ...(mode === 'drive' && route.laneGuidance ? { laneGuidance: route.laneGuidance } : {}),
+    ...(mode === 'drive' && route.detours ? { detours: route.detours } : {}),
     ...(mode === 'drive' && route.avoid ? { avoid: route.avoid } : {}),
     ...(startGap ? { startGap } : {}),
     ...(endGap ? { endGap } : {}),
@@ -60,9 +62,21 @@ export function journeyFor(route, name, mode) {
 }
 
 /** Build a local turn index and consume fixes without retaining a position history. */
-export function prepareGuide({ version, name, mode, path, steps, startGap, endGap, avoid, laneGuidance }) {
+export function prepareGuide({
+  version,
+  name,
+  mode,
+  path,
+  steps,
+  startGap,
+  endGap,
+  avoid,
+  detours,
+  laneGuidance,
+}) {
   if (
     version !== 1 ||
+    (detours !== undefined && (mode !== 'drive' || !validAreas(detours))) ||
     (avoid !== undefined && (mode !== 'drive' || !validAvoid(avoid))) ||
     [startGap, endGap].some(
       (gap) => gap !== undefined && (!Number.isInteger(gap) || gap < 15 || gap > 500),
@@ -83,6 +97,7 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
   if (laneGuidance !== undefined && (mode !== 'drive' || !isLaneGuidance(laneGuidance, path.length)))
     throw Error('Invalid lane markings')
   const track = prepareTrack(path)
+  if (detours && !detours.every((point) => clearOf(track, point))) throw Error('Drive crosses a marked area')
   const starts = steps.map(({ index, text, minutes, street, speech }, i) => {
     checkTurn(steps[i])
     if (speech !== undefined && (typeof speech !== 'string' || speech.length > 500))

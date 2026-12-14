@@ -1,3 +1,4 @@
+import { legAreas, areaNotice, drawAreas } from './detours.js'
 import { driveNotice } from './drive.js'
 import { liveEngine } from './services.js'
 import { routerAvailable } from './recovery.js'
@@ -49,6 +50,7 @@ function draw(current, next, area, signal) {
     line(path, 'white', 9)
     line(path, '#10664e', 5)
   }
+  for (const areas of legAreas(next)) drawAreas(map, areas)
   const markers = [after[0][0], ...after.map((path) => path.at(-1))]
   markers.forEach((point, i) =>
     L.circleMarker(point, {
@@ -67,6 +69,7 @@ function draw(current, next, area, signal) {
 export function drivingOptions({ avoid, current, roads, points, stays, area, duration, distance, apply }) {
   const dialog = $('prefs')
   if (dialog.open) return
+  const areas = legAreas(current)
   const inputs = [...dialog.querySelectorAll('input')]
   for (const input of inputs) input.checked = avoid.includes(input.value)
   const chosen = () => inputs.filter((input) => input.checked).map((input) => input.value)
@@ -153,6 +156,7 @@ export function drivingOptions({ avoid, current, roads, points, stays, area, dur
             ' on Hetzner will receive each pair of consecutive coordinates, driving mode and your IP in ' +
             (count === 1 ? 'one request.' : 'up to ' + count + ' requests.') +
             driveNotice(selection) +
+            areaNotice(areas.flat().filter(Boolean).length) +
             ' Names, stays and arrival time stay here.',
         ))
       ) {
@@ -161,7 +165,13 @@ export function drivingOptions({ avoid, current, roads, points, stays, area, dur
       }
       if (!ready()) return
       $('info').textContent = 'Checking the drive…'
-      const parts = await roadParts(liveEngine(url, null, undefined, selection), points, 'drive', signal)
+      const parts = await roadParts(
+        liveEngine(url, null, undefined, selection),
+        points,
+        'drive',
+        signal,
+        areas,
+      )
       if (!ready()) return
       if (!parts) throw Error('No match')
       review(parts, selection, signal)

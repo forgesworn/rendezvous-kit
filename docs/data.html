@@ -174,10 +174,18 @@
       <p>
         Mark a point on the route or choose a report to mark the nearest point on your drive.
         Preview alternative uses a route already on this device when one clears the 150 m circle.
-        Find detour asks before sending both ends of that leg, driving options, the marked point and
-        your IP to the ForgeSworn router on Hetzner. The browser checks the returned road line against
-        the circle. This does not guarantee avoidance of a whole closure. Only Use detour changes your
-        trip. Replanning and rerouting may use the same road again.
+        Find detour asks before sending both ends of that leg, driving options, up to three marked points
+        on the leg and your IP to the ForgeSworn router on Hetzner. The browser checks every segment of
+        the returned drive against all its circles. This cannot guarantee avoidance of a whole closure.
+        Use detour applies the change. Undo detour restores the previous drive. Remove drops an area
+        from future checks while keeping the current path.
+      </p>
+      <p>
+        Each driving leg keeps its marked areas for changes to driving options and rerouting.
+        Route via in the stop finder includes those points on both new driving legs. Time comparisons
+        and stop order estimates ignore the circles. Directly changing pins, entrances, stops or their
+        order clears the routes and areas. The marked centres stay out of group plans, invitations,
+        walking and cycling requests.
       </p>
       <h2>Walking to and from a road route</h2>
       <p>
@@ -262,16 +270,18 @@
       </p>
       <p>
         With the default router, New route asks before sending your current precise position, the route
-        destination, travel mode and any driving options once to dl.forgesworn.dev. This can reveal your precise location even if
+        destination, travel mode, driving options and marked centres on this leg once to dl.forgesworn.dev. This can reveal your precise location even if
         the original plan had approximate starts. The server also receives your IP address. Auto reroute is
         off by default. If you enable it, the same data can be sent after sustained off-route readings, at
         most once every 30 seconds automatically. Turn Auto reroute off to withdraw permission. Rerouting
-        needs a connection. The replacement exists only while following and never overwrites a saved or group
-        route.
+        needs a connection. The planner pauses rerouting while the reported position and its accuracy
+        overlap a marked area. If it cannot confirm a replacement clear of every circle it keeps the original
+        directions. The replacement exists only while following and never overwrites a saved or group route.
       </p>
       <p>
         Save offline in the journey view keeps the app and one trip in this browser, including its start,
-        destination, stop names and stays, travel modes, driving options, paths and directions for all selected legs and walks.
+        destination, stop names and stays, travel modes, driving options, exact centres of marked areas,
+        paths and directions for all selected legs and walks.
         A loaded Route map is saved too. This
         replaces any previously saved journey. Live position updates, group details and invitation keys are
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.
