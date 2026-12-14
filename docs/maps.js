@@ -254,7 +254,17 @@ async function firstMatches(rows, text, near, options, hasLocality, current) {
     return combine(venues, streets, options, text)
   }
   const venues = await places
-  if (venues.length || !radius || hasLocality || !current()) return venues
+  if (!radius || hasLocality || !current()) return venues
+  // A shortened venue name can also be the exact street name. Keep the
+  // street choice consistent with the full directory and saved areas.
+  if (
+    /^the\s+/i.test(options.query) &&
+    venues.length &&
+    sameName(venues[0].name, options.query.replace(/^the\s+/i, ''))
+  ) {
+    return combine(venues, await roads().catch(() => []), options, text)
+  }
+  if (venues.length) return venues
   return roads()
 }
 

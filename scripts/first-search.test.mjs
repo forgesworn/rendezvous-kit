@@ -10,7 +10,8 @@ const file = (name) => readFileSync('docs/map/' + name + '.gz')
 const towns = JSON.parse(gunzipSync(file('cities.json')))
 const centres = file('centres.bin'),
   landmarks = file('landmarks.json')
-assert.ok(centres.length < 1800000 && landmarks.length < 700000)
+// Include galleries, markets, stadiums and music venues with their mapped entrances.
+assert.ok(centres.length < 1800000 && landmarks.length < 750000)
 const quick = await openDirectory(centres, 'centres')
 const full = await openDirectory(file('streets.bin'), 'streets')
 const local = await openDirectory(landmarks)
@@ -48,6 +49,19 @@ for (const q of [
   const first = (await namedPlaces(towns, local, q))[0]
   assert.ok(first, q)
   assert.deepEqual(first, (await namedPlaces(towns, venues, q))[0], q)
+}
+// Never substitute a garden, station or other nearby namesake for the intended destination.
+for (const [name, type] of [
+  ['Tate Modern', 'gallery'],
+  ['Borough Market', 'marketplace'],
+]) {
+  for (const query of [name, name + ', London']) {
+    const [first] = await namedPlaces(towns, local, query)
+    assert.equal(first?.name, name, query)
+    assert.equal(first.venueType, type)
+    assert.ok(first.access?.length > 1)
+    assert.deepEqual(first, (await namedPlaces(towns, venues, query))[0])
+  }
 }
 // A station often carries just its town or neighbourhood name in the map.
 for (const [query, name] of [

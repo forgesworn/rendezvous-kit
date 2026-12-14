@@ -65,6 +65,22 @@ try {
   assert.equal(found.length, 1)
   assert.equal(found[0].wheelchair, 'yes')
   assert.equal(found[0].photo, 'https://example.org/image.jpg')
+  globalThis.fetch = async (_, req) => {
+    const query = req.body.get('data')
+    assert.ok(query.includes('shop'))
+    return Response.json({
+      elements: [
+        { center: from, tags: { name: 'Arts Hall', tourism: 'gallery' } },
+        { center: from, tags: { name: 'Print Shop', shop: 'gallery' } },
+        { center: from, tags: { name: 'Arcade', shop: 'mall' } },
+      ],
+    })
+  }
+  const places = await details(from, ['gallery', 'mall'], new URL('https://example.org/overpass'), signal)
+  assert.deepEqual(
+    places.map((p) => p.name),
+    ['Arts Hall', 'Arcade'],
+  )
 } finally {
   globalThis.fetch = original
 }

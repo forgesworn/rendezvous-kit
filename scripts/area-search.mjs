@@ -31,10 +31,11 @@ function pack(id, name = 'Harbour Hall') {
 const london = pack('29'),
   other = pack('42')
 const previous = pack('29', 'Old Gallery')
+const last = pack('29', 'Earlier Hall')
 let browser
 try {
   browser = await chromium.launch()
-  for (const width of [1280, 390, 320]) {
+  for (const width of [1280, 390, 375, 320]) {
     const page = await browser.newPage({
       viewport: { width, height: width === 320 ? 650 : 850 },
       hasTouch: width < 500,
@@ -75,12 +76,17 @@ try {
           contentType: 'text/javascript',
           body: 'export const areas=' + JSON.stringify({ 29: previous.meta }),
         })
+      if (url === site + 'map/areas-20261213.js')
+        return r.fulfill({
+          contentType: 'text/javascript',
+          body: 'export const areas=' + JSON.stringify({ 29: last.meta }),
+        })
       if (url === site + 'map/areas.js')
         return r.fulfill({
           contentType: 'text/javascript',
           body: 'export const areas=' + JSON.stringify({ 29: london.meta, 42: other.meta }),
         })
-      if (url.startsWith('https://dl.forgesworn.dev/rendezvous/search/20261213/areas/')) {
+      if (url.startsWith('https://dl.forgesworn.dev/rendezvous/search/20261214/areas/')) {
         files.push(url.split('/').pop())
         if (req.headers().referer) issues.push('area referrer')
         return r.fulfill({
@@ -187,16 +193,23 @@ try {
         const probe = await caches.open('persistence-test')
         await probe.put('/probe', new Response('retained'))
       })
-      if (width === 390) {
-        // Upgrade a saved copy from before version headers were added.
-        await page.evaluate(async (bytes) => {
-          const scope = new URL('./', location.href)
-          const cache = await caches.open('rendezvous-region:' + scope.href)
-          await cache.put(
-            new URL('saved-search-area', scope),
-            new Response(new Uint8Array(bytes), { headers: { 'X-Region': '29' } }),
-          )
-        }, Array.from(previous.bytes))
+      if (width === 390 || width === 375) {
+        // Restore both earlier editions, including the one without a header.
+        await page.evaluate(
+          async ({ bytes, headers }) => {
+            const scope = new URL('./', location.href)
+            const cache = await caches.open('rendezvous-region:' + scope.href)
+            await cache.put(
+              new URL('saved-search-area', scope),
+              new Response(new Uint8Array(bytes), { headers }),
+            )
+          },
+          {
+            bytes: Array.from(width === 390 ? previous.bytes : last.bytes),
+            headers:
+              width === 390 ? { 'X-Region': '29' } : { 'X-Region': '29', 'X-Area-Version': '20261213' },
+          },
+        )
       }
       await page.goto(site + '#route')
       await page.reload()
@@ -214,7 +227,7 @@ try {
         await confirm(true)
       }
       await number.waitFor()
-      if (width === 390 && !evicted) assert.match(await el('area-status').textContent(), /Earlier edition/)
+      if (width < 400 && !evicted) assert.match(await el('area-status').textContent(), /Earlier edition/)
       console.log(
         width,
         evicted ? 'Renewed consent after browser eviction' : 'Reopened verified area without downloading',

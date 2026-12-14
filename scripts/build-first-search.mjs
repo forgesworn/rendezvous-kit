@@ -16,6 +16,10 @@ const venues = JSON.parse(unpack('venues.json'))
 const major = new Set([
   'attraction',
   'museum',
+  'gallery',
+  'marketplace',
+  'stadium',
+  'music_venue',
   'theatre',
   'station',
   'train_station',
