@@ -11,9 +11,9 @@
 // toolchain. The android step needs the Android SDK and NDK and the
 // aarch64-linux-android and x86_64-linux-android Rust targets; it links the
 // JNI library for each and compiles the Kotlin binding against android.jar.
-// The ios step needs Xcode and the aarch64-apple-ios target; it links the C
-// harness and the Swift binding for iPhone; it does not run them, which
-// needs a device or the aarch64-apple-ios-sim target.
+// The ios step needs Xcode and the aarch64-apple-ios and aarch64-apple-ios-sim
+// targets; it builds the core for both and links the C harness and the Swift
+// binding for iPhone without running them.
 //
 // The simulator step runs the vectors on the booted iOS simulator that
 // IOS_SIMULATOR names, and only that one: the C harness through simctl, then
@@ -196,6 +196,8 @@ if (want('device')) {
 
 // iPhone: the C harness and the Swift binding, each linked with the core.
 if (want('ios')) {
+  // The simulator's library too, which the app links when built for one.
+  staticFor('aarch64-apple-ios-sim')
   const lib = staticFor('aarch64-apple-ios')
   const sdkPath = execFileSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path'], { encoding: 'utf8' }).trim()
   const out = resolve(build, 'ios')
@@ -210,7 +212,7 @@ if (want('ios')) {
   clean(join(out, 'libNavCore.dylib'))
   const symbols = execFileSync('xcrun', ['nm', '-gU', join(out, 'libNavCore.dylib')], { encoding: 'utf8' })
   if (!/_nav_plan_new/.test(symbols)) throw Error('The iOS library does not contain the core')
-  console.log('iOS arm64: the C harness and the Swift binding link with the core (not run: no device or simulator target)')
+  console.log('iOS arm64: the C harness and the Swift binding link with the core (run them with the simulator step)')
 }
 
 // iOS simulator: the C harness and the Swift binding run there, not only link.

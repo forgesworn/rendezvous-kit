@@ -1,0 +1,64 @@
+# Source for Navigate.xcodeproj: regenerate with `xcodegen generate` in this
+# folder after changing it. The app compiles the Swift binding from
+# ../apple/Sources/NavCore and links the core's static library, which
+# `node navigation/scripts/native.mjs ios` builds with local paths remapped.
+name: Navigate
+options:
+  bundleIdPrefix: dev.forgesworn.navigation
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    # The service the app calls. Override on the xcodebuild command line.
+    NAV_SERVICE: https://dl.forgesworn.dev/rendezvous/
+targets:
+  Navigate:
+    type: application
+    platform: iOS
+    sources:
+      - path: Navigate
+      - path: ../apple/Sources/NavCore/NavCore.swift
+      - path: ../../../docs/map/cities.json.gz
+        # The towns directory, as the Android app and the web planner ship it.
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.forgesworn.navigation.placeholder
+        PRODUCT_NAME: Navigate
+        INFOPLIST_FILE: Navigate/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../apple/Sources/CNav
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(SRCROOT)/../../core/target/aarch64-apple-ios-sim/release/libforgesworn_navigation.a
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(SRCROOT)/../../core/target/aarch64-apple-ios/release/libforgesworn_navigation.a
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        DEBUG_INFORMATION_FORMAT: dwarf
+  NavigateUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    # Simulated location and appearance need iOS 17 in the test runner.
+    deploymentTarget: "17.0"
+    sources:
+      - path: NavigateUITests
+    dependencies:
+      - target: Navigate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.forgesworn.navigation.placeholder.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Navigate
+schemes:
+  Navigate:
+    build:
+      targets:
+        Navigate: all
+        NavigateUITests: [test]
+    test:
+      targets:
+        - NavigateUITests

@@ -41,7 +41,7 @@ public enum NavCore {
 
     public enum TrafficSource: UInt32 { case wales = 0, scotland = 1 }
 
-    public final class Plan: Owned {
+    public final class Plan: Owned, @unchecked Sendable {
         public func summary() throws -> String { try use { take(nav_plan_summary($0)) } }
 
         /// Match a snapshot as it stands at `now`, in milliseconds since the epoch.
@@ -59,7 +59,7 @@ public enum NavCore {
         }
     }
 
-    public final class Guide: Owned {
+    public final class Guide: Owned, @unchecked Sendable {
         public func info() throws -> String { try use { take(nav_guide_info($0)) } }
 
         /// One position: degrees, metres of accuracy, milliseconds since the epoch.
@@ -70,7 +70,7 @@ public enum NavCore {
         public func reset() throws { try use { nav_guide_reset($0) } }
     }
 
-    public final class Towns: Owned {
+    public final class Towns: Owned, @unchecked Sendable {
         public func search(_ query: String) throws -> String {
             try use { h in bytes(query) { take(nav_towns_search(h, $0, $1)) } }
         }

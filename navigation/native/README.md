@@ -10,6 +10,7 @@ The navigation core for Android, Apple platforms and any other C host. Each bind
 | `apple/` | A Swift package with the `NavCore` library, for iOS 16 and macOS 13 and later. |
 | `c/replay.c` | The C replay harness. |
 | `android/` | The Android app, the counterpart of `../web/`. |
+| `ios/` | The iOS app, from the same screens. |
 | `vectors.tsv` | 1,170 recorded calls and the WebAssembly core's answers, from `scripts/native-vectors.mjs`. |
 
 ## Using it
@@ -67,4 +68,26 @@ The device step needs `ANDROID_SERIAL` and touches only that device. It runs und
 
 It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
 
-Not yet: the map, traffic reports, saving a route for offline use, a new route from the current position, guidance with the screen locked (a foreground service), checking the postcode path and the voice on a device, TalkBack, an iOS app, store packaging and signing, and any physical phone.
+Not yet: the map, traffic reports, saving a route for offline use, a new route from the current position, guidance with the screen locked (a foreground service), checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
+
+## iOS app
+
+`ios/` holds the iOS host in UIKit: `App.swift` (the visit's state and shared views), `Screens.swift` (plan, routes and guidance) and `Host.swift` (requests, Core Location and speech). The app compiles the Swift binding from `apple/` and links the core's static library; it uses Apple frameworks only. It follows the Android app's screens, consent wording and rules, with three differences:
+
+- **Location:** Core Location cannot be limited to satellites, so iOS may use Apple's Wi-Fi positioning. The app itself sends no position anywhere, and asks for location only when guidance or "Use my location" first needs it.
+- **Requests:** URLSession with no cookies, cache or redirects. Every header is a fixed value, with the language pinned to `en` instead of the device's list.
+- **Screen:** dynamic type, light and dark, iPhone and iPad.
+
+`project.yml` is the source of `Navigate.xcodeproj` ([XcodeGen](https://github.com/yonaskolb/XcodeGen), a build-time generator, not linked into the app); both are committed, so Xcode alone can build it. There is no team or signing, and the bundle id is `dev.forgesworn.navigation.placeholder`.
+
+`node navigation/scripts/ios-app.mjs [--service URL]` builds the core and the app for iPhone, unsigned. With `--check` and `IOS_SIMULATOR` naming a booted simulator, it runs the UI test in `NavigateUITests/` against a mocked service on the Mac, saves screenshots in `build/ios-app/screens`, and removes the app. The check covers:
+
+1. Launch makes no request and shows no prompt, and the app names the mocked service before any consent, so it cannot reach another.
+2. Typed coordinates are matched on the device.
+3. One route request, only after consent, offering both routes, in light and dark.
+4. Guidance asks for consent and then permission, and follows simulated positions through the turns.
+5. Arrival shows that location has stopped. This is the app's own state: unlike Android, the check has no system record of location requests to read.
+6. Following sends nothing.
+7. The request carries only the two points, and every header is pinned to a fixed value.
+
+It passes on an iOS 26.5 simulator (iPhone 17). Not yet: a device, VoiceOver, guidance with the screen locked, the map and the other features missing from Android.

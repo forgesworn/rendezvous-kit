@@ -11,7 +11,7 @@ A free, UK-first navigation app that does not track its users. No account, adver
 - Follow a route with turn, roundabout and distance prompts, the next turn when two are close together, remaining distance and arrival time. Off-route detection explains which way to rejoin. A new route from the current position is a separate choice. Location stops on arrival or Stop.
 - Speak prompts only with an on-device voice. Remote voices are never used; without a local voice the prompts stay on screen.
 - Save one route for offline use. After a cold restart without a connection the app opens, the saved route guides, and the app explains that a new route needs a connection.
-- On Android, a debug build covers search, route comparison and guidance with the same consent and location rules. It has no map, traffic, saved routes or rerouting yet. See [native/README.md](native/README.md).
+- On Android and iOS, debug builds cover search, route comparison and guidance with the same consent rules. They have no map, traffic, saved routes or rerouting yet. See [native/README.md](native/README.md).
 
 Not yet: street map tiles, dropped pins, venue and street search, incidents outside Wales, English and Northern Irish reports, traffic-adjusted times, background guidance with the screen locked, and the meet-up planner inside the app. See the repository's main README for the group planner.
 
@@ -42,7 +42,7 @@ Loading the app, a postcode pack or the traffic files reveals your IP address to
 | `web/` | HTML, CSS and plain JavaScript | The web host: screen, consent dialogs, fetch, geolocation, local speech, Cache Storage and the offline service worker. It makes no routing or guidance decisions. |
 | `native/` | C, Kotlin and Swift | The C header, a JNI bridge with a Kotlin binding, and a Swift package: the same core for Android and Apple hosts. They replay the core's recorded calls and agree with the WebAssembly build. See [native/README.md](native/README.md). |
 | `native/android/` | Kotlin, platform APIs only | The Android host: search, route comparison and guidance. |
-| Apple app | Swift (planned) | The same screens over the Swift package. |
+| `native/ios/` | Swift, UIKit | The iOS host: the same screens over the Swift package. |
 
 Guidance follows a route with Map Kit's Rust track matcher. The core is a port of the planner's JavaScript (`journeyFor`, `prepareGuide`, `GuidanceCues`, `spokenTurn`, the Traffic Wales checks and town search), which remains the oracle: `scripts/conformance.mjs` replays the same journeys, thousands of noisy fixes, traffic snapshots and searches through both and requires them to agree. Scottish reports have no planner counterpart yet; the core's unit tests and the journey check cover them.
 
