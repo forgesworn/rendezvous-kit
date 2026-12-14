@@ -69,3 +69,14 @@ export function alertsNear(track, reports) {
     .filter((hit) => hit.offsetMetres <= 500)
     .sort((a, b) => a.metres - b.metres)
 }
+
+/** Compare hits from one snapshot. The same title can describe several locations. */
+export function reportChanges(current, proposed) {
+  const before = new Set(current.map((hit) => hit.report))
+  const after = new Set(proposed.map((hit) => hit.report))
+  return {
+    shared: proposed.filter((hit) => before.has(hit.report)),
+    added: proposed.filter((hit) => !before.has(hit.report)),
+    removed: current.filter((hit) => !after.has(hit.report)),
+  }
+}

@@ -799,9 +799,14 @@
         <div class="traffic-summary">
           <small>Current drive</small>
           <strong id="traffic-current"></strong>
+          <span id="traffic-detail"></span>
           <button id="traffic-undo" hidden>Undo detour</button>
         </div>
         <section id="traffic-pick">
+          <section id="traffic-alternatives" hidden>
+            <h3 id="traffic-compare">Other drives</h3>
+            <div id="traffic-choices"></div>
+          </section>
           <section id="traffic-marked" hidden>
             <h3>Areas to avoid on this leg</h3>
             <div id="traffic-areas"></div>
@@ -809,7 +814,10 @@
           </section>
           <h3>Avoid a stretch of road</h3>
           <p>Tap the route or move the slider to mark a 150 m radius. Zoom in to check the location.</p>
-          <label for="traffic-slider" id="traffic-position">Choose a point</label>
+          <div class="traffic-location">
+            <label for="traffic-slider" id="traffic-position">Choose a point</label>
+            <button id="traffic-clear" hidden>Clear mark</button>
+          </div>
           <input type="range" id="traffic-slider" min="0" max="1000" step="1" />
           <div id="traffic-wales">
             <h3>Welsh road reports</h3>
@@ -817,6 +825,7 @@
             <button id="traffic-refresh">Check Welsh roads</button>
             <p id="traffic-status" role="status"></p>
             <div id="traffic-credit"></div>
+            <button id="traffic-next-leg" hidden></button>
             <div id="traffic-results"></div>
           </div>
         </section>
@@ -827,14 +836,16 @@
             <b id="traffic-change"></b>
           </div>
           <p id="traffic-notes"></p>
-          <p>Green shows the detour. Dashes show the current drive. Red circles mark areas to avoid.</p>
-          <p>Reroutes on this leg keep your marked areas. Editing the trip endpoints or stop order resets them. Check connecting walks.</p>
+          <p>Green shows the proposed drive. Dashes show the current drive. Red circles mark areas to avoid.</p>
+          <p id="traffic-rules">Reroutes on this leg keep your marked areas. Editing the trip endpoints or stop order resets them. Check connecting walks.</p>
           <div id="traffic-proposal"></div>
         </section>
       </div>
       <div class="traffic-actions">
         <p id="traffic-info" role="status"></p>
         <div>
+          <button id="traffic-browse" hidden>Check Welsh roads</button>
+          <button id="traffic-locate">Mark an area</button>
           <button id="traffic-local" hidden>Preview alternative</button>
           <button id="traffic-check">Find detour</button>
           <button id="traffic-back" hidden>Back</button>

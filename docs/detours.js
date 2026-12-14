@@ -65,3 +65,10 @@ export function drawAreas(layer, areas, ring = L.circle) {
     }).addTo(layer)
   }
 }
+
+/** Keep router order and test every marked area against the whole alternative. */
+export function clearChoices(part, areas, trackFor) {
+  return (part.choices ?? []).filter(
+    (trip) => trip !== part.selected && areas.every((point) => clearOf(trackFor(trip), point)),
+  )
+}
