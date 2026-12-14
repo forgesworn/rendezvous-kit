@@ -10,8 +10,9 @@
     "serve": "node scripts/serve.mjs",
     "test:core": "cargo test --manifest-path core/Cargo.toml --locked",
     "test:conformance": "node scripts/conformance.mjs",
+    "test:hostile": "node scripts/mutate.mjs",
     "test:e2e": "node scripts/e2e.mjs",
-    "check": "npm run test:core && npm run test:conformance && npm run test:e2e"
+    "check": "npm run test:core && npm run test:conformance && npm run test:hostile && npm run test:e2e"
   },
   "license": "MIT"
 }

@@ -1,0 +1,134 @@
+// Feed damaged and hostile inputs to every core entry point. Each must
+// return an ordinary error or a result; a Wasm trap fails the check.
+//   node navigation/scripts/mutate.mjs [rounds per input, default 1500]
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
+import { loadCore } from '../web/core.js'
+import { bayDrives, bulletin, castle, senedd } from './fixtures.mjs'
+
+const rounds = Number(process.argv[2] ?? 1500)
+const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
+let core = await loadCore(wasm)
+
+// Small deterministic generator so failures replay.
+let seed = 0x5eed
+const rand = () => ((seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) / 2 ** 32)
+const pick = (list) => list[Math.floor(rand() * list.length)]
+const odd = [
+  NaN, Infinity, -Infinity, -0, 1e308, -1e308, 2 ** 53, -1, 0, 0.5, 1e-320, 4294967296, 91, -181,
+  '', 'x', '\u0000', '\ud800', '\udfff\ud800', 'é'.repeat(300), '9'.repeat(400), null, true, false,
+  [], {}, [[]], [[1]], [[NaN, NaN]], { version: 1 }, Array.from({ length: 70 }, () => 0),
+]
+const hostileText = ['{', '[', '"', '[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[', '1e999', '-', '{"a":1,"a":2}', '"\\ud800"', '"\\u12"', '﻿{}', '{"a":1}x']
+
+function walk(value, visit) {
+  visit(value)
+  if (value && typeof value === 'object') for (const k of Object.keys(value)) walk(value[k], visit)
+}
+// Replace, delete or duplicate one node of a JSON value.
+function mutateValue(base) {
+  const copy = structuredClone(base)
+  const holders = []
+  walk(copy, (v) => v && typeof v === 'object' && Object.keys(v).length && holders.push(v))
+  const holder = pick(holders)
+  const key = pick(Object.keys(holder))
+  const r = rand()
+  if (r < 0.6) holder[key] = pick(odd)
+  else if (r < 0.75) Array.isArray(holder) ? holder.splice(Number(key), 1) : delete holder[key]
+  else if (r < 0.9) holder[key] = structuredClone(Array.isArray(holder[key]) ? [...holder[key], ...holder[key]] : holder[key])
+  else holder[key] = Array.isArray(holder) ? structuredClone(holder) : { ...holder }
+  return copy
+}
+// Flip, cut or splice bytes.
+function mutateBytes(text) {
+  const bytes = new TextEncoder().encode(text)
+  const r = rand()
+  if (r < 0.3) return bytes.slice(0, Math.floor(rand() * bytes.length))
+  const out = new Uint8Array(bytes)
+  const n = 1 + Math.floor(rand() * 8)
+  for (let i = 0; i < n && out.length; i++) out[Math.floor(rand() * out.length)] = Math.floor(rand() * 256)
+  return out
+}
+function variant(base) {
+  const r = rand()
+  if (r < 0.55) return JSON.stringify(mutateValue(base))
+  if (r < 0.95) return mutateBytes(JSON.stringify(base))
+  return pick(hostileText)
+}
+
+const traps = []
+let ordinary = 0
+let accepted = 0
+function attempt(label, fn) {
+  try {
+    fn()
+    accepted++
+  } catch (e) {
+    if (e instanceof WebAssembly.RuntimeError || !(e instanceof Error) || /^(?:Released)$/.test(e.message)) {
+      traps.push(label + ': ' + e)
+      return loadCore(wasm).then((fresh) => (core = fresh))
+    }
+    assert.ok(typeof e.message === 'string' && e.message.length > 0 && e.message.length < 300, label + ' error text: ' + e.message)
+    ordinary++
+  }
+}
+
+const { response } = bayDrives()
+const request = { from: castle, to: senedd, mode: 'drive', alternates: true }
+const reports = bulletin(Date.now() - 60000)
+const plan = core.plan(request, response)
+const journey = plan.journey(0, 'Senedd')
+plan.free()
+const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
+const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows
+const pack = [['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]
+
+for (let i = 0; i < rounds; i++) {
+  await attempt('routeRequest', () => core.routeRequest(variant(request)))
+  await attempt('plan', () => {
+    const p = core.plan(rand() < 0.2 ? variant(request) : JSON.stringify(request), variant(response))
+    try {
+      p.summary()
+      p.traffic(variant(reports), pick([Date.now(), NaN, -1, 1e300, reports.asOf]))
+      p.journey(pick([0, 1, 2, -1, 99, NaN, 2 ** 31]), pick(['Senedd', '', 'é'.repeat(500), '\ud800']))
+    } finally {
+      p.free()
+    }
+  })
+  await attempt('guide', () => {
+    const g = core.guide(variant(journey))
+    try {
+      g.info()
+      for (let k = 0; k < 6; k++) g.fix(pick([castle.lat, NaN, 91, -1e308]), pick([castle.lon, Infinity, -181]), pick([5, 0, -1, NaN, 1e308]), pick([1000 * k, -1e15, NaN, 1e300]))
+    } finally {
+      g.free()
+    }
+  })
+  if (i % 5 === 0) await attempt('towns', () => {
+    const t = core.towns(variant(towns))
+    try {
+      t.search(pick(['Cardiff', '', 'St ', 'é'.repeat(200), '\ud800', '51.4, -3.1', 'NaN, NaN', '9'.repeat(400)]))
+    } finally {
+      t.free()
+    }
+  })
+  await attempt('postcode', () => {
+    core.postcodeArea(pick(['CF99 1SN', '', 'ZZ', '\ud800', '9'.repeat(300)]))
+    core.postcodeMatch(variant(pack), pick(['CF99 1SN', 'CF10', '', 'é']))
+  })
+}
+
+// Valid fixes in extreme sequences on a real journey.
+const g = core.guide(journey)
+const info = g.info()
+for (let i = 0; i < rounds * 4; i++) {
+  const [lat, lon] = pick(info.path)
+  await attempt('fix', () => g.fix(lat + (rand() - 0.5) * pick([0, 1e-4, 1e-2, 10]), lon + (rand() - 0.5) * pick([0, 1e-4, 1e-2, 10]), pick([1, 5, 30, 51, 1e6]), pick([i * 1000, i * 1000 - 1e7, 0, Number.MAX_SAFE_INTEGER])))
+}
+g.free()
+// A released handle is refused in JavaScript, never passed to the core.
+assert.throws(() => g.info(), /Released/)
+
+assert.deepEqual(traps, [], 'The core trapped')
+console.log(ordinary + accepted + ' hostile calls: ' + ordinary + ' refused with an error, ' + accepted + ' accepted, no traps')

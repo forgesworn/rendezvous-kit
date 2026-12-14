@@ -51,6 +51,7 @@ Run from the repository root.
 cargo test --manifest-path navigation/core/Cargo.toml --locked   # core unit tests
 node navigation/scripts/build.mjs --wasm                         # rebuild web/core.wasm (needs the wasm32-unknown-unknown target)
 node navigation/scripts/conformance.mjs                          # core.wasm against the planner's JavaScript
+node navigation/scripts/mutate.mjs                               # damaged and hostile input must never trap the core
 PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs   # NAV_BROWSER=firefox or webkit for the other engines
 node navigation/scripts/serve.mjs                                 # http://127.0.0.1:8080/ with service paths disabled
 node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to the ForgeSworn service
