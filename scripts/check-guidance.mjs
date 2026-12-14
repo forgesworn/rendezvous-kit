@@ -20,7 +20,8 @@ const engine = new ValhallaEngine({
   fetch: (url, init) => fetch(url, { ...init, redirect: 'error', credentials: 'omit' }),
 })
 const routes = []
-const alternatives = process.argv.includes('--alternatives')
+const extended = process.argv.includes('--extended')
+const alternatives = extended || process.argv.includes('--alternatives')
 if (alternatives) {
   const point = ([lat, lon]) => ({ lat, lon })
   for (const [city, from, to] of pairs) {
@@ -116,6 +117,7 @@ function replay(noise, seed) {
 // Repeat noisy trials on exactly the same paths. The second and subsequent
 // passes make no requests. Keep the order and seeds stable for comparisons.
 const seeds = alternatives ? [871, 531, 273, 7777, 2, 9999, 54321, 1261, 909, 613] : [871]
+if (extended) for (let n = 0; n < 60; n++) seeds.push(n * 397 + 23)
 const results = [0, 5, 10].map((noise) => {
   const trials = (noise ? seeds : [seeds[0]]).map((seed) => replay(noise, seed))
   const total = trials[0]

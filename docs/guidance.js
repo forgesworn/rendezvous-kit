@@ -161,6 +161,7 @@ export function prepareGuide({
   let accepted,
     pending,
     reversing = 0,
+    aligned = 0,
     arrival = 0
   return {
     lanes,
@@ -184,13 +185,13 @@ export function prepareGuide({
     },
     reset() {
       accepted = pending = undefined
-      reversing = arrival = 0
+      reversing = aligned = arrival = 0
     },
     fix(lat, lon, accuracy) {
       if (!Number.isFinite(accuracy) || accuracy < 0) throw RangeError('Invalid accuracy')
       if (accuracy > 50) {
         accepted = pending = undefined
-        reversing = arrival = 0
+        reversing = aligned = arrival = 0
         return { state: 'uncertain' }
       }
       const limit = Math.max(35, accuracy * 1.5)
@@ -200,7 +201,7 @@ export function prepareGuide({
       if (accepted && pos.offsetMetres > limit) pos = track.locate(lat, lon)
       if (pos.offsetMetres > limit) {
         accepted = pending = undefined
-        reversing = arrival = 0
+        reversing = aligned = arrival = 0
         const [y, x] = pos.point
         const heading = initialBearing([lon, lat], [x, y])
         return {
@@ -218,13 +219,16 @@ export function prepareGuide({
       // Don't commit to a distant leg (or announce arrival) on that evidence.
       const startRadius = Math.min(accuracy, 12)
       if (
-        !accepted &&
+        (!accepted || accepted.metres === 0) &&
         last > 1 &&
-        pos.metres > starts[1] + 3 &&
+        pos.metres >= starts[1] &&
         distanceFromCoords(lat, lon, ...path[0]) <= startRadius
       ) {
         const distant = pos.metres > 3 * accuracy || pos.metres >= starts[2]
         if (distant || !pending) {
+          // Keep the start as the reference for the next fix. A single
+          // point just outside this radius can still be on the wrong arm.
+          if (distant && !accepted) accepted = track.locate(...path[0], 0, accuracy)
           pending = distant ? undefined : pos
           return {
             state: 'following',
@@ -248,16 +252,19 @@ export function prepareGuide({
           Math.abs(pos.metres - pending.metres) <= 1.5 * distanceFromCoords(...pending.point, ...pos.point))
       // Two noisy fixes on either side of a corner can look far apart along
       // the road. Subtract both snap distances to bound movement on the ground
-      // without keeping raw fixes. Three consecutive backward matches confirm a
-      // reversal on a bend. A clear reversal needs no extra delay.
+      // without keeping raw fixes. On an ambiguous bend, require three
+      // consecutive matches within a metre of the line or five if scattered.
+      // Clear movement back along the road needs no extra delay.
       const backwards = delta < -tolerance
       reversing = backwards ? reversing + 1 : 0
+      aligned = backwards && pos.offsetMetres <= 1 ? aligned + 1 : 0
       const retracing =
-        backwards && (reversing >= 3 || ground - accepted.offsetMetres - pos.offsetMetres > tolerance)
+        backwards &&
+        (aligned >= 3 || reversing >= 5 || ground - accepted.offsetMetres - pos.offsetMetres > tolerance)
       if ((!jump || sameArm) && (delta >= 0 || retracing)) {
         accepted = pos
         pending = undefined
-        reversing = 0
+        reversing = aligned = 0
       } else {
         pending = jump ? pos : undefined
       }

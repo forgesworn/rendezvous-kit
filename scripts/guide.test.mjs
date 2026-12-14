@@ -150,6 +150,66 @@ assert.equal(bend.fix(0.00004, 0.0003, 6).step, 2)
 assert.equal(bend.fix(0, 0.0003, 6).step, 2)
 assert.equal(bend.fix(0, 0.0003, 6).step, 2)
 assert.equal(bend.fix(0, 0.0003, 6).step, 1)
+// Only a jump to the far arm fits a position close to the departure.
+// One more ambiguous sample just outside the start radius is not evidence
+// that the first two turns have already happened.
+const loop = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.00014],
+    [0, 0.00028],
+    [0.00006, 0.00028],
+    [0.00006, 0],
+    [0.001, 0],
+  ],
+  steps: [saved.steps[0], saved.steps[1], { ...saved.steps[2], index: 5 }],
+})
+assert.equal(loop.fix(0.00006, 0.00003, 10).step, 0)
+assert.equal(loop.fix(0.00006, 0.00003, 10).step, 0)
+const outside = loop.fix(0.00006, 0.00011, 10)
+assert.ok(outside.pos.metres > loop.starts[1])
+assert.equal(outside.step, 0)
+assert.equal(loop.fix(0, 0.00012, 10).step, 1)
+loop.reset()
+assert.equal(loop.fix(0.00006, 0.00011, 10).step, 2) // Starting part-way is still supported.
+loop.reset()
+assert.equal(loop.fix(0.00006, 0.00003, 10).step, 0)
+assert.equal(loop.fix(0.00006, 0.00011, 10).step, 0)
+assert.equal(loop.fix(0.00006, 0.00012, 10).step, 2) // Confirmed on the other arm.
+
+// A first sample can be on the short return bend, within three metres of
+// the first turn but also within the reported accuracy of the start.
+const forkedStart = prepareGuide({
+  ...saved,
+  path: [
+    [0, 0],
+    [0, 0.00005],
+    [0, 0.00009],
+    [0.000006, 0.000068],
+    [0.001, 0.000068],
+  ],
+  steps: [saved.steps[0], saved.steps[1], { ...saved.steps[2], index: 4 }],
+})
+assert.equal(forkedStart.fix(0.000006, 0.000068, 10).step, 0)
+assert.equal(forkedStart.fix(0.000006, 0.000068, 10).step, 1)
+
+// Three readings several metres off the road can fall behind a tight bend
+// while still overlapping the last position. Do not replay the last turn.
+const behind = () => corner.fix(0.00004, 0.00189, 10)
+corner.reset()
+assert.equal(past().step, 2)
+for (let i = 0; i < 4; i++) assert.equal(behind().step, 2)
+assert.equal(behind().step, 1) // Persistent movement back still wins.
+assert.equal(past().step, 2)
+assert.equal(before().step, 2)
+assert.equal(before().step, 2)
+assert.equal(behind().step, 2) // This reading breaks the run of close matches.
+assert.equal(past().step, 2)
+assert.equal(behind().step, 2)
+assert.equal(behind().step, 2)
+assert.equal(behind().step, 2)
+assert.equal(corner.fix(0, 0.0017, 10).step, 1) // A clear reversal is immediate.
 // Show the next instruction even if the first road is shorter than eight metres.
 const tiny = prepareGuide({
   ...saved,
