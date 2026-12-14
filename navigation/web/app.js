@@ -224,7 +224,7 @@ $('search').addEventListener('submit', async (event) => {
     openPlan(req, core.plan(req, bytes))
     status('')
   } catch (e) {
-    status(navigator.onLine ? 'No route: ' + e.message : 'You are offline. Finding a route needs a connection; saved journeys still work.')
+    status(navigator.onLine && !e.offline ? 'No route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Finding a route needs a connection; saved journeys still work.')
   } finally {
     $('find').disabled = false
   }
@@ -497,7 +497,7 @@ $('reroute').addEventListener('click', async () => {
     $('reroute').hidden = true
     guideStatus('New route ready.')
   } catch (e) {
-    guideStatus(navigator.onLine ? 'No new route: ' + e.message : 'Offline. Head back to the route; a new one needs a connection.')
+    guideStatus(navigator.onLine && !e.offline ? 'No new route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.')
   }
 })
 

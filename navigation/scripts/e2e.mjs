@@ -1,17 +1,52 @@
 // End-to-end journey against a mocked ForgeSworn service, with the privacy
 // contract written as assertions. Public landmarks and synthetic shapes only.
-//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs
+//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
 import { bayDrives, bulletin, castle, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = await startServer()
-const service = server.site + 'rendezvous/'
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const engine = process.env.BROWSER || 'chromium'
 const { response, paths } = bayDrives()
 const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
+
+// The mocked ForgeSworn service. It runs in the local server, so every
+// browser sends it real requests, including through a service worker.
+const calls = []
+const mock = { traffic: () => bulletin(Date.now() - 60000), rerouted: null }
+async function answer(req, res, path) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const entry = { url: path, method: req.method, body: chunks.length ? Buffer.concat(chunks).toString() : null, referer: req.headers.referer, cookie: req.headers.cookie }
+  calls.push(entry)
+  const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+  if (path === 'api/route' && req.method === 'POST') {
+    const [from] = JSON.parse(entry.body).locations
+    // A router snaps a new start to the road; rejoin the first drive.
+    if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+      mock.rerouted = trip(
+        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+        [
+          { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+          { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+          { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+          { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+          { type: 4, text: 'You have arrived at your destination.' },
+        ],
+      )
+      return json({ trip: mock.rerouted.trip })
+    }
+    return json(response)
+  }
+  if (path === 'traffic/wales-v1.json' && req.method === 'GET') return json(mock.traffic())
+  if (path === 'postal/CF.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(pack)
+  entry.unknown = true
+  return res.writeHead(404).end()
+}
+let unreachable = false
+const server = await startServer({ service: answer, unreachable: () => unreachable })
 
 // Positions every `step` metres along a path, as [lat, lon].
 function along(path, from = 0, to = Infinity, step = 30) {
@@ -53,6 +88,8 @@ function devices() {
   window.__deny = () => {
     for (const w of [...geo.watches.values()]) w.error({ code: 1, message: 'denied' })
   }
+  window.__blocked = []
+  addEventListener('securitypolicyviolation', (e) => window.__blocked.push(e.blockedURI + ' ' + e.violatedDirective))
   window.__spoken = []
   Object.defineProperty(window, 'speechSynthesis', {
     configurable: true,
@@ -64,55 +101,20 @@ function devices() {
   })
 }
 
-const browser = await chromium.launch()
+const browser = await playwright[engine].launch()
+console.log('Browser:', engine, browser.version())
 let failures = 0
 const errors = []
+let lastPage = null
 try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce' })
   await context.addInitScript(devices)
-  const calls = []
+  // Anything outside this origin is a failure; the page's policy should
+  // also refuse it, which the init script records.
   const unexpected = []
-  let trafficBody = () => bulletin(Date.now() - 60000)
-  let offline = false
-  let rerouted = null
-  await context.route('**/*', async (route) => {
-    const req = route.request()
-    const url = req.url()
-    if (offline) return route.abort('internetdisconnected')
-    if (url.startsWith(server.site) && !url.startsWith(service)) return route.continue()
-    const headers = await req.allHeaders()
-    const entry = { url: url.slice(service.length), method: req.method(), body: req.postData(), referer: headers.referer, cookie: headers.cookie }
-    if (url === service + 'api/route' && req.method() === 'POST') {
-      calls.push(entry)
-      const [from] = JSON.parse(entry.body).locations
-      // A router snaps a new start to the road; rejoin the first drive.
-      if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
-        rerouted = trip(
-          [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
-          [
-            { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
-            { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
-            { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
-            { type: 8, text: 'Continue.', street: 'Pierhead Street' },
-            { type: 4, text: 'You have arrived at your destination.' },
-          ],
-        )
-        return route.fulfill({ json: { trip: rerouted.trip } })
-      }
-      return route.fulfill({ json: response })
-    }
-    if (url === service + 'traffic/wales-v1.json' && req.method() === 'GET') {
-      calls.push(entry)
-      return route.fulfill({ json: trafficBody() })
-    }
-    if (url === service + 'postal/CF.json.gz' && req.method() === 'GET') {
-      calls.push(entry)
-      return route.fulfill({ body: pack, contentType: 'application/gzip' })
-    }
-    unexpected.push(url)
-    return route.abort()
-  })
+  context.on('request', (r) => !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
   const page = await context.newPage()
+  lastPage = page
   page.setDefaultTimeout(15000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => m.type() === 'error' && !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(m.text()) && errors.push(m.text()))
@@ -183,12 +185,12 @@ try {
   assert.match(await $('traffic-note').textContent(), /Traffic Wales © Crown copyright/)
   assert.equal(count('traffic/wales-v1.json'), 1)
   // A snapshot past its lifetime is rejected outright.
-  trafficBody = () => bulletin(Date.now() - 21 * 60000)
+  mock.traffic = () => bulletin(Date.now() - 21 * 60000)
   await $('check-traffic').click()
   await page.locator('#traffic-note', { hasText: 'No current Welsh reports' }).waitFor()
   assert.doesNotMatch(await options.nth(0).textContent(), /report/)
   // A current snapshot expires on the device without another request.
-  trafficBody = () => bulletin(Date.now() - 20 * 60000 + 3000)
+  mock.traffic = () => bulletin(Date.now() - 20 * 60000 + 3000)
   await $('check-traffic').click()
   await page.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
   await page.locator('#traffic-note', { hasText: 'expired' }).waitFor({ timeout: 10000 })
@@ -235,8 +237,8 @@ try {
   assert.deepEqual(Object.keys(reroute.locations[0]).sort(), ['lat', 'lon'])
   assert.ok(Math.abs(reroute.locations[0].lon - away.at(-1)[1]) < 1e-9, 'Reroute starts from the last fix')
   // Follow the new route to the end.
-  await page.evaluate(([pts]) => window.__emit(pts), [along(rerouted.path, 0, Infinity, 25)])
-  const end = rerouted.path.at(-1)
+  await page.evaluate(([pts]) => window.__emit(pts), [along(mock.rerouted.path, 0, Infinity, 25)])
+  const end = mock.rerouted.path.at(-1)
   await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
   await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
   const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
@@ -256,8 +258,10 @@ try {
   await $('stop').click()
 
   // Cold restart without a connection: the saved journey still guides.
-  offline = true
-  await context.setOffline(true)
+  // Playwright's WebKit offline mode also bypasses the service worker, so
+  // WebKit runs this part with the host unreachable instead.
+  unreachable = true
+  if (engine !== 'webkit') await context.setOffline(true)
   await page.reload()
   await page.waitForSelector('body[data-ready=true]')
   await $('saved').waitFor({ state: 'visible' })
@@ -281,9 +285,10 @@ try {
   await page.locator('#from-results button').first().click()
   await $('find').click()
   await consent('yes')
-  await page.locator('#status', { hasText: 'offline' }).waitFor()
+  await page.locator('#status', { hasText: 'Finding a route needs a connection; saved journeys still work.' }).waitFor()
+  assert.match(await $('status').textContent(), engine === 'webkit' ? /cannot be reached/ : /You are offline/)
   await context.setOffline(false)
-  offline = false
+  unreachable = false
   console.log('Offline cold restart, saved guidance and offline routing notice passed')
 
   // Deleting the saved journey removes it from the device.
@@ -291,7 +296,9 @@ try {
   await $('saved').waitFor({ state: 'hidden' })
   assert.equal(await page.evaluate(async () => (await caches.keys()).includes('navigation-journey-v1')), false)
 
-  assert.deepEqual(unexpected, [], 'Only the ForgeSworn service paths were contacted')
+  assert.deepEqual(unexpected, [], 'Nothing outside the app origin was requested')
+  assert.deepEqual(await page.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  assert.deepEqual(calls.filter((c) => c.unknown).map((c) => c.url), [], 'Only the known service paths were used')
   assert.ok(!calls.some((c) => /CF99\s*1SN/i.test(decodeURIComponent(c.url) + (c.body ?? ''))), 'The full postcode never left the device')
   assert.deepEqual(errors, [])
   console.log(calls.length, 'service requests in total, all after consent:', [...new Set(calls.map((c) => c.url))].join(', '))
@@ -301,7 +308,6 @@ try {
   for (const [width, height] of [[320, 640], [844, 390], [1280, 800]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
     await ctx.addInitScript(devices)
-    await ctx.route(service + 'api/route', (r) => r.fulfill({ json: response }))
     const p = await ctx.newPage()
     await p.goto(server.site)
     await p.waitForSelector('body[data-ready=true]')
@@ -328,6 +334,14 @@ try {
   failures++
   console.error(e)
   console.error('Page errors:', errors)
+  if (lastPage && !lastPage.isClosed()) {
+    const seen = await lastPage
+      .evaluate(() => ['status', 'routes-status', 'guide-status', 'turn-distance', 'turn-text'].map((id) => id + ': ' + document.getElementById(id)?.textContent))
+      .catch((e) => [String(e)])
+    console.error(seen.join('\n'))
+    console.error('Service requests:', calls.map((c) => c.method + ' ' + c.url).join(', '))
+    console.error('Controlled by a service worker:', await lastPage.evaluate(() => !!navigator.serviceWorker?.controller).catch(() => 'unknown'))
+  }
 } finally {
   await browser.close()
   await server.close()

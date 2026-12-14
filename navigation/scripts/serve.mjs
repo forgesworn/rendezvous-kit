@@ -43,10 +43,13 @@ async function forward(req, res, path) {
 
 function handler(options) {
   return async (req, res) => {
+    // Tests can make the host unreachable without changing the browser.
+    if (options.unreachable?.()) return req.socket.destroy()
     try {
       const url = new URL(req.url, 'http://localhost')
       const path = decodeURIComponent(url.pathname)
       if (path.startsWith('/rendezvous/')) {
+        if (options.service) return await options.service(req, res, path.slice('/rendezvous/'.length))
         if (options.live) return await forward(req, res, path)
         return res.writeHead(404).end()
       }
@@ -65,9 +68,13 @@ function handler(options) {
   }
 }
 
-/** Start on a loopback port. Returns the site URL and a close function. */
-export async function startServer({ port = 0, live = false } = {}) {
-  const server = createServer(handler({ live }))
+/**
+ * Start on a loopback port. Returns the site URL and a close function.
+ * In tests, `service(req, res, path)` answers /rendezvous/* and
+ * `unreachable()` drops every connection while it returns true.
+ */
+export async function startServer({ port = 0, live = false, service, unreachable } = {}) {
+  const server = createServer(handler({ live, service, unreachable }))
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
   return {

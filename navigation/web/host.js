@@ -23,6 +23,10 @@ export async function request(url, { body, limit = 4 << 20, timeout = 20000, sig
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+  }).catch((e) => {
+    if (e?.name === 'AbortError' && signal?.aborted) throw e
+    // No connection, or the service cannot be reached or did not answer.
+    throw Object.assign(Error(e?.name === 'TimeoutError' ? 'The service did not answer in time.' : 'The service cannot be reached.'), { offline: true })
   })
   if (!res.ok) throw Error(res.status === 429 ? 'The service is busy. Try again in a minute.' : 'Service unavailable (' + res.status + ').')
   if (Number(res.headers.get('content-length')) > limit) throw Error('Response too large')
