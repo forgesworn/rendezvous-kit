@@ -211,7 +211,7 @@ final class FlowTests: XCTestCase {
         wait(text("is out of date"), "the old start refused")
         pass("a start from the device names its time and is refused once old")
 
-        XCTAssertEqual(try received().count, 1, "Following sent nothing")
-        pass("following sent nothing; one request in all")
+        XCTAssertEqual(try received().count, 3, "Following sent nothing: the routes, and the two new routes asked for")
+        pass("following sent nothing; the only requests were the routes and the two new routes asked for")
     }
 }

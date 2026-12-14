@@ -102,4 +102,4 @@ Not yet: a base map (the route is drawn on a plain canvas), traffic reports, sav
 10. Following sends nothing: the only requests are the routes and the two new routes asked for, each carrying only the last position and the route's end.
 11. The route request carries only the two points, and every header is pinned to a fixed value. The check counts only requests that reach the mocked service.
 
-Steps 1 to 5 and 7 to 11 have passed on an iOS 26.5 simulator (iPhone 17); step 6 has not yet run there. Not yet: a device, VoiceOver, a base map and the other features missing from Android.
+It passes on an iOS 26.5 simulator (iPhone 17), with Xcode 27.3. Keeping the new-route consent for the visit makes step 6 fail. Not yet: a device, VoiceOver, a base map and the other features missing from Android.
