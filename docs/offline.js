@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'872903c4eddadc6a73'
+const name=prefix+'3847ea06b951a5d195'
 const files=[
   "approach.js",
   "cartography.js",
@@ -36,6 +36,7 @@ const files=[
   "lib/engines/polyline.js",
   "lib/engines/timetable.js",
   "lib/engines/valhalla.js",
+  "lib/footpath-kit.js",
   "lib/geo.js",
   "lib/geohash/base32.js",
   "lib/geohash/core.js",

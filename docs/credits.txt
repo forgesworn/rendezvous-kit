@@ -57,3 +57,10 @@ Timetable database and rolling, simplified extract licensed under ODbL 1.0
 https://opendatacommons.org/licenses/odbl/1-0/
 Machine-readable derived database https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-v1.json.gz
 Transit Kit code is MIT licensed. See map/LICENSE.
+
+Greater Manchester walking network © OpenStreetMap contributors under ODbL 1.0.
+Derived from the 12 December 2026 Geofabrik Great Britain extract credited above.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+Machine-readable derived network https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz
+Footpath Kit code is MIT licensed. See map/LICENSE.

@@ -1777,9 +1777,13 @@ async function routeConsent(compare = false) {
       await permission(
         'Check scheduled journeys?',
         timetableNotice + mixed + (meeting ? '' : ' Make sure everyone agrees.'),
+        true,
       )
-    )
+    ) {
+      transit.mappedWalks = $('walk-map').checked
+      transit.leaveAt = Date.now()
       return live
+    }
     return
   }
   const hosts = [...new Set([road, transit].filter(Boolean).map((u) => u.host))].join(' and ')

@@ -39,7 +39,7 @@ function shapeBetween([flat, sequence], a, b) {
 }
 
 /** Index a single regional pack. Keep the supplied pack immutable for the lifetime of this index. */
-export function createTimetable({ version, days, stops, paths, runs }) {
+export function createTimetable({ version, days, stops, paths, runs }, { footpaths } = {}) {
   check(
     version === 1 &&
       whole(days.length, 1, 30) &&
@@ -106,9 +106,25 @@ export function createTimetable({ version, days, stops, paths, runs }) {
     if (!grid.has(cell)) grid.set(cell, [])
     grid.get(cell).push(i)
   })
-  function neighbours(i) {
+  // A missing link in a supplied network is unreachable. Never assume that a
+  // river, wall or closed path can be crossed at the straight-line speed.
+  function links(pin, candidates, reverse, limit) {
+    if (!footpaths) return candidates
+    const matches = footpaths.routes(
+      pin,
+      candidates.map(([j]) => stations[j]),
+      { reverse, limit, geometry: false },
+    )
+    const result = []
+    for (const [i, link] of matches.entries()) {
+      if (link) result.push([candidates[i][0], walk(link.metres)])
+    }
+    return result
+  }
+  function neighbours(i, reverse) {
     const stop = stations[i]
-    if (stop.near) return stop.near
+    const cache = reverse && footpaths ? 'incoming' : 'outgoing'
+    if (stop[cache]) return stop[cache]
     const near = []
     const y = Math.floor(stop.lat * 500),
       x = Math.floor(stop.lon * 100)
@@ -119,9 +135,9 @@ export function createTimetable({ version, days, stops, paths, runs }) {
           if (gap <= 180) near.push([j, walk(gap)])
         }
       }
-    return (stop.near = near)
+    return (stop[cache] = links(stop, near, reverse, 300))
   }
-  function access(pin) {
+  function access(pin, reverse) {
     check(
       Number.isFinite(pin.lat) &&
         Math.abs(pin.lat) <= 80 &&
@@ -134,7 +150,7 @@ export function createTimetable({ version, days, stops, paths, runs }) {
       const gap = distance(s, pin)
       if (gap <= 700) times.set(i, walk(gap))
     })
-    return times
+    return footpaths ? new Map(links(pin, [...times], reverse, 1100)) : times
   }
 
   // A group can ask about many destinations at the same time. Keep one
@@ -180,8 +196,8 @@ export function createTimetable({ version, days, stops, paths, runs }) {
     const t = reverse ? Math.floor(arriveBy / 1000) : Math.ceil(leaveAt / 1000)
     const sign = reverse ? -1 : 1
     const limit = t + sign * horizon
-    const before = access(from),
-      after = access(to)
+    const before = access(from, false),
+      after = access(to, true)
     if (!before.size || !after.size) return []
     const active = services(Math.min(t, limit), Math.max(t, limit))
     if (!active) return []
@@ -261,7 +277,8 @@ export function createTimetable({ version, days, stops, paths, runs }) {
       pathsToScan = new Set()
       for (const [stop, ride] of reached) {
         if (round < 3)
-          for (const [j, secs] of neighbours(stop)) mark(j, ride.time + sign * (secs + interchange), ride)
+          for (const [j, secs] of neighbours(stop, reverse))
+            mark(j, ride.time + sign * (secs + interchange), ride)
       }
     }
 
@@ -269,17 +286,28 @@ export function createTimetable({ version, days, stops, paths, runs }) {
     for (const { chain, departure, arrival } of [...choices.values()].sort(order)) {
       const legs = []
       let prev = { ...from, name: 'Start' },
-        clock = departure
+        clock = departure,
+        prevStop
       function approach(next, seconds) {
-        if (seconds)
-          legs.push({
-            mode: 'WALK',
-            from: prev.name,
-            to: next.name,
-            departure: clock * 1000,
-            arrival: (clock + seconds) * 1000,
-            coordinates: geometry ? [point(prev), point(next)] : [],
-          })
+        if (!seconds) return
+        let shape = geometry ? [point(prev), point(next)] : []
+        let walkInfo
+        if (footpaths && geometry) {
+          const [route] = footpaths.routes(prev, [next], { limit: 1100 })
+          if (!route || walk(route.metres) !== seconds) throw Error('Inconsistent walking link')
+          shape = route.coordinates
+          const { metres, steps, via, gaps } = route
+          walkInfo = { metres, steps, via, gaps }
+        }
+        legs.push({
+          mode: 'WALK',
+          from: prev.name,
+          to: next.name,
+          departure: clock * 1000,
+          arrival: (clock + seconds) * 1000,
+          coordinates: shape,
+          ...(walkInfo ? { walk: walkInfo } : {}),
+        })
       }
       for (const [i, { run, base, a, b }] of chain.entries()) {
         const [id, mode, service, headsign, times] = run
@@ -288,7 +316,10 @@ export function createTimetable({ version, days, stops, paths, runs }) {
           v = path[1][b * 3]
         const first = stations[u],
           last = stations[v]
-        approach(first, i ? walk(distance(prev, first)) : before.get(u))
+        const transfer =
+          i && neighbours(reverse ? u : prevStop, reverse).find(([stop]) => stop === (reverse ? prevStop : u))
+        approach(first, i ? transfer[1] : before.get(u))
+        prevStop = v
         clock = base + times[b * 2]
         legs.push({
           mode,
@@ -305,6 +336,7 @@ export function createTimetable({ version, days, stops, paths, runs }) {
       approach({ ...to, name: 'Destination' }, arrival - clock)
       plans.push({
         regional: true,
+        ...(footpaths ? { mappedWalks: true } : {}),
         departure: departure * 1000,
         arrival: arrival * 1000,
         durationMinutes: (arrival - departure) / 60,

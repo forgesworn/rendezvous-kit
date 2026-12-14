@@ -1,4 +1,4 @@
-import { timetableCredit } from './metro.js'
+import { timetableCredit, walkNotice } from './metro.js'
 import { accessGaps, accessNote, roadEnd } from './guidance.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
 
@@ -140,11 +140,9 @@ export function departures(points, times, routes, modes, colours, routed) {
   ]
     .filter(Boolean)
     .join(' ')
-  if (routes?.some((route) => route?.timetable?.regional))
-    $('timing-note').append(
-      ' Scheduled services only. Dotted walks are direct estimates and can cross barriers. ',
-      timetableCredit(),
-    )
+  const localSchedule = routes?.find((route) => route?.timetable?.regional)?.timetable
+  if (localSchedule)
+    $('timing-note').append(' Scheduled services only. ' + walkNotice(localSchedule) + ' ', timetableCredit())
 }
 
 /** Bind a direction to the actual points in Valhalla's polyline, when provided. */

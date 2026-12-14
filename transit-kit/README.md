@@ -14,6 +14,10 @@ Pins have numeric `lat` and `lon`. Results use Unix milliseconds and [longitude,
 
 Allow two minutes before boarding. Nearby stops use direct distances up to 700 m from the pins or 180 m between rides. Walking estimates use 54 metres per minute rounded up, plus three minutes for a change. Distances use a local projection within a region, away from the poles and date line. Check barriers, platform access and disruptions independently. No fares, live updates, station pathways or guaranteed connections. For arrive-by journeys, requiredMinutes includes waiting at the destination.
 
+## Mapped walks
+
+Pass `createTimetable(pack, { footpaths })` to supply a local routing provider such as @forgesworn/footpath-kit. The provider remains optional. Use a fresh timetable index if the network changes. The initial direct distance search still applies. Mapped walks can cover up to 1,100 m at each end and 300 m between services. Missing links exclude those stops or transfers. The search checks direction when walking to a destination or finding the latest departure. The same distances apply to comparisons and detailed journeys. Mapped walk legs include distance, street names, step flags and estimated access gaps when geometry is requested.
+
 ## Timetable format v1
 
 The reference compiler is `server/manchester.py` in Rendezvous Kit. The host must check provenance, size, freshness and licence before passing in a decoded object. Keep notices with every copy of the data. The code licence covers the library only.

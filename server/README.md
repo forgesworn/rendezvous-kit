@@ -14,7 +14,21 @@ The first-party deployment keeps the application, map tiles, postcode packs, map
 
 Install `server/manchester.py` and executable `server/update-timetable.sh` under `/opt/bulk/rendezvous/server`. Use Python 3.11 or later with Europe/London zone data and curl. Create `/opt/bulk/rendezvous/timetable` writable by deploy. The two rendezvous-timetable units belong in /etc/systemd/system. Run `systemctl daemon-reload`, start rendezvous-timetable.service once and check its result and the public file before enabling rendezvous-timetable.timer with `--now`.
 
-At 03:15 UTC the job fetches one fixed [TfGM GTFS export](https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs) independently of users. It checks publication time, service dates, counts and size before an atomic replacement. Check `journalctl -u rendezvous-timetable.service` for source hashes, mapped patterns and errors. Failed builds leave the previous file in place. Packs expire after 72 hours. Caddy serves only the exact compressed path. Keep the attribution and ODbL download in [the data notice](../docs/data.html#timetable). The [pack format and search limits](../transit-kit/README.md) travel with the separate MIT library.
+At 03:15 UTC the job fetches one fixed [TfGM GTFS export](https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs) independently of users. It checks publication time, service dates, counts and size before an atomic replacement. Check `journalctl -u rendezvous-timetable.service` for source hashes, mapped patterns and errors. Failed builds leave the previous file in place. Packs expire after 72 hours. Caddy serves only the two fixed timetable and walking network paths in that directory. Keep the attribution and ODbL download in [the data notice](../docs/data.html#timetable). The [pack format and search limits](../transit-kit/README.md) travel with the separate MIT library.
+
+### Greater Manchester walking network
+
+Use the same verified Geofabrik Great Britain PBF as the venue directory and pyosmium 4.3.0. The deployed source has SHA256 `bfb7e36de8d174d58f8c38f8bf6b484cff595ef2c41b71dba988a703ad0c9fd2`. Use an empty build directory for intermediate files.
+
+```sh
+python3 -B server/footpaths.py crop maps/great-britain.osm.pbf build/region.osm.pbf build/ways.osm.pbf
+python3 -B server/footpaths.py build/region.osm.pbf build/ways.osm.pbf build/greater-manchester-walks-v1.bin.gz 'Geofabrik Great Britain 2026-12-12, Greater Manchester extract'
+node footpath-kit/test.mjs
+node footpath-kit/conformance.mjs
+node transit-kit/footpaths.test.mjs
+```
+
+The network is independent of the daily timetable. Verify a rebuilt network against actual stop pairs, check its compressed size against the consent text and publish it atomically in `timetable/`. Keep the source date, visible attribution and ODbL download up to date. The [FPK1 format](../footpath-kit/README.md) includes both ends of each directed link. The importer splits at excluded or missing nodes. It omits private and conditional access without a public walking permission, area polygons, and steps or streets tagged against walking. An available path does not establish step-free or present-day access.
 
 ### Local venue and entrance directory
 

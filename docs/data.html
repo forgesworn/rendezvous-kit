@@ -185,15 +185,26 @@
       <p>
         Choose Transit in Directions or compare journeys with a group. After you agree, this tab downloads
         one Greater Manchester timetable from dl.forgesworn.dev on Hetzner, about 4 MB. The host sees your IP
-        and the region. Your browser calculates the journeys. The download sends no stops, coordinates or
-        travel time. The timetable stays in memory for up to 15 minutes after the last lookup. It is excluded
-        from offline downloads. Street tiles and road journeys in a mixed group can still reveal locations.
+        and the region. With Route walks on this device selected, the same host also supplies one walking
+        map for the whole region (about 11 MB). Neither download sends stops, coordinates or travel time. Your browser
+        calculates the journeys and holds the files in memory until 15 minutes of inactivity. The offline
+        installation excludes these files. Street tiles and road journeys in a mixed group can still reveal locations.
       </p>
       <p>
         These are scheduled bus and Metrolink services. Check changes, disruptions and access before travel.
-        Walking links are straight-line estimates. The search allows up to 700 m to reach a stop, 180 m between
-        stops and three minutes extra to change. It looks up to four hours ahead or back with up to two changes.
-        An empty search does not rule out other journeys. The browser rejects data over three days old.
+        The search considers stops within 700 m of each pin and changes within 180 m between stops.
+        Routed walks allow up to 1,100 m at each end and 300 m between stops, with three extra minutes
+        to change. Dotted ends show estimated links to the walking network, each under 35 m. Check barriers
+        and platform access. Untick the walking map to use direct estimates throughout. The search looks
+        four hours ahead or back with up to two changes. An empty search does not rule out other journeys.
+        The browser rejects timetables over three days old.
+      </p>
+      <p>
+        Walking map © <a href="https://www.openstreetmap.org/copyright" rel="noreferrer">OpenStreetMap contributors</a>,
+        from Geofabrik’s 12 December 2026 Great Britain extract. We selected pedestrian links, filtered access
+        restrictions and retained shared junctions.
+        <a href="https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz" rel="noreferrer">Download the walking network (gzip FPK1)</a>
+        under the <a rel="noreferrer" href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence 1.0</a>.
       </p>
       <p>
         Contains Transport for Greater Manchester data. Contains OS data © Crown copyright and database right 2025. Contains public sector information licensed under the Open Government Licence v3.0. © OpenStreetMap contributors.

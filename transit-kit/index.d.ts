@@ -25,18 +25,43 @@ export interface Stage {
   departure: number
   arrival: number
   coordinates: [number, number][]
+  walk?: WalkDetails
 }
 /** Epoch millisecond times, with any early arrival included in requiredMinutes. */
 export interface Journey {
   regional: true
+  mappedWalks?: true
   departure: number
   arrival: number
   durationMinutes: number
   requiredMinutes: number
   legs: Stage[]
 }
+/** Network path including gaps at either end of a walk in metres. */
+export interface WalkDetails {
+  metres: number
+  steps: boolean
+  via: string[]
+  gaps: [number, number]
+}
+/** Optional provider for distances and routes. Null excludes an unreachable link. */
+export interface Footpaths {
+  routes(
+    pin: Pin,
+    others: readonly Pin[],
+    options: { limit: number; reverse: boolean; geometry: false },
+  ): ({ metres: number } | null)[]
+  routes(
+    pin: Pin,
+    others: readonly Pin[],
+    options: { limit: number },
+  ): ((WalkDetails & { coordinates: [number, number][] }) | null)[]
+}
 /** Build an in-memory search index over an immutable pack. */
-export declare function createTimetable(data: Timetable): {
+export declare function createTimetable(
+  data: Timetable,
+  options?: { footpaths?: Footpaths },
+): {
   /** Return up to three distinct service combinations ordered by arrival or departure. */
   journeys(from: Pin, to: Pin, options: Search): Journey[]
 }

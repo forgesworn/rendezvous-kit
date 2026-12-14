@@ -2,7 +2,7 @@ import { OfflineEngine } from './lib/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
 import { endpoint, permission } from './maps.js'
-import { regional, planTransit, timetableCredit, timetableNotice } from './metro.js'
+import { regional, planTransit, timetableCredit, timetableNotice, walkNotice } from './metro.js'
 import { transitStages } from './transit.js'
 import { liveEngine, connection } from './services.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
@@ -580,7 +580,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       $('solo-arrival').hidden = false
       if (!basemap.live()) $('mode-label').textContent = 'On this device'
       status.textContent = selectedPlan
-        ? 'Scheduled times · No live updates. Dotted walks are estimates and can cross barriers.' +
+        ? 'Scheduled times · No live updates. ' +
+          walkNotice(selectedPlan) +
           (roads ? '' : ' Other modes show straight-line estimates.')
         : 'Checking buses and trams…'
       if (selectedPlan)
@@ -631,7 +632,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     if (transitRequest || loading || transitButton.hidden) return
     const token = revision
     const when = $('solo-time').value
-    if (!(await permission('Check buses and trams?', timetableNotice)) || token !== revision || !active)
+    if (!(await permission('Check buses and trams?', timetableNotice, true)) || token !== revision || !active)
       return
     clearTransit()
     const request = new AbortController()
@@ -642,7 +643,10 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       const result = await planTransit(
         ends[0],
         ends[1],
-        when ? { arriveBy: Date.parse(when) } : { leaveAt: Date.now() },
+        {
+          mappedWalks: $('walk-map').checked,
+          ...(when ? { arriveBy: Date.parse(when) } : { leaveAt: Date.now() }),
+        },
         request.signal,
       )
       if (request.signal.aborted) return
@@ -652,12 +656,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       paint()
       if (!selectedPlan)
         status.textContent =
-          'No scheduled journey found within four hours. Try another time in the next three weeks or move closer to a stop.'
+          'No scheduled journey found within four hours. Try placing the pins at a public entrance or near a stop, or choose another time in the next three weeks.'
     } catch {
       if (request.signal.aborted) return
       transitRequest = undefined
       paint(false)
-      status.textContent = 'Timetable unavailable. Check your connection or try again later.'
+      status.textContent =
+        'Timetable or walking map unavailable. Check your connection or try again with mapped walks unticked.'
     }
   }
   function renderTransit(stages) {
@@ -679,7 +684,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         rides.map((l) => (l.mode === 'BUS' ? 'Bus ' : 'Tram ') + l.service).join(' → ') +
         ' · ' +
         (n ? n + ' change' + (n > 1 ? 's' : '') : 'Direct') +
-        (walk ? ' · ' + duration(walk / 60000) + ' walk' : '')
+        (walk ? ' · ' + duration(walk / 60000) + ' walk' : '') +
+        (plan.legs.some((l) => l.walk?.steps) ? ' · Steps' : '')
       button.append(times, duration(plan.durationMinutes), line)
       button.onclick = () => {
         selectedPlan = plan

@@ -1,0 +1,10 @@
+[package]
+name = "forgesworn-footpath"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/forgesworn/rendezvous-kit"
+license = "MIT"
+description = "Local walking distances over regional pedestrian networks"
+
+[lib]
+path = "src/lib.rs"
