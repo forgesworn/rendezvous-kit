@@ -6,10 +6,10 @@ The navigation core for Android, Apple platforms and any other C host. Each bind
 |---|---|
 | `nav.h` | The C interface to `core/src/ffi.rs`, written by hand. `scripts/native-abi.mjs` checks it against the Rust exports. |
 | `jni/nav_jni.c` | The JNI bridge for `dev.forgesworn.navigation.NavCore`. It copies `byte[]` in and out and never uses JNI strings, whose modified UTF-8 would damage characters outside the Basic Multilingual Plane. |
-| `kotlin/NavCore.kt` | The Kotlin binding, for Android and the JVM. It needs only what `android.jar` provides. |
+| `kotlin/NavCore.kt` | The Kotlin binding, for Android and the JVM. It needs only `android.jar` and the Kotlin standard library. |
 | `apple/` | A Swift package with the `NavCore` library, for iOS 16 and macOS 13 and later. |
 | `c/replay.c` | The C replay harness. |
-| `vectors.tsv` | 1,161 recorded calls and the WebAssembly core's answers, from `scripts/native-vectors.mjs`. |
+| `vectors.tsv` | 1,170 recorded calls and the WebAssembly core's answers, from `scripts/native-vectors.mjs`. |
 
 ## Using it
 
@@ -17,24 +17,25 @@ Both bindings expose the same calls as `web/core.js`: `routeRequest`, `plan` (th
 
 On Android, put `libnavjni.so` for each ABI in `jniLibs`, compile `kotlin/NavCore.kt`, and keep `dev.forgesworn.navigation.NavCore` and its native methods when shrinking. The library is built for API 26 and later with 16 KB pages, and needs only `libc`, `libm`, `libdl` and `liblog`.
 
-On Apple platforms, add the `apple` package. It links `libforgesworn_navigation.a` from `../core/target/release`, or from the folder `NAV_CORE_LIB` names, which an iOS build needs: `cargo rustc --release --lib --crate-type staticlib --target aarch64-apple-ios` in `core`. Its linker setting means SwiftPM accepts it as a local package only, not as a dependency fetched by URL; distributing it will need an XCFramework.
+On Apple platforms, add the `apple` package. It links `libforgesworn_navigation.a` by path from `../core/target/release`, or from the folder `NAV_CORE_LIB` names; for iPhone that is `core/target/aarch64-apple-ios/release`. Build the library with `node navigation/scripts/native.mjs swift` (or `ios`), which remaps local paths out of it; a plain `cargo build` leaves your home folder in its panic messages. The linker setting means SwiftPM accepts the package as a local one only, not as a dependency fetched by URL; distributing it will need an XCFramework.
 
 ## Checks
 
 ```sh
 node navigation/scripts/native.mjs                 # c, jvm, swift, android and ios
-node navigation/scripts/native.mjs c jvm           # as CI runs on Linux
+node navigation/scripts/native.mjs jvm             # c first, then jvm, as CI runs on Linux
 ANDROID_SERIAL=emulator-5584 node navigation/scripts/native.mjs android device
 node navigation/scripts/native-vectors.mjs         # re-record after changing the core
 ```
 
-The C harness replays `vectors.tsv` and compares each output with the WebAssembly core's. Numbers may differ in their last digits, because each platform's maths library rounds differently, so they are compared to within one part in a thousand million. Text, structure and every decision must match exactly. It then writes the platform's own outputs, and the Kotlin and Swift replays must match those byte for byte.
+The C harness replays `vectors.tsv` and compares each output with the WebAssembly core's. Fractional numbers may differ in their last digits, because each platform's maths library rounds differently, so they are compared to within one part in a thousand million. Whole numbers, such as times, text, structure and every decision must match exactly. It then writes the platform's own outputs, and the Kotlin and Swift replays must match those byte for byte.
 
 | Platform | Result | Byte for byte with WebAssembly |
 |---|---|---|
-| macOS arm64: C, JVM (JDK 21) and Swift 6 | All 1,151 outputs agree | 1,014 |
-| Linux arm64 (Debian 12, glibc): C and JVM (OpenJDK 17) | All 1,151 outputs agree | 1,127 |
-| Android 15 (API 35) arm64 emulator: C and Kotlin through JNI | All 1,151 outputs agree | 1,151 |
+| macOS arm64: C, JVM (JDK 21) and Swift 6 | All 1,160 outputs agree | 1,023 |
+| Linux arm64 (Debian 12, glibc): C and JVM (OpenJDK 17) | All 1,160 outputs agree | 1,136 |
+| Android 15 (API 35) arm64 emulator: C and Kotlin through JNI | All 1,160 outputs agree | 1,160 |
+| Linux x86_64 (CI) | Not yet run: the branch is not pushed | |
 | Android x86_64 | Linked and inspected, not run | |
 | iOS arm64: C harness and Swift binding | Linked, not run: needs a device or the `aarch64-apple-ios-sim` target | |
 

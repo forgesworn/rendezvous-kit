@@ -76,8 +76,9 @@ public enum NavCore {
         }
     }
 
-    /// A core handle, released once.
-    public class Owned {
+    /// A core handle, released once. Every use holds the lock, so a handle
+    /// may move between threads and actors; calls on it are taken in turn.
+    public class Owned: @unchecked Sendable {
         private var handle: OpaquePointer?
         private let release: (OpaquePointer) -> Void
         private let lock = NSLock()

@@ -1,5 +1,4 @@
 module CNav {
     header "../../../nav.h"
-    link "forgesworn_navigation"
     export *
 }

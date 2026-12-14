@@ -40,7 +40,18 @@ const declared = [...header.matchAll(/^([A-Za-z][\w ]*?\s*\*?)\s*(nav_\w+)\(([^)
   ret: squash(ret.replace(/\s*\*$/, ' *')),
 }))
 
+// The output buffer's fields, in order: the layout both sides share.
+const fields = (body) => [...body.matchAll(/(\w+)\s*:\s*([^,\n]+)/g)].map(([, name, type]) => name + ' ' + map(type))
+const rustBuffer = rust.match(/#\[repr\(C\)\]\s*pub struct NavBuffer \{([^}]*)\}/)
+const cBuffer = header.match(/typedef struct NavBuffer \{([^}]*)\}/)
+assert.ok(rustBuffer && cBuffer, 'NavBuffer is defined on both sides, #[repr(C)] in Rust')
+assert.deepEqual(
+  [...cBuffer[1].matchAll(/([\w ]+?\s*\*?)\s*(\w+);/g)].map(([, type, name]) => name + ' ' + squash(type.replace(/\s*\*$/, ' *'))),
+  fields(rustBuffer[1].replaceAll('pub ', '')),
+  'NavBuffer has the same fields in the same order',
+)
+
 assert.ok(exported.length >= 20, 'Found only ' + exported.length + ' Rust exports')
 assert.deepEqual(declared.map((d) => d.name), exported.map((e) => e.name), 'nav.h names every export, in order')
 for (const [i, e] of exported.entries()) assert.deepEqual(declared[i], e, e.name)
-console.log('nav.h matches all ' + exported.length + ' Rust exports')
+console.log('nav.h matches all ' + exported.length + ' Rust exports and the NavBuffer layout')

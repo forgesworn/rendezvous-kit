@@ -1,10 +1,10 @@
 /*
  * Replays navigation/native/vectors.tsv through the C interface and compares
  * every output with what the WebAssembly core produced. Text, structure and
- * every character inside strings must match exactly. Numbers may differ by
- * one part in 10^9: native builds use the platform's maths library, which can
- * round the last digit differently. This is the only place that tolerance
- * lives.
+ * every character inside strings must match exactly, and so must whole
+ * numbers such as times. Fractional numbers may differ by one part in 10^9:
+ * native builds use the platform's maths library, which can round the last
+ * digit differently. This is the only place that tolerance lives.
  *
  *   replay vectors.tsv [native.tsv]
  *
@@ -28,8 +28,10 @@ typedef struct {
   size_t len;
 } Field;
 
+/* A named handle and its kind: 'p' plan, 'g' guide, 't' towns. */
 typedef struct {
   char name[32];
+  char kind;
   void *ptr;
 } Handle;
 
@@ -39,19 +41,23 @@ static FILE *out = NULL;
 
 static const uint8_t *bytes(Field f) { return (const uint8_t *)f.text; }
 
-static void *find(Field name) {
+static void *find(Field name, char kind) {
   for (int i = 0; i < MAX_HANDLES; i++)
-    if (handles[i].ptr && strlen(handles[i].name) == name.len && !memcmp(handles[i].name, name.text, name.len)) return handles[i].ptr;
-  fprintf(stderr, "line %ld: unknown handle %.*s\n", line_number, (int)name.len, name.text);
+    if (handles[i].ptr && strlen(handles[i].name) == name.len && !memcmp(handles[i].name, name.text, name.len)) {
+      if (handles[i].kind == kind) return handles[i].ptr;
+      break;
+    }
+  fprintf(stderr, "line %ld: no %c handle named %.*s\n", line_number, kind, (int)name.len, name.text);
   exit(2);
 }
 
-static void keep(Field name, void *ptr) {
+static void keep(Field name, char kind, void *ptr) {
   for (int i = 0; i < MAX_HANDLES; i++)
     if (!handles[i].ptr) {
       if (name.len >= sizeof handles[i].name) break;
       memcpy(handles[i].name, name.text, name.len);
       handles[i].name[name.len] = 0;
+      handles[i].kind = kind;
       handles[i].ptr = ptr;
       return;
     }
@@ -92,7 +98,24 @@ static size_t number_at(const char *s, size_t n) {
   return i;
 }
 
-/* Equal outside numbers; numbers within one part in 10^9. */
+/* Whether a number token has a fraction or an exponent. */
+static int fractional(const char *s, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    if (s[i] == '.' || s[i] == 'e' || s[i] == 'E') return 1;
+  return 0;
+}
+
+/* The value of a whole token, or NAN if any of it is not part of the number. */
+static double token(const char *s, size_t n) {
+  char buf[64], *end;
+  if (n >= sizeof buf) return NAN;
+  memcpy(buf, s, n);
+  buf[n] = 0;
+  double value = strtod(buf, &end);
+  return end == buf + n ? value : NAN;
+}
+
+/* Equal outside numbers. Whole numbers match exactly; others within one part in 10^9. */
 static int similar(const char *a, size_t an, const char *b, size_t bn) {
   size_t i = 0, j = 0;
   int quoted = 0;
@@ -100,13 +123,13 @@ static int similar(const char *a, size_t an, const char *b, size_t bn) {
     if (!quoted) {
       size_t x = number_at(a + i, an - i), y = number_at(b + j, bn - j);
       if (x && y) {
-        char p[64], q[64];
-        if (x >= sizeof p || y >= sizeof q) return 0;
-        memcpy(p, a + i, x), p[x] = 0;
-        memcpy(q, b + j, y), q[y] = 0;
-        double u = strtod(p, NULL), v = strtod(q, NULL);
-        double scale = fmax(1.0, fmax(fabs(u), fabs(v)));
-        if (!(fabs(u - v) <= 1e-9 * scale)) return 0;
+        if (!fractional(a + i, x) && !fractional(b + j, y)) {
+          if (x != y || memcmp(a + i, b + j, x)) return 0;
+        } else {
+          double u = token(a + i, x), v = token(b + j, y);
+          double scale = fmax(1.0, fmax(fabs(u), fabs(v)));
+          if (!(fabs(u - v) <= 1e-9 * scale)) return 0;
+        }
         i += x, j += y;
         continue;
       }
@@ -154,9 +177,9 @@ static void output(const char *what, NavBuffer *buf, Field want) {
 }
 
 /* A constructor gives a handle, or NULL with the reason in nav_error. */
-static void made(const char *what, Field name, void *ptr, Field want) {
+static void made(const char *what, Field name, char kind, void *ptr, Field want) {
   if (ptr) {
-    keep(name, ptr);
+    keep(name, kind, ptr);
     expect(what, (const uint8_t *)"ok", 2, want);
   } else {
     output(what, nav_error(), want);
@@ -180,6 +203,10 @@ int main(int argc, char **argv) {
   if (!data || fread(data, 1, (size_t)size, file) != (size_t)size) return 2;
   fclose(file);
   data[size] = 0;
+  if (strlen(data) != (size_t)size) {
+    fprintf(stderr, "%s holds a NUL byte\n", argv[1]);
+    return 2;
+  }
 
   for (char *line = data; *line; ) {
     char *end = strchr(line, '\n');
@@ -204,22 +231,22 @@ int main(int argc, char **argv) {
         fwrite(f[k].text, 1, f[k].len, out);
       }
     if (IS("route_request") && n == 3) output("route_request", nav_route_request(bytes(f[1]), f[1].len), f[2]);
-    else if (IS("plan_new") && n == 5) made("plan_new", f[1], nav_plan_new(bytes(f[2]), f[2].len, bytes(f[3]), f[3].len), f[4]);
-    else if (IS("plan_summary") && n == 3) output("plan_summary", nav_plan_summary(find(f[1])), f[2]);
+    else if (IS("plan_new") && n == 5) made("plan_new", f[1], 'p', nav_plan_new(bytes(f[2]), f[2].len, bytes(f[3]), f[3].len), f[4]);
+    else if (IS("plan_summary") && n == 3) output("plan_summary", nav_plan_summary(find(f[1], 'p')), f[2]);
     else if (IS("plan_traffic") && n == 6)
-      output("plan_traffic", nav_plan_traffic(find(f[1]), bytes(f[2]), f[2].len, number(f[3]), (uint32_t)number(f[4])), f[5]);
+      output("plan_traffic", nav_plan_traffic(find(f[1], 'p'), bytes(f[2]), f[2].len, number(f[3]), (uint32_t)number(f[4])), f[5]);
     else if (IS("plan_journey") && n == 5)
-      output("plan_journey", nav_plan_journey(find(f[1]), (uint32_t)number(f[2]), bytes(f[3]), f[3].len), f[4]);
-    else if (IS("plan_free") && n == 2) nav_plan_free(find(f[1])), drop(f[1]);
-    else if (IS("guide_new") && n == 4) made("guide_new", f[1], nav_guide_new(bytes(f[2]), f[2].len), f[3]);
-    else if (IS("guide_info") && n == 3) output("guide_info", nav_guide_info(find(f[1])), f[2]);
+      output("plan_journey", nav_plan_journey(find(f[1], 'p'), (uint32_t)number(f[2]), bytes(f[3]), f[3].len), f[4]);
+    else if (IS("plan_free") && n == 2) nav_plan_free(find(f[1], 'p')), drop(f[1]);
+    else if (IS("guide_new") && n == 4) made("guide_new", f[1], 'g', nav_guide_new(bytes(f[2]), f[2].len), f[3]);
+    else if (IS("guide_info") && n == 3) output("guide_info", nav_guide_info(find(f[1], 'g')), f[2]);
     else if (IS("guide_fix") && n == 7)
-      output("guide_fix", nav_guide_fix(find(f[1]), number(f[2]), number(f[3]), number(f[4]), number(f[5])), f[6]);
-    else if (IS("guide_reset") && n == 2) nav_guide_reset(find(f[1]));
-    else if (IS("guide_free") && n == 2) nav_guide_free(find(f[1])), drop(f[1]);
-    else if (IS("towns_new") && n == 4) made("towns_new", f[1], nav_towns_new(bytes(f[2]), f[2].len), f[3]);
-    else if (IS("towns_search") && n == 4) output("towns_search", nav_towns_search(find(f[1]), bytes(f[2]), f[2].len), f[3]);
-    else if (IS("towns_free") && n == 2) nav_towns_free(find(f[1])), drop(f[1]);
+      output("guide_fix", nav_guide_fix(find(f[1], 'g'), number(f[2]), number(f[3]), number(f[4]), number(f[5])), f[6]);
+    else if (IS("guide_reset") && n == 2) nav_guide_reset(find(f[1], 'g'));
+    else if (IS("guide_free") && n == 2) nav_guide_free(find(f[1], 'g')), drop(f[1]);
+    else if (IS("towns_new") && n == 4) made("towns_new", f[1], 't', nav_towns_new(bytes(f[2]), f[2].len), f[3]);
+    else if (IS("towns_search") && n == 4) output("towns_search", nav_towns_search(find(f[1], 't'), bytes(f[2]), f[2].len), f[3]);
+    else if (IS("towns_free") && n == 2) nav_towns_free(find(f[1], 't')), drop(f[1]);
     else if (IS("postcode_area") && n == 3) output("postcode_area", nav_postcode_area(bytes(f[1]), f[1].len), f[2]);
     else if (IS("postcode_match") && n == 4) output("postcode_match", nav_postcode_match(bytes(f[1]), f[1].len, bytes(f[2]), f[2].len), f[3]);
     else {

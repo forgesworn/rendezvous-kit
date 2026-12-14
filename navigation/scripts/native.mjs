@@ -3,7 +3,8 @@
 //
 //   node navigation/scripts/native.mjs [c] [jvm] [swift] [android] [ios] [device]
 //
-// With no steps it runs all but device.
+// With no steps it runs all but device. jvm and swift run c first, whose
+// outputs they match; device runs android first, whose libraries it loads.
 //
 // Needs clang; the JVM step needs a JDK with kotlinc, the Swift step a Swift
 // toolchain. The android step needs the Android SDK and NDK and the
@@ -18,8 +19,9 @@
 // maths library, then the Kotlin binding through JNI against its outputs,
 // under app_process with no app installed. It leaves nothing on the device.
 //
-// Build output stays in navigation/native/build, which git ignores, and no
-// library it makes may name a local path.
+// Build output stays in navigation/native/build, which git ignores. The core
+// is built with local paths remapped, and every library for Android or iOS is
+// checked for them; the host test binaries are not, as they never leave.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -31,8 +33,12 @@ const here = fileURLToPath(new URL('..', import.meta.url))
 const native = resolve(here, 'native')
 const build = resolve(native, 'build')
 const vectors = resolve(native, 'vectors.tsv')
+const steps = ['c', 'jvm', 'swift', 'android', 'ios', 'device']
 const asked = process.argv.slice(2)
-const want = (step) => asked.includes(step) || (!asked.length && step !== 'device')
+for (const step of asked) if (!steps.includes(step)) throw Error('Unknown step ' + step + '; choose from ' + steps.join(', '))
+const needs = { jvm: 'c', swift: 'c', device: 'android' }
+const want = (step) =>
+  asked.includes(step) || (!asked.length && step !== 'device') || asked.some((other) => needs[other] === step)
 const run = (cmd, args, options = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...options })
 
 mkdirSync(build, { recursive: true })
@@ -42,7 +48,12 @@ run('node', [resolve(here, 'scripts/native-vectors.mjs'), '--check'])
 // The same path remapping as the WebAssembly build, so no binary names a
 // machine or person.
 const remap = ['--remap-path-prefix=' + homedir() + '=~', '--remap-path-prefix=' + resolve(here, '..') + '=rendezvous-kit']
-const env = { ...process.env, RUSTFLAGS: [process.env.RUSTFLAGS, ...remap].filter(Boolean).join(' ') }
+// Encoded, so a path with a space stays one flag.
+const env = {
+  ...process.env,
+  CARGO_ENCODED_RUSTFLAGS: [...(process.env.RUSTFLAGS ?? '').split(' ').filter(Boolean), ...remap].join('\x1f'),
+}
+delete env.RUSTFLAGS
 run('cargo', ['build', '--release', '--locked', '--manifest-path', resolve(here, 'core/Cargo.toml')], { env })
 const library = resolve(here, 'core/target/release/libforgesworn_navigation.a')
 // The host C compiler (CC, or clang), and what a Rust static library needs
@@ -79,7 +90,8 @@ if (want('jvm')) {
   const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
   const bridge = resolve(build, process.platform === 'darwin' ? 'libnavjni.dylib' : 'libnavjni.so')
   run(cc, ['-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-shared', '-fPIC', '-I', resolve(javaHome, 'include'), '-I', resolve(javaHome, 'include', platform),
-    resolve(native, 'jni/nav_jni.c'), library, ...system, '-o', bridge])
+    resolve(native, 'jni/nav_jni.c'), library, ...system,
+    ...(process.platform === 'darwin' ? ['-Wl,-install_name,@rpath/libnavjni.dylib'] : []), '-o', bridge])
   const jar = resolve(build, 'replay.jar')
   run('kotlinc', [resolve(native, 'kotlin/NavCore.kt'), resolve(native, 'kotlin/Replay.kt'), '-include-runtime', '-d', jar, '-nowarn'])
   run('java', ['-Xcheck:jni', '-Djava.library.path=' + build, '-cp', jar, 'dev.forgesworn.navigation.ReplayKt', resolve(build, 'native.tsv')])
@@ -88,6 +100,11 @@ if (want('jvm')) {
 // Swift: the package's own tests replay the same outputs.
 if (want('swift')) {
   run('swift', ['test', '--package-path', resolve(native, 'apple'), '--scratch-path', resolve(build, 'swift')])
+  // The core must be linked in, not loaded from Cargo's folder at run time.
+  if (process.platform === 'darwin') {
+    const tests = execFileSync('find', [resolve(build, 'swift'), '-path', '*NavCoreTests.xctest/Contents/MacOS/NavCoreTests'], { encoding: 'utf8' }).trim().split('\n')[0]
+    if (/forgesworn_navigation/.test(execFileSync('otool', ['-L', tests], { encoding: 'utf8' }))) throw Error('The Swift tests load the core as a dylib')
+  }
 }
 
 // Android: one JNI library per ABI with the core linked in, 16 KB pages, and
@@ -156,6 +173,7 @@ if (want('device')) {
   run(join(sdk, 'build-tools', newest(join(sdk, 'build-tools')), 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', dex, classes], {
     // Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
     stdio: ['ignore', 'ignore', 'pipe'],
+    maxBuffer: 256 << 20,
   })
   const remote = '/data/local/tmp/forgesworn-nav-replay'
   adb('shell', 'rm', '-rf', remote)
@@ -180,7 +198,7 @@ if (want('ios')) {
     resolve(native, 'c/replay.c'), lib, '-o', join(out, 'replay')])
   run('xcrun', ['--sdk', 'iphoneos', 'swiftc', '-target', 'arm64-apple-ios16.0', '-sdk', sdkPath, '-O', '-parse-as-library',
     '-I', resolve(native, 'apple/Sources/CNav'), '-emit-library', '-module-name', 'NavCore', resolve(native, 'apple/Sources/NavCore/NavCore.swift'),
-    '-L', dirname(lib), '-lforgesworn_navigation', '-Xlinker', '-install_name', '-Xlinker', '@rpath/libNavCore.dylib',
+    lib, '-Xlinker', '-install_name', '-Xlinker', '@rpath/libNavCore.dylib',
     // No debug map, which would name the objects' paths.
     '-Xlinker', '-S', '-o', join(out, 'libNavCore.dylib')])
   clean(join(out, 'libNavCore.dylib'))

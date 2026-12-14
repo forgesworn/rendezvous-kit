@@ -15,7 +15,8 @@ final class ReplayTests: XCTestCase {
         var checked = 0, failures = 0
         func expect(_ line: Int, _ got: String, _ want: Substring) {
             checked += 1
-            if got != want {
+            // Bytes, not Swift's String equality, which treats canonically equivalent text as equal.
+            if !got.utf8.elementsEqual(want.utf8) {
                 failures += 1
                 if failures <= 5 { XCTFail("line \(line) differs\n  got:  \(got.prefix(160))\n  want: \(want.prefix(160))") }
             }
