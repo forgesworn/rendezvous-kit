@@ -1,0 +1,322 @@
+package dev.forgesworn.navigation.app
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.view.View
+import java.util.zip.GZIPInputStream
+import org.json.JSONObject
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+
+// Views drawn in code: the design tokens, turn glyphs and the route map.
+
+/** The design tokens, from res/values/colors.xml and its night twin. The build makes no R class, so they are looked up by name. */
+object Pal {
+    fun of(context: Context, name: String): Int {
+        val resources = context.resources
+        val pkg = resources.getResourcePackageName(context.applicationInfo.icon)
+        val id = resources.getIdentifier(name, "color", pkg)
+        return if (id != 0) context.getColor(id) else Color.MAGENTA
+    }
+}
+
+/** A pill or rounded rectangle with a ripple, for every button, chip and card. */
+fun shape(context: Context, fill: String?, edge: String? = null, edgeDp: Int = 1, radiusDp: Int = 999, ripple: String? = null): android.graphics.drawable.Drawable {
+    val d = context.resources.displayMetrics.density
+    val body = GradientDrawable().apply {
+        cornerRadius = radiusDp * d
+        if (fill != null) setColor(Pal.of(context, fill)) else setColor(Color.TRANSPARENT)
+        if (edge != null) setStroke((edgeDp * d).toInt().coerceAtLeast(1), Pal.of(context, edge))
+    }
+    val tint = Pal.of(context, ripple ?: "outline")
+    return RippleDrawable(ColorStateList.valueOf((tint and 0x00FFFFFF) or 0x33000000), body, null)
+}
+
+/**
+ * A turn glyph on the 32 grid, scaled to its box. It is always left to right:
+ * a mirrored layout must not turn a right turn into a left one.
+ */
+class TurnView(context: Context) : View(context) {
+    private var glyph: Glyph? = null
+    private var shapeName: String? = null
+    private var colour = Color.WHITE
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+    private val cache = HashMap<String, Path>()
+
+    init {
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** Show the glyph for a manoeuvre, or the named shape (the off-route mark, for one). */
+    fun show(g: Glyph?, colourName: String, shape: String? = null) {
+        glyph = g
+        shapeName = shape
+        colour = Pal.of(context, colourName)
+        invalidate()
+    }
+
+    private fun path(name: String): Path = cache.getOrPut(name) { parse(GLYPH_PATHS.getValue(name)) }
+
+    override fun onDraw(canvas: Canvas) {
+        val name = shapeName ?: glyph?.shape ?: return
+        val box = min(width, height).toFloat()
+        val k = box / 32f
+        stroke.color = colour
+        canvas.save()
+        canvas.translate((width - box) / 2f, (height - box) / 2f)
+        canvas.scale(k, k)
+        if (glyph?.mirror == true && shapeName == null) {
+            canvas.translate(32f, 0f)
+            canvas.scale(-1f, 1f)
+        }
+        // Paint widths scale with the canvas, so draw at the unit stroke.
+        stroke.strokeWidth = 3f
+        canvas.drawPath(path(name), stroke)
+        canvas.restore()
+        val count = glyph?.count
+        if (count != null && box >= dp(36)) {
+            text.color = colour
+            text.textSize = 0.36f * box
+            canvas.drawText(count.toString(), width / 2f, height / 2f - (text.descent() + text.ascent()) / 2f, text)
+        }
+    }
+
+    private fun dp(n: Int) = n * resources.displayMetrics.density
+
+    private companion object {
+        fun parse(d: String): Path {
+            val path = Path()
+            val tokens = Regex("[MLQC]|-?[0-9.]+").findAll(d).map { it.value }.toList()
+            var i = 0
+            fun n() = tokens[i++].toFloat()
+            while (i < tokens.size) {
+                when (tokens[i++]) {
+                    "M" -> path.moveTo(n(), n())
+                    "L" -> path.lineTo(n(), n())
+                    "Q" -> path.quadTo(n(), n(), n(), n())
+                    "C" -> path.cubicTo(n(), n(), n(), n(), n(), n())
+                }
+            }
+            return path
+        }
+    }
+}
+
+/** Route data for the map; points are latitude first. */
+class MapData(
+    val routes: List<DoubleArray> = emptyList(),
+    val selected: Int = 0,
+    val start: DoubleArray? = null,
+    val end: DoubleArray? = null,
+    val position: DoubleArray? = null,
+    val away: Boolean = false,
+    val follow: Boolean = false,
+    val land: Boolean = false,
+)
+
+/**
+ * The tile-free route map, drawn from the route geometry alone, so drawing it
+ * reveals nothing. Same projection and layers as web/map.js.
+ */
+class RouteMapView(context: Context, private val guidance: Boolean = false) : View(context) {
+    var data = MapData()
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    init {
+        // Announced once as "Route map"; hidden from the screen reader during guidance.
+        contentDescription = "Route map"
+        importantForAccessibility = if (guidance) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    private fun c(name: String) = Pal.of(context, name)
+    private val density get() = resources.displayMetrics.density
+
+    override fun onDraw(canvas: Canvas) {
+        val d = data
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val background = c(if (guidance) "guide_canvas" else "surface")
+        canvas.drawColor(background)
+        var south = 90.0; var north = -90.0; var west = 180.0; var east = -180.0
+        var any = false
+        fun extend(lat: Double, lon: Double) {
+            any = true
+            south = min(south, lat); north = max(north, lat); west = min(west, lon); east = max(east, lon)
+        }
+        val position = d.position
+        if (d.follow && position != null) {
+            // About 700 m across, centred on the position.
+            val dLat = 0.0032
+            val dLon = dLat / cos(Math.toRadians(position[0]))
+            extend(position[0] - dLat, position[1] - dLon)
+            extend(position[0] + dLat, position[1] + dLon)
+        } else {
+            for (r in d.routes) for (i in r.indices step 2) extend(r[i], r[i + 1])
+            d.start?.let { extend(it[0], it[1]) }
+            d.end?.let { extend(it[0], it[1]) }
+            if (any && north - south < 0.01 && east - west < 0.01) {
+                extend(south - 0.005, west - 0.008)
+                extend(north + 0.005, east + 0.008)
+            }
+        }
+        if (!any) { south = 49.8; north = 59.5; west = -8.6; east = 2.1 }
+        val midLat = (south + north) / 2
+        val scaleX = cos(Math.toRadians(midLat))
+        val pad = 28f * density
+        val spanX = max(1e-6, (east - west) * scaleX)
+        val spanY = max(1e-6, north - south)
+        val k = min((w - 2 * pad) / spanX, (h - 2 * pad) / spanY)
+        val cx = (west + east) / 2
+        fun x(lon: Double) = (w / 2 + (lon - cx) * scaleX * k).toFloat()
+        fun y(lat: Double) = (h / 2 - (lat - midLat) * k).toFloat()
+
+        if (d.land && d.routes.isEmpty()) {
+            fill.color = c("map_land")
+            for (polygon in Land.polygons(context)) {
+                if (polygon.east < west - 5 || polygon.west > east + 5 || polygon.north < south - 5 || polygon.south > north + 5) continue
+                val p = Path()
+                for (ring in polygon.rings) {
+                    for (j in ring.indices step 2) if (j == 0) p.moveTo(x(ring[j]), y(ring[j + 1])) else p.lineTo(x(ring[j]), y(ring[j + 1]))
+                    p.close()
+                }
+                canvas.drawPath(p, fill)
+            }
+        }
+        fun route(r: DoubleArray): Path {
+            val points = r.size / 2
+            val step = if (points <= 1500) 1.0 else (points - 1).toDouble() / 1499
+            val p = Path()
+            var n = 0
+            var at = 0.0
+            while (n < min(points, 1500)) {
+                val i = min(points - 1, Math.round(at).toInt())
+                if (n == 0) p.moveTo(x(r[i * 2 + 1]), y(r[i * 2])) else p.lineTo(x(r[i * 2 + 1]), y(r[i * 2]))
+                n++
+                at += step
+            }
+            return p
+        }
+        d.routes.forEachIndexed { i, r ->
+            if (i == d.selected) return@forEachIndexed
+            line.color = c("map_route_alt"); line.alpha = 204; line.strokeWidth = 5 * density
+            canvas.drawPath(route(r), line)
+            line.alpha = 255
+        }
+        d.routes.getOrNull(d.selected)?.let { r ->
+            val p = route(r)
+            line.color = background; line.strokeWidth = 11 * density
+            canvas.drawPath(p, line)
+            line.color = c("map_route"); line.strokeWidth = 7 * density
+            canvas.drawPath(p, line)
+        }
+        d.start?.let {
+            fill.color = if (guidance) background else c("surface")
+            canvas.drawCircle(x(it[1]), y(it[0]), 7 * density, fill)
+            line.color = c("accent"); line.strokeWidth = 4 * density
+            canvas.drawCircle(x(it[1]), y(it[0]), 7 * density, line)
+        }
+        d.end?.let {
+            fill.color = c("map_route")
+            canvas.drawCircle(x(it[1]), y(it[0]), 9 * density, fill)
+            line.color = background; line.strokeWidth = 3 * density
+            canvas.drawCircle(x(it[1]), y(it[0]), 9 * density, line)
+        }
+        if (position != null) {
+            val px = x(position[1]); val py = y(position[0])
+            fill.color = c("accent"); fill.alpha = 64
+            canvas.drawCircle(px, py, 16 * density, fill)
+            fill.alpha = 255
+            fill.color = c(if (d.away) "danger" else "accent")
+            canvas.drawCircle(px, py, 8 * density, fill)
+            line.color = if (guidance) background else c("surface"); line.strokeWidth = 3 * density
+            canvas.drawCircle(px, py, 8 * density, line)
+        }
+    }
+}
+
+/** The land outline, from the bundled Natural Earth file, read once. */
+object Land {
+    class Polygon(val rings: List<DoubleArray>, val west: Double, val south: Double, val east: Double, val north: Double)
+
+    private var cached: List<Polygon>? = null
+
+    @Synchronized
+    fun polygons(context: Context): List<Polygon> {
+        cached?.let { return it }
+        val out = ArrayList<Polygon>()
+        runCatching {
+            val text = GZIPInputStream(context.assets.open("land.json.gz")).use { String(it.readBytes(), Charsets.UTF_8) }
+            val features = JSONObject(text).getJSONArray("features")
+            for (f in 0 until features.length()) {
+                val feature = features.getJSONObject(f)
+                val geometry = feature.getJSONObject("geometry")
+                val box = feature.optJSONArray("bbox")
+                val coords = geometry.getJSONArray("coordinates")
+                val polygons = if (geometry.getString("type") == "Polygon") listOf(coords) else (0 until coords.length()).map { coords.getJSONArray(it) }
+                for (rings in polygons) {
+                    val list = (0 until rings.length()).map { r ->
+                        val ring = rings.getJSONArray(r)
+                        DoubleArray(ring.length() * 2).also { a ->
+                            for (i in 0 until ring.length()) {
+                                a[i * 2] = ring.getJSONArray(i).getDouble(0)
+                                a[i * 2 + 1] = ring.getJSONArray(i).getDouble(1)
+                            }
+                        }
+                    }
+                    out += Polygon(list, box?.getDouble(0) ?: -180.0, box?.getDouble(1) ?: -90.0, box?.getDouble(2) ?: 180.0, box?.getDouble(3) ?: 90.0)
+                }
+            }
+        }
+        cached = out
+        return out
+    }
+}
+
+/** Route points from the core's `[lat, lon]` pairs, flattened. */
+fun flatten(path: org.json.JSONArray): DoubleArray {
+    val out = DoubleArray(path.length() * 2)
+    for (i in 0 until path.length()) {
+        out[i * 2] = path.getJSONArray(i).getDouble(0)
+        out[i * 2 + 1] = path.getJSONArray(i).getDouble(1)
+    }
+    return out
+}
+
+/** A state list that draws [focused] with a 2 dp accent stroke when the view has focus (keyboard and switch access). */
+fun withFocus(context: Context, base: android.graphics.drawable.Drawable, radiusDp: Int = 999): android.graphics.drawable.Drawable {
+    val d = context.resources.displayMetrics.density
+    val ring = GradientDrawable().apply {
+        cornerRadius = radiusDp * d
+        setColor(Color.TRANSPARENT)
+        setStroke((2 * d).toInt(), Pal.of(context, "accent"))
+    }
+    return android.graphics.drawable.LayerDrawable(arrayOf(base, android.graphics.drawable.StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), ring)
+        addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+    }))
+}

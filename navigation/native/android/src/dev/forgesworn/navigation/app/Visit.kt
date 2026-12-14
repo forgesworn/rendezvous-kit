@@ -23,24 +23,25 @@ data class Place(val name: String, val lat: Double, val lon: Double, val at: Lon
 class GuideText {
     var distance = ""
     var turn = ""
+    /** The following step's text, its glyph type, and "after N m" when the core reports it as close. */
     var then = ""
+    var thenType: Int? = null
+    var thenAfter = ""
+    var type: Int? = null
+    var exit: Int? = null
+    /** Planned arrival time, and the trip detail line. */
     var eta = ""
     var remaining = ""
     var status = ""
+    var waiting = false
+    var away = false
+    var uncertain = false
+    /** The last confident position, for the map; NaN before the first fix. */
+    var lat = Double.NaN
+    var lon = Double.NaN
+    /** The arrival line, shown in place of the trip once arrived. */
+    var arrival = ""
 }
-
-// ---------- Formatting ----------
-fun distance(m: Double) =
-    if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
-    else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
-
-fun duration(minutes: Double): String {
-    val total = max(1, minutes.roundToInt())
-    val h = total / 60
-    return if (h > 0) "$h h ${total % 60} min" else "$total min"
-}
-
-fun clock(ms: Long): String = SimpleDateFormat("HH:mm", Locale.UK).format(Date(ms))
 
 /**
  * What one visit holds, for the life of the process only, and the guidance
@@ -70,6 +71,9 @@ object Visit {
     var view = "plan"
     val allowed = HashSet<String>()
     var planStatus = ""
+    /** Inline errors under the destination and start fields. */
+    var toError = ""
+    var fromError = ""
     var routesStatus = ""
     var finding = false
 
@@ -82,10 +86,15 @@ object Visit {
     val guide = GuideText()
     /** The step waiting for Android's permission answer: "location" or "follow". */
     var waitingFor: String? = null
+    /** Set by the gallery, which feeds fixes without the location service. */
+    var gallery = false
     /** The route to follow once permission is given. */
     var journey: String? = null
     lateinit var locator: Locator
     var voice: Voice? = null
+    /** Told what a screen reader should hear, and when a haptic should fire; set by the screen. */
+    var announcer: Announcer? = null
+    var buzz: ((Buzz) -> Unit)? = null
     /** off, checking, on or none (no on-device English voice). */
     var voiceState = "off"
     /** When the app last went to the background, for ending a long-idle visit. */
@@ -175,6 +184,9 @@ object Visit {
         }
     }
 
+    /** Open a plan made from fixture bytes, as the gallery does. */
+    fun galleryPlan(made: NavCore.Plan, name: String) = openPlan(made, name)
+
     private fun openPlan(made: NavCore.Plan, name: String) {
         stopGuidance()
         plan?.close()
@@ -241,12 +253,12 @@ object Visit {
 
     // ---------- Guidance ----------
     private val noFix = Runnable {
-        guide.status = "Waiting for a fresh position. Directions are still listed after you stop."
+        guide.status = "Still waiting for a position. Check that location is on."
         renderGuide()
     }
 
     /** Start following [journey]; returns why it cannot, or null. */
-    fun startGuidance(journey: String): String? {
+    fun startGuidance(journey: String, quiet: Boolean = false): String? {
         stopGuidance()
         val made = runCatching { NavCore.guide(journey) }.getOrElse { return reason(it) }
         val details = parsed(made.info()) as JSONObject
@@ -256,13 +268,27 @@ object Visit {
         arrived = false
         planStatus = ""
         routesStatus = ""
+        val first = details.getJSONArray("steps").getJSONObject(0)
         guide.distance = ""
-        guide.turn = details.getJSONArray("steps").getJSONObject(0).getString("text")
-        guide.then = ""
+        guide.turn = first.getString("text")
+        guide.type = first.optInt("type", -1).takeIf { first.has("type") }
+        guide.exit = first.optInt("roundaboutExit", 0).takeIf { first.has("roundaboutExit") }
+        setThen(0, null)
         guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
-        guide.remaining = distance(details.getDouble("metres"))
+        // Before the first fix the trip shows the plan: its time and whole distance.
+        guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
         guide.status = "Waiting for your position…"
+        guide.waiting = true
+        guide.away = false
+        guide.uncertain = false
+        guide.arrival = ""
+        guide.lat = Double.NaN
+        guide.lon = Double.NaN
         view = "guide"
+        if (quiet) {
+            gallery = true
+            return null
+        }
         watch()
         // With notifications allowed, guidance carries on with the screen
         // locked, and the notification shows the next turn. Without them it
@@ -290,15 +316,28 @@ object Visit {
         if (voiceState == "on") voice?.say(text)
     }
 
+    /** The step after [step], with "after N m" only when the core reports it as close. */
+    private fun setThen(step: Int, next: JSONObject?) {
+        val steps = info?.getJSONArray("steps")
+        val following = if (steps != null && step + 1 < steps.length()) steps.getJSONObject(step + 1) else null
+        guide.then = following?.getString("text") ?: ""
+        guide.thenType = following?.takeIf { it.has("type") }?.getInt("type")
+        guide.thenAfter = if (following != null && next != null) " after " + distance(next.getDouble("metres")) else ""
+    }
+
+    /** Feed one fix, as the location service would. The gallery uses this; so does [onFix]. */
+    fun feed(lat: Double, lon: Double, accuracy: Double, time: Double) = onFix(lat, lon, accuracy, time)
+
     private fun onFix(lat: Double, lon: Double, accuracy: Double, time: Double) {
         // A fix still queued when location stopped is ignored.
         val active = session ?: return
-        if (!following || !locator.watching) return
+        if (!following || !(gallery || locator.watching)) return
         if (!time.isFinite() || abs(System.currentTimeMillis() - time) > 20_000) {
             guide.status = "Waiting for a fresh position."
             return renderGuide()
         }
         waitForFix()
+        guide.waiting = false
         val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
         if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
         if (following) GuidanceService.update(app)
@@ -306,29 +345,52 @@ object Visit {
     }
 
     private fun follow(out: JSONObject) {
+        guide.uncertain = false
+        guide.away = false
         when (out.getString("state")) {
             "uncertain" -> {
-                guide.status = "Low accuracy. Waiting for a clearer position."
-                if (out.has("prompt")) say("Waiting for a clearer position.")
+                guide.uncertain = true
+                guide.status = "Position unclear. Waiting for a better signal."
+                if (out.has("prompt")) {
+                    say("Waiting for a clearer position.")
+                    announcer?.prompt("Waiting for a clearer position.", voiceState == "on")
+                }
             }
             "away" -> {
                 val direction = out.getString("direction")
+                guide.away = true
                 guide.distance = "Off route"
                 guide.turn = "Head $direction to rejoin the route."
+                guide.type = null
+                guide.exit = null
                 guide.then = ""
-                guide.status = "Head back to the route. A new route is not available in this version."
-                if (out.optBoolean("deviation")) say("Off route. Head $direction to rejoin.")
+                guide.thenAfter = ""
+                out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
+                guide.status = "Head back to the route, or press Stop to plan again."
+                if (out.optBoolean("deviation")) {
+                    say("Off route. Head $direction to rejoin.")
+                    announcer?.prompt("Off route. Head $direction to rejoin.", voiceState == "on")
+                    buzz?.invoke(Buzz.DEVIATION)
+                }
             }
             else -> {
                 val until = out.getDouble("until")
                 guide.distance = if (until > 0) distance(until) else ""
                 guide.turn = out.getString("text")
-                guide.then = out.optJSONObject("next")?.let { "Then " + it.getString("text") } ?: ""
+                guide.type = out.takeIf { it.has("type") }?.getInt("type")
+                guide.exit = out.takeIf { it.has("roundaboutExit") }?.getInt("roundaboutExit")
+                setThen(out.getInt("step"), out.optJSONObject("next"))
+                out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
                 guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
-                guide.remaining = distance(out.getDouble("remaining")) + " left"
+                guide.remaining = duration(out.getDouble("minutes")) + " · " + distance(out.getDouble("remaining")) + " left"
                 guide.status = ""
-                if (out.has("prompt")) say(out.getString("speech"))
-                if (out.getString("state") == "arrived") arrive()
+                val arrivedNow = out.getString("state") == "arrived"
+                if (out.has("prompt")) {
+                    say(out.getString("speech"))
+                    announcer?.prompt(out.getString("speech"), voiceState == "on")
+                }
+                buzzFor(out.optString("prompt").takeIf { it.isNotEmpty() }, false, false)?.let { buzz?.invoke(it) }
+                if (arrivedNow) arrive()
             }
         }
     }
@@ -341,9 +403,15 @@ object Visit {
         val gap = info?.optInt("endGap", 0) ?: 0
         guide.distance = "Arrived"
         guide.turn = if (gap > 0) "The road ends about $gap m from the destination. Check the way in." else "You have arrived."
+        guide.type = 4
+        guide.exit = null
         guide.then = ""
-        guide.status = "Location stopped. Your position was not sent while you followed the route."
+        guide.thenAfter = ""
+        guide.status = ""
+        guide.arrival = "Location stopped. This app did not send your position while you followed the route."
         say("You have arrived.")
+        announcer?.prompt("You have arrived.", voiceState == "on")
+        buzz?.invoke(Buzz.ARRIVED)
     }
 
     fun stopLocation() {
@@ -353,6 +421,7 @@ object Visit {
     }
 
     fun stopGuidance() {
+        gallery = false
         stopLocation()
         following = false
         background = false
@@ -376,10 +445,12 @@ object Visit {
                     // Look again: a voice may have been installed since.
                     voice?.close()
                     voiceState = "checking"
+                    guide.status = "Checking voices…"
                     voice = Voice(context.applicationContext) { usable ->
                         main.post {
                             voiceState = if (usable) "on" else "none"
-                            if (!usable) guide.status = "This device has no English on-device voice, so directions stay on screen."
+                            guide.status = ""
+                            if (!usable) guide.status = "No English on-device voice, so directions stay on screen."
                             renderGuide()
                         }
                     }
