@@ -1,15 +1,63 @@
-import { tilePlan, mapCoverage, downloadMap, mapLayer } from './route-map.js'
+import { mapChoices, mapCoverage, downloadMap, mapLayer } from './route-map.js'
 import { permission } from './maps.js'
+
+/** Ask about a fixed set of addresses. Show only the count actually being
+ * requested. Never retain a full-route choice for another download. */
+export async function chooseMap(choices, { replacement, following, legs, signal } = {}) {
+  const options = document.getElementById('map-options')
+  const dialog = document.getElementById('consent')
+  dialog.classList.add('route-consent')
+  const compact = document.getElementById('map-compact')
+  const full = document.getElementById('map-full')
+  const note = document.getElementById('disclosure')
+  const amount = ({ count }) => count + (count === 1 ? ' map tile' : ' map tiles')
+  let selected = choices[0]
+  const disclosure = () => {
+    const { plan } = selected
+    const stages = legs ? 'all ' + legs + ' legs and checked walks' : 'the route and checked walks'
+    return (
+      (options.hidden ? mapCoverage(plan) : '') +
+      'Request ' +
+      amount(selected) +
+      (plan.full ? ' in batches' : '') +
+      ' from dl.forgesworn.dev on Hetzner. Your IP and tile addresses can reveal ' +
+      (replacement ? 'the replacement route and where you rerouted. ' : stages + '. ') +
+      'Up to 24 MiB unpacked. No tile requests as you move. ' +
+      (replacement
+        ? 'Stays until you reroute or stop. Saved trips stay unchanged.'
+        : (following ? 'Stop location before saving. ' : '') + 'Choose Save offline to keep this map.')
+    )
+  }
+  options.hidden = choices.length < 2
+  if (!options.hidden) {
+    compact.checked = true
+    document.getElementById('compact-size').textContent = amount(selected)
+    document.getElementById('full-size').textContent = amount(choices[1])
+    document.getElementById('compact-coverage').textContent = mapCoverage(selected.plan)
+    options.onchange = () => {
+      selected = choices[Number(full.checked)]
+      note.textContent = disclosure()
+    }
+  }
+  try {
+    const granted = await permission(replacement ? 'New route map' : 'Route map', disclosure(), false, signal)
+    if (granted) return selected
+  } finally {
+    dialog.classList.remove('route-consent')
+    options.hidden = true
+    options.onchange = null
+    compact.checked = true
+  }
+}
 
 /** Offer one fixed download for the route being followed. No GPS or viewport
  * callbacks can request tiles. A different route needs a fresh decision. */
 export function followMap(journey, { current, enabled, existing, replacement, downloading, apply }) {
   const button = document.getElementById('guide-streets')
-  const plan = enabled() && tilePlan(journey)
-  const count = plan && plan.keys.filter((key) => !existing?.has(key)).length
-  button.hidden = !count
-  if (!count) return
-  const label = replacement ? 'New route map' : 'Route map'
+  const choices = enabled() ? mapChoices(journey, existing) : []
+  button.hidden = !choices.length
+  if (!choices.length) return
+  const label = replacement ? 'New route map' : existing ? 'More detail' : 'Route map'
   const lifetime = new AbortController()
   const valid = () => !lifetime.signal.aborted && current() && enabled()
   let loading
@@ -23,25 +71,14 @@ export function followMap(journey, { current, enabled, existing, replacement, do
       return
     }
     if (!valid()) return
-    const granted = await permission(
-      replacement ? 'Load a map of the new route?' : 'Load a map along this route?',
-      mapCoverage(plan) +
-        'Request ' +
-        count +
-        ' map ' +
-        (count === 1 ? 'tile' : 'tiles') +
-        ' from dl.forgesworn.dev on Hetzner. The server sees your IP and tile addresses. These can reveal ' +
-        (replacement
-          ? 'the replacement route, including where you rerouted. '
-          : 'the planned route, including any other legs and walks. ') +
-        'Up to 24 MiB. Moving, zooming and future reroutes request no more tiles. ' +
-        (replacement
-          ? 'This map lasts until the route changes or you stop following. Your saved trip stays unchanged.'
-          : 'After stopping location you can save this map offline. Closing the journey discards unsaved maps.'),
-      false,
-      lifetime.signal,
-    )
-    if (!granted || !valid()) return
+    const choice = await chooseMap(choices, {
+      replacement,
+      following: true,
+      legs: journey.parts?.length,
+      signal: lifetime.signal,
+    })
+    if (!choice || !valid()) return
+    const { plan, count } = choice
     const job = (loading = new AbortController())
     const active = () => loading === job && valid()
     const progress = (n) => {

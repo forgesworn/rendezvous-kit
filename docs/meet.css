@@ -369,6 +369,70 @@ dialog .close {
 #consent .primary {
   padding: 10px 17px;
 }
+#consent.route-consent button {
+  min-height: 44px;
+}
+#map-options {
+  padding: 0;
+  margin: 15px 0 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+#map-options label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 0;
+  font-weight: 400;
+  line-height: 1.35;
+  cursor: pointer;
+}
+#map-options label:has(:checked) {
+  background: #e0eee4;
+  border-color: #236448;
+  color: #143c2b;
+}
+#map-options strong {
+  font-size: 15px;
+  display: block;
+}
+#map-options input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #236448;
+}
+#consent.route-consent {
+  padding: 18px;
+}
+#consent.route-consent h2 {
+  font-size: 25px;
+}
+#consent.route-consent p {
+  font-size: 14px;
+  line-height: 1.4;
+}
+@media (max-height: 520px) and (min-width: 620px) {
+  #consent.route-consent {
+    width: min(94vw, 700px);
+    max-height: 96dvh;
+    padding: 12px 18px;
+  }
+  #map-options {
+    grid-template-columns: 1fr 1fr;
+    margin-top: 8px;
+  }
+  #consent.route-consent p {
+    margin: 9px 0;
+    font-size: 13px;
+  }
+}
 #options summary {
   cursor: pointer;
 }

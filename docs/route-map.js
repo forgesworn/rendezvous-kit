@@ -56,15 +56,58 @@ function junctions(parts, count) {
   return [...keys].slice(0, count)
 }
 
-/** Plan one fixed map with a corridor, street-level junctions, or both.
- * The old uniform plan is accepted only to reopen an existing offline save. */
-export function tilePlan(journey, legacy = false) {
-  const parts = journey.version === 2 ? journey.parts : [journey]
+function mapPaths(parts) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 5) return null
   const paths = parts.map((part) => (part.firstWalk?.path ?? []).concat(part.path, part.walk?.path ?? []))
   // The bounds of the ForgeSworn islands archive. Never try another source.
   if (paths.some((path) => path.some(([lat, lon]) => lat < 49.5 || lat > 61.1 || lon < -10.8 || lon > 2.1)))
     return null
+  return paths
+}
+
+const fullMaximum = 2048
+// Map Kit walks the line through *all* crossed cells, even between distant
+// shape points. One neighbouring cell at zoom 17 gives a quarter-tile buffer
+// at zoom 15. Fold down only after the walk, keeping the budget per trip.
+function strip(paths, buffered) {
+  const keys = new Set()
+  for (const path of paths) {
+    const tiles = buffered ? routeTiles(path, 17, 1, fullMaximum * 16) : routeTiles(path, 15, 0, fullMaximum)
+    if (!tiles) return null
+    for (const [x, y] of tiles) {
+      keys.add('15/' + (buffered ? x >> 2 : x) + '/' + (buffered ? y >> 2 : y))
+      if (keys.size > fullMaximum) return null
+    }
+  }
+  return { zoom: 15, full: true, keys: [...keys] }
+}
+
+/** A continuous street map for the chosen journey. No requests or GPS input. */
+export function fullMap(journey) {
+  const paths = mapPaths(journey.version === 2 ? journey.parts : [journey])
+  return paths && (strip(paths, true) ?? strip(paths, false))
+}
+
+/** Count just the missing tiles for each download, compact first.
+ * Never offer a coarser map when every street tile is already present. */
+export function mapChoices(journey, existing) {
+  const compact = tilePlan(journey)
+  const full = compact?.zoom === 15 ? null : fullMap(journey)
+  const choices = []
+  for (const plan of [compact, full]) {
+    if (!plan) continue
+    const count = plan.keys.reduce((n, key) => n + Number(!existing?.has(key)), 0)
+    if (!count && plan.full) return []
+    if (count) choices.push({ plan, count })
+  }
+  return choices
+}
+
+/** Plan the compact download or reconstruct an earlier offline save. */
+export function tilePlan(journey, legacy = false) {
+  const parts = journey.version === 2 ? journey.parts : [journey]
+  const paths = mapPaths(parts)
+  if (!paths) return null
   const full = corridor(paths, maximum)
   if (legacy || full?.zoom === 15) return full
   // Up to five legs with three stages each have at most 30 endpoints.
@@ -83,19 +126,50 @@ export function tilePlan(journey, legacy = false) {
 /** Describe the fixed coverage before requesting consent. */
 export function mapCoverage(plan) {
   if (plan.zoom === 15) return 'Street detail. '
-  if (plan.zoom === null)
-    return 'Street detail at selected junctions and route ends only. Overview between them. '
+  if (plan.zoom === null) return 'Selected junctions and route ends. Overview between them. '
   return plan.keys.some((key) => key.startsWith('15/'))
-    ? 'Street detail at selected junctions, with less detail between them. '
+    ? 'Selected junctions, with less detail between them. '
     : 'This longer route has less detail. '
+}
+
+// Read across arbitrary stream boundaries with a decoded byte cap. The browser
+// handles HTTP compression. Do not trust the compressed Content-Length.
+async function readBytes(res, limit) {
+  if (res.status !== 200 || !res.body) throw Error('Missing tile')
+  const reader = res.body.getReader()
+  const parts = []
+  let length = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    length += value.length
+    if (length > limit) throw Error('Map too large')
+    parts.push(value)
+  }
+  if (!length) throw Error('Empty tile')
+  const bytes = new Uint8Array(length)
+  let offset = 0
+  for (const part of parts) {
+    bytes.set(part, offset)
+    offset += part.length
+  }
+  return bytes
 }
 
 /** Stream a fixed, bounded download. Never pass location, invite or page state. */
 export async function downloadMap(plan, signal, progress, existing) {
   signal.throwIfAborted()
+  if (plan.keys.length > (plan.full ? fullMaximum : maximum)) throw Error('Map too large')
   const { Pbf, VectorTile } = await import('./map/vector.js')
   const jobs = new AbortController()
   const stop = AbortSignal.any([signal, jobs.signal, AbortSignal.timeout(90000)])
+  const options = {
+    signal: stop,
+    referrerPolicy: 'no-referrer',
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+  }
   const tiles = new Map()
   let next = 0,
     total = 0
@@ -106,47 +180,61 @@ export async function downloadMap(plan, signal, progress, existing) {
     tiles.set(key, bytes)
     return false
   })
-  if (total > mapBytes || plan.keys.length > maximum) throw Error('Map too large')
+  if (total > mapBytes) throw Error('Map too large')
+  const reused = tiles.size
+  function add(key, bytes) {
+    stop.throwIfAborted()
+    total += bytes.length
+    if (!bytes.length || bytes.length > tileBytes || total > mapBytes) throw Error('Map too large')
+    const { layers } = new VectorTile(new Pbf(bytes))
+    if (!Object.keys(layers).length) throw Error('Invalid tile')
+    tiles.set(key, bytes)
+  }
   async function worker() {
     while (next < missing.length) {
       stop.throwIfAborted()
       const key = missing[next++]
-      const res = await fetch(home + 'tiles/islands/' + key + '.mvt', {
-        signal: stop,
-        referrerPolicy: 'no-referrer',
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-      })
-      if (!res.ok || !res.body) throw Error('Missing tile')
-      const reader = res.body.getReader()
-      const parts = []
-      let length = 0
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        length += value.length
-        total += value.length
-        if (length > tileBytes || total > mapBytes) throw Error('Map too large')
-        parts.push(value)
-      }
-      if (!length) throw Error('Empty tile')
-      const bytes = new Uint8Array(length)
-      let offset = 0
-      for (const part of parts) {
-        bytes.set(part, offset)
-        offset += part.length
-      }
+      const res = await fetch(home + 'tiles/islands/' + key + '.mvt', options)
+      add(key, await readBytes(res, tileBytes))
+      progress(tiles.size - reused)
+    }
+  }
+  async function batches() {
+    // Only one batch in flight. Verify the address and length of every tile
+    // before allowing it into a map. Never retry via another service.
+    for (let i = 0; i < missing.length; i += 128) {
       stop.throwIfAborted()
-      // Reject empty layer indexes and non-vector responses before saving.
-      const { layers } = new VectorTile(new Pbf(bytes))
-      if (!Object.keys(layers).length) throw Error('Invalid tile')
-      tiles.set(key, bytes)
-      progress(tiles.size - (plan.keys.length - missing.length))
+      const keys = missing.slice(i, i + 128)
+      const addresses = keys.map((key) => key.split('/').slice(1).map(Number))
+      const res = await fetch(home + 'api/tiles', {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tiles: addresses }),
+      })
+      const bytes = await readBytes(res, mapBytes - total + 8 * keys.length)
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+      let offset = 0
+      for (const key of keys) {
+        if (
+          offset + 8 > bytes.length ||
+          '15/' + view.getUint16(offset) + '/' + view.getUint16(offset + 2) !== key
+        )
+          throw Error('Unexpected square')
+        const length = view.getUint32(offset + 4)
+        offset += 8
+        if (!length || offset + length > bytes.length) throw Error('Bad length')
+        add(key, bytes.subarray(offset, offset + length))
+        offset += length
+      }
+      if (offset !== bytes.length) throw Error('Unexpected map data')
+      progress(tiles.size - reused)
     }
   }
   try {
-    await Promise.all([worker(), worker(), worker()])
+    if (plan.full) await batches()
+    else await Promise.all([worker(), worker(), worker()])
+    stop.throwIfAborted()
     return tiles
   } finally {
     jobs.abort()
@@ -198,12 +286,19 @@ export async function unpackJourney(res) {
   const size = new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0)
   if (!size || size + 4 >= blob.size || blob.size - 4 - size > mapBytes) throw Error('Invalid map size')
   const { journey, index } = JSON.parse(await blob.slice(4, 4 + size).text())
-  if (!Array.isArray(index) || !index.length || index.length > maximum) throw Error('Invalid map')
-  const plan = tilePlan(journey)
-  // An old map can have the same number of squares at different zooms.
-  const matches = plan && plan.keys.length === index.length && index.every(([key]) => plan.keys.includes(key))
-  const expected = new Set((matches ? plan : tilePlan(journey, true))?.keys)
-  if (index.length !== expected.size) throw Error('Invalid map')
+  if (!Array.isArray(index) || !index.length || index.length > fullMaximum) throw Error('Invalid map')
+  const expected = new Set(index.map(([key]) => key))
+  const matches = (plan) =>
+    plan && plan.keys.length === expected.size && plan.keys.every((key) => expected.has(key))
+  // Recompute the exact footprint, including older mixed and uniform saves.
+  if (
+    expected.size !== index.length ||
+    !(
+      (index.length <= maximum && (matches(tilePlan(journey)) || matches(tilePlan(journey, true)))) ||
+      matches(fullMap(journey))
+    )
+  )
+    throw Error('Invalid map')
   const data = await blob.slice(4 + size).arrayBuffer()
   const tiles = new Map()
   let offset = 0

@@ -1039,7 +1039,17 @@
     <dialog id="consent">
       <form method="dialog">
         <h2 id="action"></h2>
-        <p id="disclosure"></p>
+        <fieldset id="map-options" aria-label="Map detail" hidden>
+          <label>
+            <input type="radio" name="detail" id="map-compact" checked />
+            <span><strong>Compact · <span id="compact-size"></span></strong><span id="compact-coverage"></span></span>
+          </label>
+          <label>
+            <input type="radio" name="detail" id="map-full" />
+            <span><strong>Full route · <span id="full-size"></span></strong>Street detail along the route.</span>
+          </label>
+        </fieldset>
+        <p id="disclosure" aria-live="polite"></p>
         <label class="check" id="walk-option" hidden>
           <input type="checkbox" id="walk-map" checked />
           <span><strong>Route walks on this device</strong><br />Download the regional walking map (about 11 MB).
