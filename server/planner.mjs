@@ -6,25 +6,27 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { streetBatch } from './tiles.mjs'
 import { laneResponse } from './lanes.mjs'
 import { routeRequest, extractBox } from './limits.mjs'
 const run = promisify(execFile)
 const archive = process.env.ARCHIVE
 const sessions = new Map()
 let active = 0,
+  batches = 0,
   extracting = false
 const max = 100 * 1024 * 1024
-function admit(ip, cost, optional = false) {
+function admit(ip, cost, optional = false, budget = 'remaining') {
   const now = Date.now()
   let state = sessions.get(ip)
   if (!state || state.until <= now) {
     if (sessions.size >= 4096) return false
-    state = { remaining: 80, until: now + 60000 }
+    state = { remaining: 80, maps: 48, until: now + 60000 }
     sessions.set(ip, state)
   }
-  if (optional && state.remaining < cost) return false
-  state.remaining -= cost
-  return state.remaining >= 0
+  if (optional && state[budget] < cost) return false
+  state[budget] -= cost
+  return state[budget] >= 0
 }
 setInterval(() => {
   for (const [ip, limit] of sessions) if (limit.until <= Date.now()) sessions.delete(ip)
@@ -56,14 +58,21 @@ const server = createServer(async (req, res) => {
   const fail = (code) =>
     res.writeHead(code, { 'content-type': 'application/json' }).end('{"error":"Unavailable"}')
   res.setHeader('cache-control', 'no-store')
-  if (req.method !== 'POST' || !['/isochrone', '/route', '/sources_to_targets', '/extract'].includes(req.url))
+  if (
+    req.method !== 'POST' ||
+    !['/isochrone', '/route', '/sources_to_targets', '/extract', '/tiles'].includes(req.url)
+  )
     return fail(404)
+  const batch = req.url === '/tiles'
   const area = req.url === '/extract'
   const ip = req.headers['x-real-ip'] || 'local'
-  if (active >= 6 || (area && extracting) || !admit(ip, area ? 20 : 1)) return fail(429)
+  // Map downloads have their own allowance. Leave capacity for directions.
+  if (active >= 6 || (area && extracting) || (batch && batches >= 2)) return fail(429)
+  if (!admit(ip, area ? 20 : 1, false, batch ? 'maps' : 'remaining')) return fail(429)
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') return fail(415)
   active++
   if (area) extracting = true
+  if (batch) batches++
   const ctl = new AbortController()
   res.on('close', () => ctl.abort())
   const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(24000)])
@@ -74,6 +83,16 @@ const server = createServer(async (req, res) => {
       if (input.length > 8192) return fail(413)
     }
     const data = JSON.parse(input)
+    if (batch) {
+      const bytes = await streetBatch(data, signal)
+      return res
+        .writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-encoding': 'gzip',
+          'content-length': bytes.length,
+        })
+        .end(bytes)
+    }
     if (area) {
       const buf = await extract(extractBox(data), signal)
       return res
@@ -111,6 +130,7 @@ const server = createServer(async (req, res) => {
   } finally {
     active--
     if (area) extracting = false
+    if (batch) batches--
   }
 })
 server.requestTimeout = 10000

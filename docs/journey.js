@@ -20,8 +20,8 @@ import {
 import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd, accessNote } from './guidance.js'
 import { arrivalBoard } from './arrival.js'
-import { followMap } from './follow-map.js'
-import { tilePlan, mapCoverage, downloadMap, mapLayer } from './route-map.js'
+import { chooseMap, followMap } from './follow-map.js'
+import { mapChoices, downloadMap, mapLayer } from './route-map.js'
 import { readSavedJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -506,7 +506,9 @@ export function openJourney(
     )
   }
   function controls(live) {
-    $('guide-atlas').hidden = live || !!tiles || !canLoadDetail()
+    const atlas = $('guide-atlas')
+    atlas.hidden = live || !canLoadDetail() || (!!tiles && !mapChoices(itinerary ?? plan, tiles).length)
+    atlas.textContent = tiles ? 'More detail' : 'Route map'
     detailButton(live)
     $('guide-start').textContent =
       plan.firstWalk || plan.walk
@@ -637,32 +639,23 @@ export function openJourney(
   }
   $('guide-cancel').onclick = cancelRequest
   $('guide-atlas').onclick = async () => {
-    if (!canLoadDetail() || tiles || pending || watch !== undefined) return
+    if (!canLoadDetail() || pending || watch !== undefined) return
     const planned = plan
-    const area = tilePlan(itinerary ?? planned)
-    if (!area)
+    const choices = mapChoices(itinerary ?? planned, tiles)
+    if (!choices.length)
       return status('Outside coverage or too far for one route map. Try an end map or a local archive.')
-    const count = area.keys.length
-    const detail = mapCoverage(area)
-    if (
-      !(await permission(
-        'Load a map along this route?',
-        detail +
-          'Request ' +
-          count +
-          ' map tiles for ' +
-          (itinerary ? 'all ' + itinerary.parts.length + ' legs of this trip' : 'all planned stages') +
-          ', up to 24 MiB. Our Hetzner server at dl.forgesworn.dev sees your IP and tile addresses, which can reveal the route. No live position or map movements. The map lasts until you close the journey unless you choose Save offline.',
-      ))
-    )
-      return
-    if (!canLoadDetail() || tiles || planned !== plan) return
+    const choice = await chooseMap(choices, { legs: itinerary?.parts.length, signal })
+    if (!choice || !canLoadDetail() || planned !== plan) return
+    const { plan: area, count } = choice
     await requestExtra(
       'Loading route map…',
       'Route map unavailable. Your directions are still here.',
       async (signal) => {
-        const fixed = await downloadMap(area, signal, (n) =>
-          status('Loading route map · ' + n + ' of ' + count),
+        const fixed = await downloadMap(
+          area,
+          signal,
+          (n) => status('Loading route map · ' + n + ' of ' + count),
+          tiles,
         )
         const ready = await mapLayer(fixed)
         return () => {

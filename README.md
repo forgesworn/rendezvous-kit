@@ -417,7 +417,12 @@ The optional `RouteGeometry.laneGuidance` field in both routing packages holds a
 
 Tap a named landmark on the local planning map to use its mapped point for a traveller, meeting point or end of a trip. Search by name to pick a mapped entrance instead. The overview includes road numbers. Street names and landmarks appear where the map has detail. Labels use the files already on your device.
 
-**Route map** is available in the journey preview and while following the planned route. It asks to download a fixed map for all legs and checked walks. Short trips get street detail along the route. On longer trips, the planner prioritises detailed streets at route ends, turns and lane junctions. When a continuous map will not fit, the overview fills the gaps. Each map is limited to 80 tiles and 24 MiB of uncompressed data. Our Hetzner server receives your IP and tile addresses, which can reveal the route. Panning, zooming and following request no more tiles.
+**Route map** is available in the journey preview and while following the planned route. It asks to download a fixed map for all legs and checked walks. Short trips already have street detail along the route. When the journey is longer, choose a level of detail before confirming.
+
+- **Compact** is the default. It uses up to 80 tiles and prioritises route ends, turns and lane junctions. Long drives may show only the overview between junctions.
+- **Full route** uses up to 2,048 street tiles in a strip along the entire route. The planner narrows the strip on longer drives. If even the narrowest strip exceeds the tile limit, the choice is unavailable. To upgrade a compact map, select **More detail** in the preview.
+
+Both maps have a 24 MiB unpacked limit. If a download exceeds this limit or a tile is unavailable, the planner keeps your current map and directions. The prompt shows how many tiles are missing. Our Hetzner server receives your IP and the tile addresses, which can reveal the route. Panning, zooming and following request no more tiles.
 
 After a reroute, **New route map** asks separately before fetching missing tiles for the replacement. The tile addresses can reveal where you rerouted. The planner reuses matching tiles from your planned route map. The temporary map goes away on the next reroute or when you stop following. Cancel a download without stopping guidance. With a local archive open or a custom street service selected, these ForgeSworn map downloads are unavailable.
 

@@ -241,9 +241,14 @@
       </p>
       <p>
         Route map is available in the preview and while following the planned route. It asks before
-        requesting a fixed map for all legs and checked walks. On long journeys the map prioritises street
-        detail at selected turns, lane junctions and route ends. You may see only the overview between
-        junctions. Each map is limited to 80 tiles and 24 MiB of uncompressed data. With the default map
+        requesting a fixed map for all legs and checked walks. Compact uses up to 80 tiles, with street
+        detail at selected turns, lane junctions and route ends on longer trips. You may see only the
+        overview in between. Where available, Full route covers a strip along the whole journey with up to
+        2,048 street tiles. Choose More detail in the preview to upgrade a compact map.
+      </p>
+      <p>
+        Both maps are limited to 24 MiB unpacked. The planner counts only missing tiles before asking.
+        Full route sends their addresses in groups of up to 128 to our gateway. With the default map
         and no local archive open, dl.forgesworn.dev on Hetzner receives your IP and tile addresses,
         which can reveal the route. Changing a walk clears the route map. Closing the journey discards it
         unless you choose Save offline.

@@ -1,3 +1,5 @@
+import { gunzipSync } from 'node:zlib'
+import { streetBatch } from '../server/tiles.mjs'
 import { checkFollowing } from './follow-map.mjs'
 import assert from 'node:assert/strict'
 import { startPreview } from './preview.mjs'
@@ -35,6 +37,7 @@ try {
     page.setDefaultTimeout(10000)
     const errors = [],
       requests = []
+    const batch = []
     let block,
       fail = false
     page.on('pageerror', (e) => errors.push(e.message))
@@ -42,6 +45,19 @@ try {
       const req = r.request(),
         url = req.url()
       if (url.startsWith(site) || url.startsWith('blob:' + site)) return r.continue()
+      if (url === home + 'api/tiles') {
+        const { tiles } = req.postDataJSON()
+        assert.equal(req.method(), 'POST')
+        assert.ok(!req.headers().referer && !req.headers().cookie)
+        batch.push(...tiles.map((pair) => '15/' + pair.join('/')))
+        if (fail) return r.fulfill({ status: 503 })
+        const data = await streetBatch(
+          { tiles },
+          new AbortController().signal,
+          async () => new Response(street),
+        )
+        return r.fulfill({ contentType: 'application/octet-stream', body: gunzipSync(data) })
+      }
       requests.push(url)
       if (!url.startsWith(home + 'tiles/islands/') || req.headers().referer || req.headers().cookie) {
         errors.push('Unexpected request ' + url)
@@ -78,7 +94,8 @@ try {
           })),
         }
         openJourney(journey)
-        return (await import('./route-map.js')).tilePlan(journey)
+        const maps = await import('./route-map.js')
+        return { ...maps.tilePlan(journey), full: maps.fullMap(journey).keys }
       }, long)
     const close = async () => {
       await click('guide-close')
@@ -146,17 +163,49 @@ try {
     await click('guide-next')
     await detail(15)
     assert.equal(requests.length, plan.keys.length)
-    if (width === 320 || width === 390) {
+    if (width <= 740) {
       await close()
       const long = await open(true)
       await click('guide-atlas')
-      assert.match(await page.locator('#disclosure').innerText(), /less detail/)
+      const whole = page.locator('#map-full')
+      assert.ok(await whole.isVisible(), 'Offer full streets on a long drive')
+      assert.ok(await page.locator('#map-compact').isChecked())
+      assert.match(await page.locator('#consent').innerText(), /less detail/)
+      await whole.check()
+      assert.ok(
+        await page
+          .locator('#consent')
+          .evaluate((d) => d.scrollWidth <= d.clientWidth && d.scrollHeight <= d.clientHeight),
+        'Options fit without scrolling',
+      )
+      assert.match(await page.locator('#consent').innerText(), new RegExp(long.full.length + ' map tiles'))
+      if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + '/full' + width + '.png' })
+      await consent(false)
+      assert.deepEqual(batch, [])
+      await click('guide-atlas')
+      assert.ok(await page.locator('#map-compact').isChecked())
       await consent()
       await status('Route map ready')
       await click('guide-next')
       assert.ok(long.zoom < 15)
       await detail(15)
       assert.equal(requests.length, plan.keys.length + long.keys.length)
+      const missing = long.full.filter((k) => !long.keys.includes(k))
+      await click('guide-atlas')
+      assert.match(await page.locator('#disclosure').innerText(), new RegExp(missing.length + ' map tiles'))
+      fail = true
+      await consent()
+      await status('Route map unavailable')
+      assert.ok(await page.locator('#guide-atlas').isVisible())
+      await detail(15)
+      fail = false
+      batch.length = 0
+      await click('guide-atlas')
+      await consent()
+      await status('Route map ready')
+      assert.deepEqual(batch, missing)
+      assert.equal(requests.length, plan.keys.length + long.keys.length)
+      assert.ok(await page.locator('#guide-atlas').isHidden())
     }
     if (width === 390) {
       await click('guide-save')

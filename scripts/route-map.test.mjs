@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { tilePlan, downloadMap, packJourney, unpackJourney } from '../docs/route-map.js'
+import { tilePlan, downloadMap, packJourney, unpackJourney, fullMap, mapChoices } from '../docs/route-map.js'
+import { routeTiles } from '../docs/map/corridor.js'
+import './street-batch.test.mjs'
 import { tileAt } from '../docs/map/index.js'
 
 const journey = {
@@ -147,3 +149,50 @@ const longTrip = tilePlan({ version: 2, parts: [huge, secondLeg] })
 assert.ok(longTrip.keys.includes(streetKey(secondLeg.path[0])))
 assert.ok(longTrip.keys.includes(streetKey(secondLeg.path[1])))
 console.log('Checked detailed junctions, long drives, bounded fallback and old saved maps')
+
+// Full street coverage is a separate choice. Include every crossed cell
+// between shape points, without joining separate legs through the gap.
+const complete = fullMap(huge)
+assert.ok(complete.keys.length > 80 && complete.keys.length <= 2048)
+const addresses = new Set(complete.keys)
+assert.equal(addresses.size, complete.keys.length)
+for (const [x, y] of routeTiles(huge.path, 15, 0, 2048)) assert.ok(addresses.has('15/' + x + '/' + y))
+const wide = fullMap(trip)
+for (const [x, y] of routeTiles(trip.path, 17, 1, 40000))
+  assert.ok(wide.keys.includes('15/' + (x >> 2) + '/' + (y >> 2)))
+assert.deepEqual(
+  fullMap({ version: 2, parts: [walks, secondLeg] }).keys.sort(),
+  [...new Set([...fullMap(walks).keys, ...fullMap(secondLeg).keys])].sort(),
+)
+assert.equal(
+  fullMap({
+    path: [
+      [50, 4],
+      [51, 4],
+    ],
+  }),
+  null,
+)
+assert.equal(
+  fullMap({
+    path: [
+      [50, -10],
+      [61, 2],
+      [50, -10],
+    ],
+  }),
+  null,
+)
+assert.equal(fullMap({ version: 2, parts: Array(6).fill(trip) }), null)
+assert.equal(mapChoices(walks).length, 1)
+assert.equal(mapChoices(trip).length, 2)
+assert.equal(mapChoices(trip, saved(mixed)).length, 1)
+assert.equal(mapChoices(trip, saved(wide)).length, 0)
+assert.equal(mapChoices(trip, saved(mixed))[0].count, wide.keys.length - longPath.length)
+const fullSaved = saved(complete)
+assert.deepEqual((await unpackJourney(packJourney(huge, fullSaved))).tiles, fullSaved)
+const bad = new Map(fullSaved)
+bad.delete(complete.keys[0])
+bad.set('15/0/0', tile)
+await assert.rejects(unpackJourney(packJourney(huge, bad)))
+console.log('Checked continuous coverage, bounds, map upgrades and offline restoration')
