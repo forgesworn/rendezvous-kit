@@ -129,9 +129,9 @@ extension UIViewController {
         if trip.allowed.contains(key) { return then() }
         let (title, text): (String, String) = switch kind {
         case "postcode": ("Look up a postcode", "Download the postcode list for area \(arg ?? "") from \(Service.host). Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address.")
-        case "location": ("Use your location", "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point.")
+        case "location": ("Use your location", "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point. iOS may also use nearby Wi-Fi to find it.")
         case "route": ("Find routes online", "Send the start and destination to \(Service.host) to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device.")
-        default: ("Follow with your location", "Use this device’s position to guide you. Positions are processed on this device and never uploaded by this app. Location stops when you press Stop, arrive or leave the app.")
+        default: ("Follow with your location", "Your position guides you turn by turn.\n\nOn this device: your position is used here and is not sent while you follow the route.\n\nPositioning: iOS may also use nearby Wi-Fi to find it.\n\nIn the background: guidance continues if you switch apps or lock the screen. iOS shows a blue location indicator while it does.\n\nStops: when you arrive or press Stop.")
         }
         let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in refused() })

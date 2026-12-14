@@ -215,17 +215,25 @@ document.querySelectorAll('input[name=mode]').forEach((i) =>
   i.addEventListener('change', () => ($('drive-options').hidden = mode() !== 'drive')),
 )
 
-$('search').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  if (!state.to) return status('Choose a destination from the matches first.')
-  if (!state.from) return status('Choose a start, or use your location.')
+/** Whether both points are chosen and the start is not an old position; says why not. */
+function ready() {
+  if (!state.to) return status('Choose a destination from the matches first.'), false
+  if (!state.from) return status('Choose a start, or use your location.'), false
   if (state.from.at && Date.now() - state.from.at > 5 * 60_000) {
     const at = state.from.at
     state.from = null
     $('from').value = ''
-    return status('Your location from ' + clock(at) + ' is out of date. Use your location again, or search for a start.')
+    return status('Your location from ' + clock(at) + ' is out of date. Use your location again, or search for a start.'), false
   }
+  return true
+}
+
+$('search').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (!ready()) return
   if (!(await ask('route'))) return status('No request sent. Routes need a connection to ' + service.host + '.')
+  // The start may have aged while the question was open.
+  if (!ready()) return
   const req = {
     from: { lat: state.from.lat, lon: state.from.lon },
     to: { lat: state.to.lat, lon: state.to.lon },

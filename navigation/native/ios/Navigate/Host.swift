@@ -218,6 +218,21 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         manager.activityType = .automotiveNavigation
+        // The app pauses location itself out of sight; iOS must not pause it at a junction.
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    /// Tune Core Location to how the journey is made.
+    func use(mode: String) {
+        manager.activityType = mode == "drive" ? .automotiveNavigation : .otherNavigation
+    }
+
+    /// During guidance only: carry on with the screen locked or another app in
+    /// front, under iOS's blue location indicator. "While using" permission covers
+    /// this because guidance starts in the foreground.
+    func background(_ on: Bool) {
+        manager.allowsBackgroundLocationUpdates = on
+        manager.showsBackgroundLocationIndicator = on
     }
 
     var watching: Bool { onFix != nil }
@@ -229,7 +244,11 @@ final class Locator: NSObject, CLLocationManagerDelegate {
             onAnswer = done
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
-            done(manager.accuracyAuthorization == .fullAccuracy)
+            if manager.accuracyAuthorization == .fullAccuracy { return done(true) }
+            // Approximate location cannot guide: ask for precise location for this use.
+            manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "Guidance") { [weak self] _ in
+                DispatchQueue.main.async { done(self?.manager.accuracyAuthorization == .fullAccuracy) }
+            }
         default:
             done(false)
         }
@@ -249,18 +268,26 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         manager.startUpdatingLocation()
     }
 
-    /// One fresh fix for choosing a start, then stop; nil after `timeout` without one.
-    /// A later `watch` or `stop` ends it, and it then never answers.
+    /// One fresh fix within 50 m for choosing a start, then stop. At `timeout`
+    /// the best fresh fix within 200 m answers, or nil. A later `watch` or
+    /// `stop` ends it, and it then never answers.
     func once(timeout: TimeInterval = 20, _ done: @escaping (CLLocationCoordinate2D?) -> Void) {
-        watch { [weak self] lat, lon, _, time in
-            // The system may first hand over a position it kept from earlier.
+        var best: (point: CLLocationCoordinate2D, accuracy: Double)?
+        watch { [weak self] lat, lon, accuracy, time in
+            // The system may first hand over a position it kept from earlier,
+            // or a quick, rough one from nearby networks.
             guard abs(Date().timeIntervalSince1970 * 1000 - time) <= 30_000 else { return }
+            let point = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            guard accuracy <= 50 else {
+                if accuracy <= 200, accuracy < best?.accuracy ?? .infinity { best = (point, accuracy) }
+                return
+            }
             self?.stop()
-            done(CLLocationCoordinate2D(latitude: lat, longitude: lon))
+            done(point)
         }
         let expire = DispatchWorkItem { [weak self] in
             self?.stop()
-            done(nil)
+            done(best?.point)
         }
         expiry = expire
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: expire)
@@ -276,12 +303,16 @@ final class Locator: NSObject, CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         for location in locations {
             guard let onFix else { return }
-            let accuracy = location.horizontalAccuracy < 0 ? 100 : location.horizontalAccuracy
-            onFix(location.coordinate.latitude, location.coordinate.longitude, accuracy, location.timestamp.timeIntervalSince1970 * 1000)
+            // A negative accuracy marks the coordinates as invalid.
+            guard location.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(location.coordinate) else { continue }
+            onFix(location.coordinate.latitude, location.coordinate.longitude, location.horizontalAccuracy, location.timestamp.timeIntervalSince1970 * 1000)
         }
     }
 
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    /// Location turned off for the app: stop asking. Guidance then shows it is waiting.
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if (error as? CLError)?.code == .denied { stop() }
+    }
 }
 
 /// Speak with the device's own English voices, British first. iOS synthesises on the device.
@@ -294,14 +325,21 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         synth.delegate = self
     }
     private let voice: AVSpeechSynthesisVoice? = AVSpeechSynthesisVoice.speechVoices()
-        .filter { $0.language.hasPrefix("en") }
-        .sorted { ($0.language == "en-GB" ? 0 : 1) < ($1.language == "en-GB" ? 0 : 1) }
+        .filter { voice in
+            guard voice.language.hasPrefix("en") else { return false }
+            if #available(iOS 17, *) { return !voice.voiceTraits.contains(.isNoveltyVoice) }
+            return true
+        }
+        // British first, then the best quality installed.
+        .sorted { ($0.language == "en-GB" ? 0 : 1, -$0.quality.rawValue) < ($1.language == "en-GB" ? 0 : 1, -$1.quality.rawValue) }
         .first
+    private var release: DispatchWorkItem?
 
     var usable: Bool { voice != nil }
 
     func say(_ text: String) {
         guard let voice else { return }
+        release?.cancel()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         synth.stopSpeaking(at: .immediate)
@@ -312,14 +350,27 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
 
     func stop() {
         synth.stopSpeaking(at: .immediate)
-        release()
+        restoreOthers()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        if !synthesizer.isSpeaking { release() }
+        if !synthesizer.isSpeaking { restoreOthers() }
     }
 
-    private func release() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        if !synthesizer.isSpeaking { restoreOthers() }
+    }
+
+    /// Give other audio its volume back. The session refuses while speech is
+    /// still winding down, so this waits a moment and tries a few times.
+    private func restoreOthers(attempt: Int = 0) {
+        release?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !synth.isSpeaking else { return }
+            do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            catch { if attempt < 4 { restoreOthers(attempt: attempt + 1) } }
+        }
+        release = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 }

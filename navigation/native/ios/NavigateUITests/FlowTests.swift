@@ -117,35 +117,36 @@ final class FlowTests: XCTestCase {
         for point in track["second"] ?? [] { fix(point) }
         wait(text("take the 2nd exit onto Bute Street"), "the roundabout")
         pass("guidance follows positions and names the next turn")
-        // Leaving the app pauses location; returning resumes guidance.
+        // Guidance carries on out of sight: the rest of the drive happens with
+        // the app in the background, and it has arrived on return. Arrival
+        // needs two fixes at the end, and a paused app would get at most one
+        // on return, so this tells the two apart.
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 1.5)
-        app.activate()
-        wait(app.buttons["Stop"], "the guidance on returning")
-        pass("returning to the app resumes guidance")
         for point in track["rest"] ?? [] { fix(point) }
-        wait(app.staticTexts["Arrived"], "arrival")
+        app.activate()
+        wait(app.staticTexts["Arrived"], "arrival, reached while in the background", 5)
         wait(text("Location stopped"), "location stopping on arrival")
         try shot("5-arrived")
-        pass("arrival stops location")
+        pass("guidance carries on in the background through to arrival, and arrival stops location")
 
         app.buttons["Stop"].tap()
         wait(text("Guidance stopped. Location is off."), "the stopped message")
 
-        // A long absence ends the visit: guidance stops rather than taking
-        // location again, and consent is asked afresh. The test's build
-        // counts 8 seconds as long.
+        // A long absence, not guiding, starts a new visit, so consent is asked
+        // afresh. The test's build counts 8 seconds as long.
         app.buttons["Start"].tap()
         wait(app.buttons["Stop"], "guidance without asking again in the same visit")
+        app.buttons["Stop"].tap()
+        wait(text("Guidance stopped. Location is off."), "the stopped message again")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 9.5)
         app.activate()
-        wait(text("Guidance ended after a long time away"), "guidance ending after a long absence")
         app.buttons["Start"].tap()
         wait(app.alerts["Follow with your location"], "consent asked again")
         app.alerts["Follow with your location"].buttons["Not now"].tap()
         wait(text("Location not used"), "the refusal")
-        pass("a long absence ends guidance and asks for consent again")
+        pass("a long absence asks for consent again")
 
         // A start from the device's position is named with its time and
         // refused once old (10 seconds in the test's build), before anything is sent.

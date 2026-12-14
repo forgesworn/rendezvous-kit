@@ -23,7 +23,17 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Guidance follows this device’s position on the device itself and never uploads it. “Use my location” sets your start, which is sent only if you then ask for routes.</string>
+	<string>Used to set your start and to guide you. Your position is sent only as part of a route request you agree to.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>Guidance</key>
+		<string>Precise location is needed to follow the route turn by turn and to set your start.</string>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>audio</string>
+	</array>
 	<key>NavigationService</key>
 	<string>$(NAV_SERVICE)</string>
 	<key>NavigationStaleStart</key>

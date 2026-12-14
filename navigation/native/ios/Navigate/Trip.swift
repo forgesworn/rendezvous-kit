@@ -29,6 +29,9 @@ final class Trip {
     let work = DispatchQueue(label: "navigate.work", qos: .userInitiated)
     var to: Place?
     var from: Place?
+    /// The destination and travel mode the current routes were requested for.
+    var planTo: Place?
+    var planMode = "drive"
     var mode = "drive"
     var avoid: [String] = []
     var towns: NavCore.Towns?
@@ -42,6 +45,8 @@ final class Trip {
     var voiceOn = false
     var allowed = Set<String>()
     private var leftAt: Date?
+    /// Guidance is following the position, in the foreground or the background.
+    var following = false
 
     /// The app went to the background: screens stop location.
     func left() {
@@ -55,6 +60,8 @@ final class Trip {
      * nothing resumes location without consent. Then screens may resume.
      */
     func returned() {
+        // Time spent guiding in the background is not an absence.
+        if following { leftAt = nil }
         if let leftAt, Date().timeIntervalSince(leftAt) > Limits.idleVisit {
             allowed.removeAll()
             if from?.at != nil { from = nil }
@@ -63,6 +70,11 @@ final class Trip {
         }
         leftAt = nil
         NotificationCenter.default.post(name: Trip.resumed, object: self)
+    }
+
+    /// Guidance that ends while the app is away starts the clock on a new visit from then.
+    func endedAway() {
+        if leftAt != nil { leftAt = Date() }
     }
 
     static let paused = Notification.Name("navigate.paused")
@@ -87,7 +99,9 @@ final class Trip {
     }
 
     func stopGuidance() {
+        following = false
         locator.stop()
+        locator.background(false)
         let session = self.session
         self.session = nil
         session?.close()
