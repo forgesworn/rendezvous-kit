@@ -13,6 +13,14 @@ pub const NEAR_METRES: f64 = 500.;
 /// Scottish works are mapped on the street itself, so only works on or beside
 /// the drive are shown. Side streets in a town would otherwise crowd it out.
 pub const SCOTLAND_NEAR_METRES: f64 = 75.;
+/// Scottish works with their own line or outline match within this distance
+/// of it. The register's geometry converts to WGS84 within a few metres.
+pub const GEOMETRY_METRES: f64 = 30.;
+/// Most parts and points one report's geometry may carry.
+pub const MAX_PARTS: usize = 16;
+pub const MAX_POINTS: usize = 64;
+/// Geometry is sampled at least this often when matched.
+const SAMPLE_METRES: f64 = 10.;
 const MAX_TIME: f64 = 9_007_199_254_740_991.;
 
 /// Where a snapshot comes from. Each has its own freshness policy.
@@ -49,6 +57,15 @@ impl Source {
             Source::Scotland => SCOTLAND_LIFETIME_MS,
         }
     }
+    /// How close a report's own geometry must come to a route.
+    pub fn geometry_metres(self) -> f64 {
+        match self {
+            Source::Wales => NEAR_METRES,
+            Source::Scotland => GEOMETRY_METRES,
+        }
+    }
+    /// How close a report's centre point must come to a route when it has
+    /// no geometry of its own.
     pub fn near_metres(self) -> f64 {
         match self {
             Source::Wales => NEAR_METRES,
@@ -141,6 +158,11 @@ pub struct Report {
     pub status: String,
     /// When the restriction applies (Scotland), in milliseconds.
     pub window: Option<(f64, f64)>,
+    /// The works' own points, lines or rings as `[lat, lon]` parts (Scotland).
+    /// Empty when the report has only its centre point.
+    pub geometry: Vec<Vec<[f64; 2]>>,
+    /// The furthest geometry point from the centre, in metres.
+    pub reach: f64,
 }
 
 /// A complete, current snapshot.
@@ -197,6 +219,8 @@ pub fn parse_wales(data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> 
                     detail: String::new(),
                     status: String::new(),
                     window: None,
+                    geometry: Vec::new(),
+                    reach: 0.,
                 }),
                 _ => Err(fail),
             }
@@ -214,6 +238,30 @@ pub fn parse_wales(data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> 
 
 fn time(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::num).filter(|t| t.fract() == 0. && t.abs() <= MAX_TIME)
+}
+
+/// Parts of `[lat, lon]` points inside the Scottish bounds: 1 to MAX_PARTS
+/// parts, each with at least one point, MAX_POINTS in all.
+fn read_geometry(value: &Value) -> Option<Vec<Vec<[f64; 2]>>> {
+    let parts = value.arr().filter(|p| !p.is_empty() && p.len() <= MAX_PARTS)?;
+    let mut total = 0;
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let points = part.arr().filter(|p| !p.is_empty())?;
+        total += points.len();
+        if total > MAX_POINTS {
+            return None;
+        }
+        let mut read = Vec::with_capacity(points.len());
+        for point in points {
+            match point.arr() {
+                Some([Value::Num(lat), Value::Num(lon)]) if (54.5..=61.).contains(lat) && (-9. ..=-0.5).contains(lon) => read.push([*lat, *lon]),
+                _ => return None,
+            }
+        }
+        out.push(read);
+    }
+    Some(out)
 }
 
 /// Reject a whole stale or damaged Scottish snapshot, then drop each report
@@ -248,8 +296,12 @@ pub fn parse_scotland(data: &Value, now_ms: f64) -> Result<Bulletin, &'static st
             Some(v) => v.str().filter(|t| js_len(t) <= 160),
         };
         let (start, end) = (time(r.get("start")), time(r.get("end")));
-        let (Some(lat), Some(lon), Some(kind), Some(title), Some(status), Some(detail), Some(start), Some(end)) =
-            (lat, lon, kind, title, status, detail, start, end)
+        let geometry = match r.get("geometry") {
+            None | Some(Value::Null) => Some(Vec::new()),
+            Some(v) => read_geometry(v),
+        };
+        let (Some(lat), Some(lon), Some(kind), Some(title), Some(status), Some(detail), Some(start), Some(end), Some(geometry)) =
+            (lat, lon, kind, title, status, detail, start, end, geometry)
         else {
             return Err(fail);
         };
@@ -274,6 +326,8 @@ pub fn parse_scotland(data: &Value, now_ms: f64) -> Result<Bulletin, &'static st
             detail: detail.to_string(),
             status: status.to_string(),
             window: Some((start, end)),
+            reach: geometry.iter().flatten().map(|p| crate::distance(lat, lon, p[0], p[1])).fold(0., f64::max),
+            geometry,
         });
     }
     Ok(Bulletin { source: Source::Scotland, as_of, credit: credit.to_string(), reports: kept, expires, next_change })
@@ -293,7 +347,58 @@ pub fn alerts_near(track: &Track, reports: &[Report]) -> Vec<Alert> {
     alerts_within(track, reports, NEAR_METRES)
 }
 
-/// As `alerts_near`, with the source's own distance.
+/// Match every report in a snapshot to a route: by its own geometry within
+/// the source's geometry distance when it has one, otherwise by its centre
+/// point within the source's distance. Ordered by progress along the route.
+pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
+    let (near, close) = (bulletin.source.near_metres(), bulletin.source.geometry_metres());
+    let mut hits: Vec<Alert> = bulletin
+        .reports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let centre = track.locate([r.lat, r.lon], None, 0.).ok()?;
+            if r.geometry.is_empty() {
+                return (centre.offset_metres <= near).then_some(Alert { report: i, metres: centre.metres, offset: centre.offset_metres });
+            }
+            // Every geometry point is within `reach` of the centre, so none can be close enough.
+            if centre.offset_metres - r.reach > close {
+                return None;
+            }
+            nearest(track, &r.geometry)
+                .filter(|p| p.offset_metres <= close)
+                .map(|p| Alert { report: i, metres: p.metres, offset: p.offset_metres })
+        })
+        .collect();
+    hits.sort_by(|a, b| a.metres.total_cmp(&b.metres));
+    hits
+}
+
+/// The point of the geometry nearest the route, sampled every SAMPLE_METRES.
+fn nearest(track: &Track, geometry: &[Vec<[f64; 2]>]) -> Option<forgesworn_map::track::TrackPosition> {
+    let mut best: Option<forgesworn_map::track::TrackPosition> = None;
+    let mut consider = |p: [f64; 2]| {
+        if let Ok(at) = track.locate(p, None, 0.) {
+            if best.as_ref().is_none_or(|b| at.offset_metres < b.offset_metres) {
+                best = Some(at);
+            }
+        }
+    };
+    for part in geometry {
+        consider(part[0]);
+        for pair in part.windows(2) {
+            let ([a, b], [c, d]) = (pair[0], pair[1]);
+            let steps = (crate::distance(a, b, c, d) / SAMPLE_METRES).ceil().clamp(1., 2000.) as usize;
+            for k in 1..=steps {
+                let t = k as f64 / steps as f64;
+                consider([a + (c - a) * t, b + (d - b) * t]);
+            }
+        }
+    }
+    best
+}
+
+/// As `alerts_near`, with the source's own distance, by centre point only.
 pub fn alerts_within(track: &Track, reports: &[Report], near: f64) -> Vec<Alert> {
     let mut hits: Vec<Alert> = reports
         .iter()
@@ -320,7 +425,17 @@ pub fn report_json(source: Source, r: &Report) -> Value {
         ("status", text(&r.status)),
         ("start", r.window.map(|w| Value::Num(w.0))),
         ("end", r.window.map(|w| Value::Num(w.1))),
+        ("geometry", (!r.geometry.is_empty()).then(|| geometry_json(&r.geometry))),
     ])
+}
+
+fn geometry_json(geometry: &[Vec<[f64; 2]>]) -> Value {
+    Value::Arr(
+        geometry
+            .iter()
+            .map(|part| Value::Arr(part.iter().map(|p| Value::Arr(vec![Value::Num(p[0]), Value::Num(p[1])])).collect()))
+            .collect(),
+    )
 }
 
 /// A current snapshot as JSON: its provenance, when to judge it again, the
@@ -334,6 +449,7 @@ pub fn bulletin_json(bulletin: &Bulletin) -> Value {
         ("expires", Some(Value::Num(bulletin.expires))),
         ("nextChange", bulletin.next_change.map(Value::Num)),
         ("near", Some(Value::Num(source.near_metres()))),
+        ("nearGeometry", Some(Value::Num(source.geometry_metres()))),
         ("reports", Some(Value::Arr(bulletin.reports.iter().map(|r| report_json(source, r)).collect()))),
     ])
 }
@@ -359,6 +475,7 @@ pub fn alerts_json(bulletin: &Bulletin, alerts: &[Alert]) -> Value {
                     ("end", r.window.map(|w| Value::Num(w.1))),
                     ("lat", Some(Value::Num(r.lat))),
                     ("lon", Some(Value::Num(r.lon))),
+                    ("geometry", (!r.geometry.is_empty()).then(|| geometry_json(&r.geometry))),
                 ])
             })
             .collect(),

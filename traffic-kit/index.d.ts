@@ -21,6 +21,8 @@ export interface TrafficAlert {
   end?: number
   lat: number
   lon: number
+  /** The works' own points, lines or rings (Scotland), when matched by them. */
+  geometry?: [number, number][][]
 }
 /** A current report. Fields a source does not carry are absent. */
 export interface TrafficReport {
@@ -34,6 +36,8 @@ export interface TrafficReport {
   status?: string
   start?: number
   end?: number
+  /** Up to 16 parts and 64 points: each part a point, line or ring. */
+  geometry?: [number, number][][]
 }
 export interface TrafficBulletin {
   source: TrafficSource
@@ -41,8 +45,10 @@ export interface TrafficBulletin {
   credit: string
   expires: number
   nextChange?: number
-  /** Reports are matched within this many metres of a route. */
+  /** A report without geometry is matched within this many metres of a route. */
   near: number
+  /** A report's own geometry is matched within this many metres. */
+  nearGeometry: number
   reports: TrafficReport[]
 }
 export interface TrafficMatch {

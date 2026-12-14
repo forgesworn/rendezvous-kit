@@ -81,6 +81,140 @@ def fetch():
         return response.read(MAX_ZIP + 1), int(date.timestamp())
 
 
+# British National Grid (OSGB36) to WGS84: inverse Transverse Mercator on
+# the Airy 1830 ellipsoid, then a Helmert transform. Good to a few metres,
+# well inside the distance works are matched within.
+AIRY = (6377563.396, 6356256.909)
+WGS84 = (6378137.0, 6356752.3141)
+F0, LAT0, LON0, E0, N0 = 0.9996012717, math.radians(49), math.radians(-2), 400000.0, -100000.0
+# OSGB36 to WGS84: metres, parts per million and arc seconds.
+HELMERT = (446.448, -125.157, 542.060, -20.4894, 0.1502, 0.2470, 0.8421)
+
+
+def grid_to_osgb36(e, n):
+    """Latitude and longitude in radians on OSGB36 for a grid easting and northing."""
+    a, b = AIRY
+    e2, k = 1 - b * b / (a * a), (a - b) / (a + b)
+    lat, m = LAT0, 0.0
+    while True:
+        lat = (n - N0 - m) / (a * F0) + lat
+        d, s = lat - LAT0, lat + LAT0
+        m = b * F0 * ((1 + k + 1.25 * k**2 + 1.25 * k**3) * d
+                      - (3 * k + 3 * k**2 + 21 / 8 * k**3) * math.sin(d) * math.cos(s)
+                      + (15 / 8 * k**2 + 15 / 8 * k**3) * math.sin(2 * d) * math.cos(2 * s)
+                      - 35 / 24 * k**3 * math.sin(3 * d) * math.cos(3 * s))
+        if abs(n - N0 - m) < 1e-5:
+            break
+    sin, cos, tan = math.sin(lat), math.cos(lat), math.tan(lat)
+    nu = a * F0 / math.sqrt(1 - e2 * sin * sin)
+    rho = a * F0 * (1 - e2) / (1 - e2 * sin * sin) ** 1.5
+    eta2 = nu / rho - 1
+    t2, t4, t6 = tan**2, tan**4, tan**6
+    de = e - E0
+    vii = tan / (2 * rho * nu)
+    viii = tan / (24 * rho * nu**3) * (5 + 3 * t2 + eta2 - 9 * t2 * eta2)
+    ix = tan / (720 * rho * nu**5) * (61 + 90 * t2 + 45 * t4)
+    x = 1 / (cos * nu)
+    xi = 1 / (cos * 6 * nu**3) * (nu / rho + 2 * t2)
+    xii = 1 / (cos * 120 * nu**5) * (5 + 28 * t2 + 24 * t4)
+    xiia = 1 / (cos * 5040 * nu**7) * (61 + 662 * t2 + 1320 * t4 + 720 * t6)
+    return (lat - vii * de**2 + viii * de**4 - ix * de**6,
+            LON0 + x * de - xi * de**3 + xii * de**5 - xiia * de**7)
+
+
+def osgb36_to_wgs84(lat, lon):
+    """Degrees on WGS84 for a point on OSGB36 at sea level."""
+    a, b = AIRY
+    e2 = 1 - b * b / (a * a)
+    nu = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    x, y, z = nu * math.cos(lat) * math.cos(lon), nu * math.cos(lat) * math.sin(lon), (1 - e2) * nu * math.sin(lat)
+    tx, ty, tz, ppm, *arc = HELMERT
+    rx, ry, rz = (math.radians(r / 3600) for r in arc)
+    scale = 1 + ppm / 1e6
+    x, y, z = tx + scale * x - rz * y + ry * z, ty + rz * x + scale * y - rx * z, tz - ry * x + rx * y + scale * z
+    a, b = WGS84
+    e2 = 1 - b * b / (a * a)
+    p = math.hypot(x, y)
+    lat = math.atan2(z, p * (1 - e2))
+    for _ in range(10):
+        nu = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+        lat = math.atan2(z + e2 * nu * math.sin(lat), p)
+    return math.degrees(lat), math.degrees(math.atan2(y, x))
+
+
+def grid_to_wgs84(e, n):
+    return osgb36_to_wgs84(*grid_to_osgb36(e, n))
+
+
+GEOMETRY = re.compile(r'\s*(POINT|MULTIPOINT|LINESTRING|MULTILINESTRING|POLYGON|MULTIPOLYGON)\s*\(')
+GROUP = re.compile(r'\(([^()]*)\)')
+PAIR = re.compile(r'\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*')
+MAX_WKT = 1 << 20       # characters of one geometry
+MAX_PARTS = 16
+MAX_POINTS = 64         # across all parts of one report
+REACH = 10000           # metres from the centre point; beyond this the geometry is not trusted
+
+
+def parts_of(wkt):
+    """Grid coordinate parts of a WKT geometry: one part per point, line or ring. Empty when unreadable."""
+    kind = GEOMETRY.match(wkt)
+    if not kind or len(wkt) > MAX_WKT:
+        return []
+    parts = []
+    for group in GROUP.findall(wkt):
+        pairs = group.split(',')
+        points = [PAIR.fullmatch(p) for p in pairs]
+        if not all(points):
+            return []
+        part = [(float(m[1]), float(m[2])) for m in points]
+        parts.extend([[p] for p in part] if kind[1] in ('POINT', 'MULTIPOINT') else [part])
+    return parts
+
+
+def simplify(points, tolerance):
+    """Douglas-Peucker in grid metres, keeping both ends."""
+    if len(points) < 3:
+        return points
+    keep, stack = {0, len(points) - 1}, [(0, len(points) - 1)]
+    while stack:
+        i, j = stack.pop()
+        (ax, ay), (bx, by) = points[i], points[j]
+        length = math.hypot(bx - ax, by - ay)
+        far, at = 0.0, None
+        for k in range(i + 1, j):
+            px, py = points[k]
+            d = (abs((bx - ax) * (ay - py) - (ax - px) * (by - ay)) / length) if length else math.hypot(px - ax, py - ay)
+            if d > far:
+                far, at = d, k
+        if at is not None and far > tolerance:
+            keep.add(at)
+            stack += [(i, at), (at, j)]
+    return [points[k] for k in sorted(keep)]
+
+
+def geometry(wkt, centre):
+    """WGS84 parts for a report, at most MAX_PARTS and MAX_POINTS, or None to match its centre point only."""
+    parts = []
+    for part in parts_of(wkt):
+        clean_part = [p for i, p in enumerate(part) if i == 0 or p != part[i - 1]]
+        parts.append(clean_part)
+    if not parts or len(parts) > MAX_PARTS:
+        return None
+    if any(math.hypot(x - centre[0], y - centre[1]) > REACH for part in parts for x, y in part):
+        return None
+    tolerance = 2.0
+    while sum(map(len, parts)) > MAX_POINTS:
+        parts = [simplify(p, tolerance) for p in parts]
+        tolerance *= 2
+        if tolerance > REACH:
+            return None
+    out = []
+    for part in parts:
+        points = [[round(v, 5) for v in grid_to_wgs84(x, y)] for x, y in part]
+        out.append([p for i, p in enumerate(points) if i == 0 or p != points[i - 1]])
+    return out
+
+
 def moment(text):
     match = WHEN.fullmatch(text.strip())
     if not match:
@@ -130,6 +264,11 @@ def report(row, now):
     detail = clean(row['Location'])
     if detail:
         out['detail'] = detail
+    # The works' own outline or line, when the register gives a usable one.
+    centre = PAIR.fullmatch(row.get('GeometryCentroid', '').strip().removeprefix('POINT').strip(' ()'))
+    shape = geometry(row.get('GeometryFull', ''), (float(centre[1]), float(centre[2]))) if centre else None
+    if shape:
+        out['geometry'] = shape
     out.update(status='active' if status in ACTIVE else 'planned', start=start * 1000, end=end * 1000)
     return ident, updated, out
 
@@ -178,10 +317,28 @@ def snapshot(source, now):
                 reports=kept)
 
 
-def publish(path, source, now):
-    data = json.dumps(snapshot(source, now), ensure_ascii=False, separators=(',', ':')).encode()
-    if len(data) > MAX_BYTES:
+def encode(data):
+    """The snapshot as bytes within MAX_BYTES. Geometry is dropped from the
+    largest reports first, which then match by their centre point, before
+    the snapshot is refused."""
+    text = lambda: json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
+    out = text()
+    if len(out) > MAX_BYTES:
+        shaped = sorted((r for r in data['reports'] if 'geometry' in r), key=lambda r: -sum(map(len, r['geometry'])))
+        excess = len(out) - MAX_BYTES
+        for r in shaped:
+            if excess <= 0:
+                break
+            excess -= len(json.dumps(r['geometry'], separators=(',', ':'))) + len(',"geometry":')
+            del r['geometry']
+        out = text()
+    if len(out) > MAX_BYTES:
         raise ValueError('Snapshot too large')
+    return out
+
+
+def publish(path, source, now):
+    data = encode(snapshot(source, now))
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
         temp = Path(work) / 'snapshot'
         with open(temp, 'wb') as out:

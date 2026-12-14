@@ -26,6 +26,7 @@ for (const c of vectors.cases) {
   assert.equal(read.expires, c.expect.expires, c.name)
   assert.equal(read.nextChange ?? null, c.expect.nextChange, c.name)
   assert.equal(read.near, c.source === 'wales' ? 500 : 75, c.name)
+  assert.equal(read.nearGeometry, c.source === 'wales' ? 500 : 30, c.name)
   const got = run()
   assert.equal(got.source, c.source, c.name)
   assert.equal(got.reports, c.expect.reports, c.name)

@@ -15,10 +15,10 @@ Each source has its own snapshot contract and freshness policy. A snapshot that 
 | Source | Snapshot | Lifetime | Matched within | Reports carry |
 |--------|----------|----------|----------------|---------------|
 | `wales` | `wales-v1`, Traffic Wales | 20 minutes | 500 m | kind (`event` or `works`), title, the publisher's times as text |
-| `scotland` | `scotland-v1`, Scottish Road Works Register | 30 hours | 75 m of the register's centre point | kind (`closure` or `works`), title, detail, status (`active` or `planned`), start and end |
+| `scotland` | `scotland-v1`, Scottish Road Works Register | 30 hours | 30 m of the works' own geometry, or 75 m of the centre point without it | kind (`closure` or `works`), title, detail, status (`active` or `planned`), start, end and geometry |
 
 - **Scottish works:** they drop out at their end time and are not considered before their start, judged against the time the caller passes. `next_change` says when the result will next change within the snapshot's life.
-- **Matching:** each source matches against a single point per report, without geometry, so works extending far from that point can be missed.
+- **Matching:** a Welsh report is a single point. A Scottish report can carry its own geometry: up to 16 parts and 64 points in all, each part a point, line or ring as `[lat, lon]` pairs. Geometry is sampled at least every 10 m and matched within 30 m. A report without geometry is matched by its centre point within 75 m. A route that crosses a closed road at a junction or on a bridge is matched as well, because direction and level are not known.
 - **Fields not carried:** neither source gives direction, measured speeds or confidence. The kit does not infer them.
 
 ## Coverage
@@ -56,7 +56,7 @@ const bulletin = traffic.read('scotland', snapshotText, Date.now())
 // result.expires and result.nextChange for when to judge again
 ```
 
-`read(source, snapshot, now)` gives every current report with the snapshot's provenance, `expires`, `nextChange` and `near`, the distance its reports are matched within. `match` and `read` throw on an unknown source, a time that is not a finite number, a route that is not at least two `[lat, lon]` pairs, or a snapshot that is refused.
+`read(source, snapshot, now)` gives every current report with the snapshot's provenance, `expires` and `nextChange`. It also gives `near` and `nearGeometry`, the distances within which a centre point and a report's own geometry are matched. `match` and `read` throw on an unknown source, a time that is not a finite number, a route that is not at least two `[lat, lon]` pairs, or a snapshot that is refused.
 
 To rebuild, run `node traffic-kit/build.mjs`. It builds with the `ffi` feature, maps the checkout and home directory to fixed names, and refuses a binary that names a local path. Then run `node traffic-kit/test.mjs`. Crates that link the kit leave `ffi` off, so they do not export its symbols.
 
@@ -64,15 +64,19 @@ To rebuild, run `node traffic-kit/build.mjs`. It builds with the `ffi` feature, 
 
 `node traffic-kit/bench.mjs` times the WebAssembly build on synthetic Scottish snapshots and an Edinburgh to Inverness route. These figures are from an M4 Max under Node 24. Phones have not been measured.
 
-| Reports | Snapshot | Read | Match, 100 points | Match, 2,000 points | Match, 10,000 points |
-|---------|----------|------|-------------------|---------------------|----------------------|
-| 4,402 (December 2026 export size) | 1.0 MB | 10 ms | 5 ms | 8 ms | 18 ms |
-| 15,000 (the snapshot limit) | 3.4 MB | 32 ms | 17 ms | 26 ms | 53 ms |
+| Reports | Geometry | Snapshot | Read | Match, 100 points | Match, 2,000 points | Match, 10,000 points |
+|---------|----------|----------|------|-------------------|---------------------|----------------------|
+| 4,402 (December 2026 export size) | none | 1.0 MB | 10 ms | 5 ms | 8 ms | 18 ms |
+| 4,402 | 5-point lines over 60 m | 1.9 MB | 12 ms | 8 ms | 12 ms | 21 ms |
+| 15,000 (the report limit) | 5-point lines over 60 m | 6.6 MB | 42 ms | 27 ms | 37 ms | 65 ms |
+| 15,000 | 64-point lines over 2 km | 42 MB | 136 ms | 118 ms | 129 ms | 156 ms |
+
+The last two rows are beyond the 4 MB a snapshot may use. They bound the cost if the register grows. A report's geometry is only sampled when its centre point, less its reach, is within 30 m of the route.
 
 Each match reads the snapshot again. Map Kit's track already groups route segments into blocks, so no separate index over reports is used at these sizes.
 
 ## Shared vectors
 
-`vectors.json` holds 42 cases with hand-written expectations: acceptance and refusal, freshness edges, report limits, matching distances and coverage. The crate's tests, the WebAssembly build's test (`test.mjs`) and the planner's check (`scripts/traffic.test.mjs`, for the Wales contract it shares) all read them.
+`vectors.json` holds 52 cases with hand-written expectations: acceptance and refusal, freshness edges, report limits, matching distances and coverage. The crate's tests, the WebAssembly build's test (`test.mjs`) and the planner's check (`scripts/traffic.test.mjs`, for the Wales contract it shares) all read them.
 
 From the repository root, run `cargo test --manifest-path traffic-kit/rust/Cargo.toml`, `node traffic-kit/test.mjs` and `node scripts/traffic.test.mjs`.

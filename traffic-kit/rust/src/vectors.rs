@@ -2,7 +2,7 @@
 //! the planner also read.
 
 use crate::json::{field, parse, Value};
-use crate::{alerts_within, coverage, Source};
+use crate::{alerts_on, coverage, Source};
 use forgesworn_map::track::Track;
 
 /// Expand `{"$repeat": n, "item": x}` into n copies of x.
@@ -46,7 +46,7 @@ fn shared_vectors() {
         assert_eq!(bulletin.next_change, field(expect, "nextChange").and_then(Value::num), "{name}");
         let track = Track::new(&route).unwrap();
         let titles: Vec<&str> =
-            alerts_within(&track, &bulletin.reports, source.near_metres()).iter().map(|a| bulletin.reports[a.report].title.as_str()).collect();
+            alerts_on(&track, &bulletin).iter().map(|a| bulletin.reports[a.report].title.as_str()).collect();
         let wanted: Vec<&str> = expect.get("alerts").and_then(Value::arr).unwrap().iter().map(|t| t.str().unwrap()).collect();
         assert_eq!(titles, wanted, "{name}");
         let share = coverage(source, &route);

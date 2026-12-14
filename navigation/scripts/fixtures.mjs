@@ -149,7 +149,8 @@ export function scottishWorks(asOf, reports) {
     licence: 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
     coverage: 'Planned and current road works on Scottish public roads. Not incidents or congestion.',
     reports: reports ?? [
-      { id: 'EX001-SYNTHETIC/1', lat: 57.1497, lon: -2.0943, kind: 'works', title: 'Union Street, Aberdeen: lane closure', status: 'active', start: asOf - 3600000, end: asOf + 48 * 3600000 },
+      { id: 'EX001-SYNTHETIC/1', lat: 57.1497, lon: -2.0943, kind: 'works', title: 'Union Street, Aberdeen: lane closure', status: 'active', start: asOf - 3600000, end: asOf + 48 * 3600000, geometry: [[[57.1494, -2.0953], [57.1497, -2.0943], [57.1500, -2.0933]]] },
+      { id: 'EX005-SYNTHETIC/1', lat: 57.1478, lon: -2.0981, kind: 'closure', title: 'Bridge Street, Aberdeen: road closed', status: 'planned', start: asOf + 3600000, end: asOf + 8 * 3600000, geometry: [[[57.1475, -2.0985], [57.1478, -2.0981]], [[57.1481, -2.0977]]] },
     ],
   }
 }

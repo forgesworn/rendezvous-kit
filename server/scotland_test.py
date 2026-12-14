@@ -5,7 +5,8 @@ import unittest
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from scotland import snapshot, publish, export_file, LIFETIME
+import math
+from scotland import snapshot, publish, encode, export_file, LIFETIME, grid_to_osgb36, grid_to_wgs84, parts_of, simplify, geometry, MAX_POINTS
 
 NOW = 1797229907  # 2026-12-14T05:11:47Z
 HOUR = 3600
@@ -163,6 +164,76 @@ class Scotland(unittest.TestCase):
                 data = z.read(name)
                 w.writestr(name, data + b'00,123\r\n' if name.startswith('C') else data)
         self.assertEqual(len(snapshot(source(out.getvalue()), NOW)['reports']), 40)
+
+    def test_grid_conversion_matches_the_ordnance_survey_worked_example(self):
+        lat, lon = grid_to_osgb36(651409.903, 313177.270)
+        self.assertAlmostEqual(math.degrees(lat), 52.657570306, places=7)
+        self.assertAlmostEqual(math.degrees(lon), 1.717921583, places=7)
+
+    def test_grid_conversion_agrees_with_the_registers_own_coordinates(self):
+        # A centroid and the latitude and longitude the register gives for it.
+        lat, lon = grid_to_wgs84(324030.41, 675913.02)
+        self.assertLess(math.hypot((lat - 55.97018) * 111195, (lon + 3.21873) * 62300), 2)
+
+    def test_every_wkt_kind_becomes_parts(self):
+        self.assertEqual(parts_of('POINT (1 2)'), [[(1, 2)]])
+        self.assertEqual(parts_of('MULTIPOINT ((1 2), (3 4))'), [[(1, 2)], [(3, 4)]])
+        self.assertEqual(parts_of('MULTIPOINT (1 2, 3 4)'), [[(1, 2)], [(3, 4)]])
+        self.assertEqual(parts_of('LINESTRING (1 2, 3 4.5)'), [[(1, 2), (3, 4.5)]])
+        self.assertEqual(parts_of('MULTILINESTRING ((1 2, 3 4), (5 6, 7 8))'), [[(1, 2), (3, 4)], [(5, 6), (7, 8)]])
+        self.assertEqual(parts_of('POLYGON ((0 0, 1 0, 1 1, 0 0), (0.2 0.2, 0.3 0.2, 0.2 0.2))'),
+                         [[(0, 0), (1, 0), (1, 1), (0, 0)], [(0.2, 0.2), (0.3, 0.2), (0.2, 0.2)]])
+        self.assertEqual(len(parts_of('MULTIPOLYGON (((0 0, 1 0, 0 0)), ((5 5, 6 5, 5 5)))')), 2)
+        for bad in ['', 'CIRCLE (1 2)', 'POINT (1)', 'LINESTRING (1 2, x 4)', 'POINT (1 2 3)', 'LINESTRING EMPTY', 'POINT (1e5 2)']:
+            self.assertEqual(parts_of(bad), [], bad)
+
+    def test_simplifying_keeps_the_ends_and_the_shape(self):
+        line = [(0, 0), (50, 0.5), (100, 0), (100, 100)]
+        self.assertEqual(simplify(line, 2), [(0, 0), (100, 0), (100, 100)])
+        self.assertEqual(simplify(line, 0.1), line)
+        self.assertEqual(simplify([(0, 0), (1, 1)], 10), [(0, 0), (1, 1)])
+
+    def test_geometry_is_bounded_and_converted(self):
+        centre = (325600, 673950)
+        shape = geometry('LINESTRING (325500 673940, 325600 673950, 325700 673960)', centre)
+        self.assertEqual(len(shape), 1)
+        self.assertTrue(all(55.9 < lat < 56 and -3.3 < lon < -3.1 for lat, lon in shape[0]))
+        self.assertTrue(all(round(v, 5) == v for p in shape[0] for v in p))
+        # A long winding line is simplified to at most MAX_POINTS.
+        wiggle = ', '.join(f'{325000 + i} {673950 + (i % 7) * 3}' for i in range(0, 3000, 5))
+        long = geometry(f'LINESTRING ({wiggle})', centre)
+        self.assertLessEqual(sum(map(len, long)), MAX_POINTS)
+        self.assertEqual(long[0][0], [round(v, 5) for v in grid_to_wgs84(325000, 673950)])
+        # Too far from its centre, too many parts or unreadable: centre point only.
+        self.assertIsNone(geometry('LINESTRING (325600 673950, 345600 673950)', centre))
+        self.assertIsNone(geometry('MULTIPOINT (' + ', '.join(f'{325600 + i} 673950' for i in range(17)) + ')', centre))
+        self.assertIsNone(geometry('LINESTRING (oops)', centre))
+
+    def test_reports_carry_their_geometry_when_the_register_gives_one(self):
+        rows = [activity('A-LINE', GeometryCentroid='POINT (325600 673950)', GeometryFull='LINESTRING (325500 673940, 325700 673960)'),
+                activity('A-NONE', GeometryCentroid='', GeometryFull='')]
+        reports = {r['id']: r for r in snapshot(source(export(rows)), NOW)['reports']}
+        self.assertEqual(len(reports['A-LINE/1']['geometry'][0]), 2)
+        self.assertNotIn('geometry', reports['A-NONE/1'])
+
+    def test_geometry_gives_way_to_the_size_limit(self):
+        import scotland
+        line = [[55.95 + i / 1e5, -3.19] for i in range(64)]
+        data = {'version': 1, 'reports': [{'id': f'A{i}/1', 'geometry': [line]} for i in range(200)]
+                + [{'id': 'SMALL/1', 'geometry': [[[55.95, -3.19]]]}]}
+        full = len(encode(json.loads(json.dumps(data))))
+        old = scotland.MAX_BYTES
+        try:
+            scotland.MAX_BYTES = full - 1000
+            fitted = json.loads(encode(json.loads(json.dumps(data))))
+            self.assertLessEqual(len(json.dumps(fitted, ensure_ascii=False, separators=(',', ':'))), full - 1000)
+            kept = [r for r in fitted['reports'] if 'geometry' in r]
+            self.assertTrue(0 < len(kept) < 201 and any(r['id'] == 'SMALL/1' for r in kept))
+            scotland.MAX_BYTES = 100
+            with self.assertRaises(ValueError):
+                encode(json.loads(json.dumps(data)))
+        finally:
+            scotland.MAX_BYTES = old
 
     def test_empty_export(self):
         self.assertEqual(snapshot(source(export([])), NOW)['reports'], [])

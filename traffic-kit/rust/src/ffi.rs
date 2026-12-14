@@ -5,7 +5,7 @@
 //! `{"error":"..."}`.
 
 use crate::json::{self, obj, parse, Value};
-use crate::{alerts_json, alerts_within, bulletin_json, coverage, Source};
+use crate::{alerts_json, alerts_on, bulletin_json, coverage, Source};
 use forgesworn_map::track::Track;
 
 /// An owned output buffer.
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn traffic_match(
         let path = read_path(&parse(input(route, route_len))?)?;
         let track = Track::new(&path)?;
         let bulletin = source.parse(&parse(input(snapshot, snapshot_len))?, now_ms)?;
-        let alerts = alerts_within(&track, &bulletin.reports, source.near_metres());
+        let alerts = alerts_on(&track, &bulletin);
         Ok(obj(vec![
             ("source", Some(Value::Str(source.name().into()))),
             ("asOf", Some(Value::Num(bulletin.as_of))),

@@ -7,7 +7,7 @@ use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
 use crate::route::{decode_routes, journey_json, summary, Request, Route};
-use crate::traffic::{alerts_json, alerts_within};
+use crate::traffic::{alerts_json, alerts_on};
 use forgesworn_map::track::Track;
 use std::cell::RefCell;
 
@@ -176,8 +176,7 @@ pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len
     let Some(source) = crate::traffic::Source::from_code(source) else { return reply(Err("Unknown traffic source")) };
     reply(parse(input(ptr, len)).and_then(|data| {
         let bulletin = source.parse(&data, now_ms)?;
-        let near = source.near_metres();
-        let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_within(t, &bulletin.reports, near))).collect();
+        let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_on(t, &bulletin))).collect();
         // The share of each route this source reports on, rounded to 0.001,
         // so the host never says "no reports nearby" of a route it misses.
         let coverage = plan

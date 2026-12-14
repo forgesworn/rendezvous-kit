@@ -23,7 +23,10 @@ print(json.dumps({'now': int(time.time()) * 1000, 'seconds': round(time.time() -
   : `import json, scotland, scotland_test as t
 rows = [t.activity('A-OPEN'), t.activity('A-WIDE', Street='\\U0001D504' * 40, Location='\\U0001D504' * 80),
         t.activity('A-PLANNED', ActivityStatus='Proposed', TrafficManagement='Lane Closure',
-                   StartDateTimeUTC=t.stamp(t.NOW + 3 * t.HOUR), EndDateTimeUTC=t.stamp(t.NOW + 9 * t.HOUR))]
+                   StartDateTimeUTC=t.stamp(t.NOW + 3 * t.HOUR), EndDateTimeUTC=t.stamp(t.NOW + 9 * t.HOUR)),
+        # Hanover Street: its centre is 500 m north of the drive, its line meets it.
+        t.activity('A-HANOVER', Street='Hanover Street', Latitude='55.9564', Longitude='-3.1995',
+                   GeometryCentroid='POINT (325201.4 674357.4)', GeometryFull='LINESTRING (325201.4 673867.4, 325201.4 674857.4)')]
 print(json.dumps({'now': t.NOW * 1000, 'snapshot': scotland.snapshot(t.source(t.export(rows)), t.NOW)}, ensure_ascii=False))`
 const out = JSON.parse(execFileSync('python3', ['-c', program], { cwd: server, maxBuffer: 64 << 20 }).toString())
 const core = await loadCore(new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url))))
@@ -39,11 +42,16 @@ assert.deepEqual(result.coverage, [1])
 if (live) {
   console.log(
     'Live export: ' + out.snapshot.reports.length + ' reports, ' + Buffer.byteLength(bytes) + ' bytes, built in ' + out.seconds +
-      ' s using ' + out.peakMiB + ' MiB at peak; the core accepted it and matched ' + result.routes[0].length + ' along Princes Street in ' + ms + ' ms',
+      ' s using ' + out.peakMiB + ' MiB at peak; ' + out.snapshot.reports.filter((r) => r.geometry).length + ' with geometry; the core accepted it and matched ' + result.routes[0].length + ' along Princes Street in ' + ms + ' ms',
   )
 } else {
-  assert.equal(out.snapshot.reports.length, 3)
+  assert.equal(out.snapshot.reports.length, 4)
+  // Grid geometry converted by the importer is matched by the core.
+  const hanover = result.routes[0].find((r) => r.title.startsWith('Hanover Street'))
+  assert.ok(hanover && hanover.offset < 30, 'Hanover Street is matched by its line: ' + JSON.stringify(hanover))
+  assert.equal(hanover.geometry[0].length, 2)
   assert.deepEqual(result.routes[0].map((r) => r.title).sort(), [
+    'Hanover Street, Edinburgh: road closed',
     'Princes Street, Edinburgh: lane closure',
     'Princes Street, Edinburgh: road closed',
     '\u{1D504}'.repeat(40) + ', Edinburgh: road closed',
@@ -51,6 +59,6 @@ if (live) {
   // Text at the importer's limits, counted in UTF-16 units, is accepted whole.
   assert.equal(result.routes[0].find((r) => r.title.startsWith('\u{1D504}')).detail, '\u{1D504}'.repeat(80))
   assert.equal(result.routes[0].find((r) => r.status === 'planned').start, (1797229907 + 3 * 3600) * 1000)
-  console.log('The core accepts scotland.py output: ' + out.snapshot.reports.length + ' reports read, ' + result.routes[0].length + ' on the drive')
+  console.log('The core accepts scotland.py output: ' + out.snapshot.reports.length + ' reports read, ' + result.routes[0].length + ' on the drive, one by its own line')
 }
 plan.free()
