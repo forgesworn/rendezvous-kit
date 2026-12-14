@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { routeRequest } from '../server/limits.mjs'
 import { driveFetch } from '../docs/drive.js'
 import { home } from '../docs/places.js'
-import { clearOf } from '../docs/detours.js'
-import { alertsNear, parseBulletin, readBulletin } from '../docs/traffic-data.js'
+import { clearOf, clearChoices } from '../docs/detours.js'
+import { alertsNear, reportChanges, parseBulletin, readBulletin } from '../docs/traffic-data.js'
 import { prepareTrack } from '../docs/map/index.js'
 import { distanceFromCoords } from '../docs/lib/geohash/geodesy.js'
 
@@ -52,6 +52,29 @@ assert.ok(near[1].metres > 6800 && near[1].metres < 7000)
 assert.equal(clearOf(track, bypass), false)
 assert.equal(clearOf(track, { ...bypass, lat: 51.501 }), false)
 assert.equal(clearOf(track, { ...bypass, lat: 51.502 }), true)
+// A common title is not a common incident. Match only the same snapshot entry.
+const other = { ...alert, lon: -3.11 }
+const changes = reportChanges(near, [{ report: other }, near[1]])
+assert.deepEqual(changes.shared, [near[1]])
+assert.deepEqual(changes.added, [{ report: other }])
+assert.deepEqual(changes.removed, [near[0]])
+assert.deepEqual(reportChanges([], []), { shared: [], added: [], removed: [] })
+
+// Each alternative must keep previous restrictions as well as the new mark.
+const first = prepareTrack([
+  [51.51, -3.3],
+  [51.51, -3.1],
+])
+const second = prepareTrack([
+  [51.52, -3.3],
+  [51.52, -3.1],
+])
+const part = { selected: track, choices: [track, first, second] }
+const identify = (path) => path
+assert.deepEqual(clearChoices(part, [], identify), [first, second])
+assert.deepEqual(clearChoices(part, [bypass, { ...bypass, lat: 51.51 }], identify), [second])
+assert.deepEqual(clearChoices({ selected: track }, [], identify), [])
+
 for (const bad of [
   { version: 2 },
   { asOf: now - 1200001 },
