@@ -1,3 +1,4 @@
+import { checkFollowing } from './follow-map.mjs'
 import assert from 'node:assert/strict'
 import { startPreview } from './preview.mjs'
 import Pbf from 'pbf'
@@ -28,6 +29,7 @@ try {
     [740, 360],
     [390, 820],
   ]) {
+    await checkFollowing(browser, site, street, { width, height })
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.setDefaultTimeout(10000)
@@ -144,7 +146,7 @@ try {
     await click('guide-next')
     await detail(15)
     assert.equal(requests.length, plan.keys.length)
-    if (width === 320) {
+    if (width === 320 || width === 390) {
       await close()
       const long = await open(true)
       await click('guide-atlas')
@@ -152,7 +154,8 @@ try {
       await consent()
       await status('Route map ready')
       await click('guide-next')
-      await detail(long.zoom)
+      assert.ok(long.zoom < 15)
+      await detail(15)
       assert.equal(requests.length, plan.keys.length + long.keys.length)
     }
     if (width === 390) {

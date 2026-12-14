@@ -161,11 +161,18 @@ body:has(#guide[open]) {
   font-size: 18px;
   letter-spacing: -0.02em;
 }
+.guide-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+}
 #guide-time {
   font-size: 13px;
   color: var(--muted);
 }
 #guide #guide-atlas,
+#guide #guide-streets,
 #guide #guide-cancel {
   flex: none;
   margin-left: auto;
@@ -398,11 +405,12 @@ body:has(#guide[open]) {
 }
 
 @media (max-width: 480px), (max-height: 500px) and (orientation: landscape) {
+  .guide-line:has(#guide-streets:not([hidden])) #guide-time,
   .guide-line:has(#guide-atlas:not([hidden])) #guide-time {
-    display: block;
     font-size: 12px;
   }
   #guide #guide-atlas,
+  #guide #guide-streets,
   #guide #guide-save {
     padding-inline: 5px;
     font-size: 13px;
@@ -559,10 +567,6 @@ body:has(#guide[open]) {
   }
   #guide:has(#guide-eta:not([hidden])) #guide-name {
     font-size: 21px;
-  }
-  #guide:has(#guide-eta:not([hidden])) #guide-left,
-  #guide:has(#guide-eta:not([hidden])) #guide-time {
-    display: inline;
   }
   #guide:has(#guide-eta[open]) #guide-part {
     display: none;

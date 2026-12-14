@@ -10,7 +10,8 @@ import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
 
 const $ = (id) => document.getElementById(id)
-export function permission(action, detail, offerWalks = false) {
+export function permission(action, detail, offerWalks = false, signal) {
+  if (signal?.aborted) return Promise.resolve(false)
   $('walk-option').hidden = !offerWalks
   $('walk-map').checked = true
   const dialog = $('consent')
@@ -18,7 +19,16 @@ export function permission(action, detail, offerWalks = false) {
   $('disclosure').textContent = detail
   dialog.returnValue = 'no'
   return new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true })
+    const cancel = () => dialog.close('no')
+    signal?.addEventListener('abort', cancel, { once: true })
+    dialog.addEventListener(
+      'close',
+      () => {
+        signal?.removeEventListener('abort', cancel)
+        resolve(!signal?.aborted && dialog.returnValue === 'yes')
+      },
+      { once: true },
+    )
     dialog.showModal()
   })
 }

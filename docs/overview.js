@@ -185,7 +185,7 @@ export function overview(map, file, night, id = 'overview') {
     let detail = 0
     for (const z of [8, 12, 13, 14, 15]) {
       const local = z === 15 && Object.keys(neighbourhood).length
-      const along = z === route?.zoom && zoom >= z - 1
+      const along = route?.zooms.has(z) && zoom >= z - 1
       if (zoom < z - 2 || (z > 12 && !local && !along)) continue
       const world = 2 ** z,
         span = 256 * 2 ** (zoom - z)
