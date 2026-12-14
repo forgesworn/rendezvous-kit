@@ -22,6 +22,29 @@ export interface TrafficAlert {
   lat: number
   lon: number
 }
+/** A current report. Fields a source does not carry are absent. */
+export interface TrafficReport {
+  lat: number
+  lon: number
+  kind: string
+  title: string
+  /** The publisher's times as text (Wales only). */
+  times?: string
+  detail?: string
+  status?: string
+  start?: number
+  end?: number
+}
+export interface TrafficBulletin {
+  source: TrafficSource
+  asOf: number
+  credit: string
+  expires: number
+  nextChange?: number
+  /** Reports are matched within this many metres of a route. */
+  near: number
+  reports: TrafficReport[]
+}
 export interface TrafficMatch {
   source: TrafficSource
   asOf: number
@@ -38,6 +61,7 @@ export interface TrafficMatch {
   coverage: number
 }
 export interface Traffic {
+  read(source: TrafficSource, snapshot: string | Uint8Array | object, now: number): TrafficBulletin
   match(
     source: TrafficSource,
     snapshot: string | Uint8Array | object,

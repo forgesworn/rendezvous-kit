@@ -307,6 +307,37 @@ pub fn alerts_within(track: &Track, reports: &[Report], near: f64) -> Vec<Alert>
     hits
 }
 
+/// One report as JSON, with only the fields its source carries.
+pub fn report_json(source: Source, r: &Report) -> Value {
+    let text = |s: &String| (!s.is_empty()).then(|| Value::Str(s.clone()));
+    obj(vec![
+        ("lat", Some(Value::Num(r.lat))),
+        ("lon", Some(Value::Num(r.lon))),
+        ("kind", Some(Value::Str(r.kind.clone()))),
+        ("title", Some(Value::Str(r.title.clone()))),
+        ("times", (source == Source::Wales).then(|| Value::Str(r.times.clone()))),
+        ("detail", text(&r.detail)),
+        ("status", text(&r.status)),
+        ("start", r.window.map(|w| Value::Num(w.0))),
+        ("end", r.window.map(|w| Value::Num(w.1))),
+    ])
+}
+
+/// A current snapshot as JSON: its provenance, when to judge it again, the
+/// distance its reports are matched within, and every current report.
+pub fn bulletin_json(bulletin: &Bulletin) -> Value {
+    let source = bulletin.source;
+    obj(vec![
+        ("source", Some(Value::Str(source.name().into()))),
+        ("asOf", Some(Value::Num(bulletin.as_of))),
+        ("credit", Some(Value::Str(bulletin.credit.clone()))),
+        ("expires", Some(Value::Num(bulletin.expires))),
+        ("nextChange", bulletin.next_change.map(Value::Num)),
+        ("near", Some(Value::Num(source.near_metres()))),
+        ("reports", Some(Value::Arr(bulletin.reports.iter().map(|r| report_json(source, r)).collect()))),
+    ])
+}
+
 /// Serialise matched alerts with their report text.
 pub fn alerts_json(bulletin: &Bulletin, alerts: &[Alert]) -> Value {
     Value::Arr(

@@ -18,8 +18,14 @@ for (const c of vectors.cases) {
   const run = () => traffic.match(c.source, expand(c.snapshot), route, c.now)
   if (c.expect.error) {
     assert.throws(run, { message: c.expect.error }, c.name)
+    assert.throws(() => traffic.read(c.source, expand(c.snapshot), c.now), { message: c.expect.error }, c.name)
     continue
   }
+  const read = traffic.read(c.source, expand(c.snapshot), c.now)
+  assert.equal(read.reports.length, c.expect.reports, c.name)
+  assert.equal(read.expires, c.expect.expires, c.name)
+  assert.equal(read.nextChange ?? null, c.expect.nextChange, c.name)
+  assert.equal(read.near, c.source === 'wales' ? 500 : 75, c.name)
   const got = run()
   assert.equal(got.source, c.source, c.name)
   assert.equal(got.reports, c.expect.reports, c.name)
@@ -40,9 +46,13 @@ for (const route of [[], [[51.48, -3.18]], [[51.48]], [['51.48', -3.18], [51.49,
   assert.throws(() => traffic.match('wales', snapshot, route, first.now), String(JSON.stringify(route)))
 assert.throws(() => traffic.match('wales', '{"version":1', cardiff, first.now))
 assert.throws(() => traffic.match('wales', new Uint8Array([0xff, 0xfe]), cardiff, first.now))
+// A Welsh report is returned with exactly the fields the snapshot gave.
+assert.deepEqual(traffic.read('wales', snapshot, first.now).reports, snapshot.reports)
+assert.throws(() => traffic.read('england', snapshot, first.now), /Unknown traffic source/)
+assert.throws(() => traffic.read('wales', snapshot, NaN), RangeError)
 // Text, bytes and objects are read alike, and repeated calls release memory.
 const text = JSON.stringify(snapshot)
 assert.deepEqual(traffic.match('wales', text, cardiff, first.now), traffic.match('wales', new TextEncoder().encode(text), cardiff, first.now))
-for (let i = 0; i < 2000; i++) traffic.match('wales', text, cardiff, first.now)
+for (let i = 0; i < 2000; i++) traffic.match('wales', text, cardiff, first.now), traffic.read('wales', text, first.now)
 
 console.log(vectors.cases.length + ' shared vectors and the binding checks passed')

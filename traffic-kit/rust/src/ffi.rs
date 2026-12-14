@@ -5,7 +5,7 @@
 //! `{"error":"..."}`.
 
 use crate::json::{self, obj, parse, Value};
-use crate::{alerts_json, alerts_within, coverage, Source};
+use crate::{alerts_json, alerts_within, bulletin_json, coverage, Source};
 use forgesworn_map::track::Track;
 
 /// An owned output buffer.
@@ -84,6 +84,17 @@ fn read_path(value: &Value) -> Result<Vec<[f64; 2]>, &'static str> {
             _ => Err(fail),
         })
         .collect()
+}
+
+/// Read a snapshot from `source` (0 Wales, 1 Scotland) as it stands at
+/// `now_ms`: every current report, with its provenance and expiry.
+///
+/// # Safety
+/// The input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn traffic_read(source: u32, snapshot: *const u8, snapshot_len: usize, now_ms: f64) -> *mut TrafficBuffer {
+    let Some(source) = Source::from_code(source) else { return reply(Err("Unknown traffic source")) };
+    reply(parse(input(snapshot, snapshot_len)).and_then(|data| source.parse(&data, now_ms)).map(|b| bulletin_json(&b)))
 }
 
 /// Read a snapshot from `source` (0 Wales, 1 Scotland) as it stands at

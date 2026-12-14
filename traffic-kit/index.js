@@ -25,19 +25,38 @@ export async function createTraffic(wasmBytes) {
     if (typeof value.error === 'string') throw Error(value.error)
     return value
   }
+  const code = (source, now) => {
+    const value = codes[source]
+    if (value === undefined) throw Error('Unknown traffic source')
+    if (!Number.isFinite(now)) throw RangeError('The time must be a finite number of milliseconds')
+    return value
+  }
   return {
+    /**
+     * Read a snapshot from 'wales' or 'scotland' as it stands at `now`
+     * (milliseconds): every current report, its provenance, when it expires
+     * and the distance its reports are matched within. Throws when the
+     * snapshot is stale, ahead of the clock or damaged.
+     */
+    read(source, snapshot, now) {
+      const value = code(source, now)
+      const held = put(snapshot)
+      try {
+        return take(x.traffic_read(value, ...held, now))
+      } finally {
+        x.traffic_dealloc(...held)
+      }
+    },
     /**
      * Read a snapshot from 'wales' or 'scotland' as it stands at `now`
      * (milliseconds) and match it against a route of [lat, lon] pairs.
      * Throws when the snapshot is stale, ahead of the clock or damaged.
      */
     match(source, snapshot, route, now) {
-      const code = codes[source]
-      if (code === undefined) throw Error('Unknown traffic source')
-      if (!Number.isFinite(now)) throw RangeError('The time must be a finite number of milliseconds')
+      const value = code(source, now)
       const held = [put(snapshot), put(route)]
       try {
-        return take(x.traffic_match(code, ...held[0], ...held[1], now))
+        return take(x.traffic_match(value, ...held[0], ...held[1], now))
       } finally {
         for (const [ptr, len] of held) x.traffic_dealloc(ptr, len)
       }

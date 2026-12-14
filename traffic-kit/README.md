@@ -51,11 +51,12 @@ import { createTraffic } from '@forgesworn/traffic-kit'
 
 const traffic = await createTraffic(wasmBytes)
 const result = traffic.match('scotland', snapshotText, [[55.9496, -3.2105], [55.9533, -3.1883]], Date.now())
+const bulletin = traffic.read('scotland', snapshotText, Date.now())
 // result.alerts in order along the route, result.coverage from 0 to 1,
 // result.expires and result.nextChange for when to judge again
 ```
 
-`match` throws on an unknown source, a time that is not a finite number, a route that is not at least two `[lat, lon]` pairs, or a snapshot that is refused.
+`read(source, snapshot, now)` gives every current report with the snapshot's provenance, `expires`, `nextChange` and `near`, the distance its reports are matched within. `match` and `read` throw on an unknown source, a time that is not a finite number, a route that is not at least two `[lat, lon]` pairs, or a snapshot that is refused.
 
 To rebuild, run `node traffic-kit/build.mjs`. It builds with the `ffi` feature, maps the checkout and home directory to fixed names, and refuses a binary that names a local path. Then run `node traffic-kit/test.mjs`. Crates that link the kit leave `ffi` off, so they do not export its symbols.
 
