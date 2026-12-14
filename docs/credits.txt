@@ -64,3 +64,5 @@ https://www.openstreetmap.org/copyright
 https://opendatacommons.org/licenses/odbl/1-0/
 Machine-readable derived network https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz
 Footpath Kit code is MIT licensed. See map/LICENSE.
+
+Itinerary Kit code is MIT licensed. See map/LICENSE.

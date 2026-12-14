@@ -106,10 +106,18 @@
         If you turn Streets back on, the tile service can see the area in view.
       </p>
       <p>
-        Compare road routes asks first. It sends both coordinates and a travel mode to the chosen router
-        once each for walking, cycling and driving. The router sees your IP address. ForgeSworn can return up to three paths per mode.
-        Choosing a route or changing mode reuses the replies. Only the selected route opens for guidance
-        or offline saving. Times exclude traffic and ferry schedules. Dotted ends are gaps between the pins and
+        Add up to four stops for walking, cycling and driving. Choose how long to stay. The planner
+        includes these pauses when working back from your arrival time. Transit uses two points only.
+        Find faster order asks before sending all points, the selected mode and your IP to the chosen
+        router in one request. This compares estimated travel times. Your device chooses the order,
+        keeping the start and destination fixed. Apply it to clear the old routes and check again.
+      </p>
+      <p>
+        Compare road routes asks separately. It sends each consecutive pair of coordinates and a travel
+        mode to the chosen router once each for walking, cycling and driving. The router sees your IP and
+        can infer the order of stops. These requests exclude names, stays, arrival time and group details.
+        ForgeSworn can return up to three paths per mode for each leg. Choosing a route or changing
+        mode reuses the replies. Guidance uses the selected path for each leg. Times exclude traffic and ferry schedules. Dotted ends are gaps between the pins and
         the road network. Reported gaps over 15 metres are straight-line distances. Travel times exclude
         these gaps. Check access at both ends. Returning to the group clears the personal trip.
         Only Use this destination for my group copies the destination into the group. Saving a journey
@@ -175,8 +183,9 @@
         route.
       </p>
       <p>
-        Save offline in the journey view keeps the app and one route in this browser, including its start,
-        destination, travel modes, paths and directions for all stages, including any walks. A loaded Route map is saved too. This
+        Save offline in the journey view keeps the app and one trip in this browser, including its start,
+        destination, stop names and stays, travel modes, paths and directions for all selected legs and walks.
+        A loaded Route map is saved too. This
         replaces any previously saved journey. Live position updates, group details and invitation keys are
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.
         Choose Maps &amp; offline, then Delete journey to remove it. Delete saved also removes the local map and offline app.

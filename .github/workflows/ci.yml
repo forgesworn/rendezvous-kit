@@ -28,6 +28,7 @@ jobs:
       - run: npm run check:map
       - run: cargo test --manifest-path map-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path footpath-kit/rust/Cargo.toml --locked
+      - run: cargo test --manifest-path itinerary-kit/rust/Cargo.toml --locked
       - run: npm run pack:standalone
       - name: Check the playground on desktop and mobile
         run: |

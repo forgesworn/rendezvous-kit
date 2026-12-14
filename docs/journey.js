@@ -51,7 +51,8 @@ export function savedJourneys(basemap) {
       const { journey, tiles } = await readSavedJourney()
       const layer = tiles && (await mapLayer(tiles))
       if (!$('options').open) return
-      openJourney(journey, basemap.area(), { tiles, layer })
+      if (journey.version === 2) openItinerary(journey, basemap.area(), { tiles, layer })
+      else openJourney(journey, basemap.area(), { tiles, layer })
       $('options').close()
       report('')
     } catch {
@@ -150,8 +151,56 @@ function streetLabels(map, shape, steps, arrows) {
   }
 }
 
+// Restore the complete trip before making any part available. Switching legs
+// closes the old map and stops location tracking before the next preview.
+/** Open a chosen leg with the rest of the selected itinerary available offline. */
+export function openItinerary(record, area, { points, onPart, tiles, layer } = {}) {
+  const { parts, stays, index } = record
+  if (
+    record.version !== 2 ||
+    !Array.isArray(parts) ||
+    parts.length < 2 ||
+    parts.length > 5 ||
+    !Array.isArray(stays) ||
+    stays.length !== parts.length - 1 ||
+    !stays.every((v) => Number.isInteger(v) && v >= 0 && v <= 120) ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= parts.length
+  )
+    throw Error('Invalid trip')
+  for (const part of parts) {
+    prepareGuide(part)
+    prepareWalk(part, 'firstWalk')
+    prepareWalk(part)
+    if (part.mode !== parts[0].mode) throw Error('Invalid trip mode')
+  }
+  function preview(i, tiles, layer) {
+    const itinerary = { ...record, index: i }
+    openJourney(parts[i], area, {
+      tiles,
+      layer,
+      itinerary,
+      preview,
+      origin: points?.[i],
+      destination: points?.[i + 1],
+      onWalk: onPart
+        ? (key, walk) => {
+            parts[i] = { ...parts[i], [key]: walk }
+            onPart(i, parts[i])
+          }
+        : undefined,
+    })
+  }
+  preview(index, tiles, layer)
+}
+
 /** Preview one journey on a dedicated local map. Position updates are opt-in. */
-export function openJourney(plan, area, { origin, destination, onWalk, tiles, layer } = {}) {
+export function openJourney(
+  plan,
+  area,
+  { origin, destination, onWalk, tiles, layer, itinerary, preview: previewPart } = {},
+) {
   const primary = prepareGuide(plan)
   const { name } = plan
   const prepared = { firstWalk: prepareWalk(plan, 'firstWalk'), walk: prepareWalk(plan) }
@@ -164,6 +213,34 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
   let recovery, spoken, path, steps, last, shape, labels
   const dialog = $('guide')
   if (dialog.open) return
+  const partMenu = $('guide-part')
+  partMenu.replaceChildren()
+  partMenu.hidden = !itinerary
+  partMenu.disabled = false
+  let nextPart
+  if (itinerary) {
+    itinerary.parts.forEach((part, i) => {
+      const stay = itinerary.stays[i]
+      partMenu.add(
+        new Option(
+          'Leg ' +
+            (i + 1) +
+            ' of ' +
+            itinerary.parts.length +
+            ' · ' +
+            part.name +
+            (stay ? ' · Stay ' + stay + ' min' : ''),
+          String(i),
+        ),
+      )
+    })
+    partMenu.selectedIndex = itinerary.index
+    partMenu.onchange = () => {
+      if (pending || watch !== undefined || partMenu.disabled || !dialog.open) return
+      nextPart = partMenu.selectedIndex
+      dialog.close()
+    }
+  }
   const session = new AbortController()
   const { signal } = session
   const status = (text) => ($('guide-status').textContent = text)
@@ -337,6 +414,7 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
     $('guide-stop').hidden = !live
     $('guide-prev').hidden = $('guide-next').hidden = live
     $('guide-save').hidden = live
+    partMenu.hidden = live || !itinerary
     $('guide-centre').hidden = true
     for (const leg of walks) {
       const { key, pin, label, gap, check, select, remove } = leg
@@ -398,6 +476,7 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
     },
   ]
   function busy(value) {
+    partMenu.disabled = value
     $('guide-cancel').hidden = !pending || !value
     for (const id of [
       'guide-start',
@@ -451,7 +530,7 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
   $('guide-atlas').onclick = async () => {
     if (!canLoadDetail() || tiles || pending || watch !== undefined) return
     const planned = plan
-    const area = tilePlan(planned)
+    const area = tilePlan(itinerary ?? planned)
     if (!area)
       return status('Outside coverage or too far for one route map. Try an end map or a local archive.')
     const count = area.keys.length
@@ -462,7 +541,9 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
         detail +
           'Request ' +
           count +
-          ' map tiles for all planned stages, up to 24 MiB. Our Hetzner server at dl.forgesworn.dev sees your IP and tile addresses, which can reveal the route. No live position or map movements. The map lasts until you close the journey unless you choose Save offline.',
+          ' map tiles for ' +
+          (itinerary ? 'all ' + itinerary.parts.length + ' legs of this trip' : 'all planned stages') +
+          ', up to 24 MiB. Our Hetzner server at dl.forgesworn.dev sees your IP and tile addresses, which can reveal the route. No live position or map movements. The map lasts until you close the journey unless you choose Save offline.',
       ))
     )
       return
@@ -751,7 +832,11 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
       !(await permission(
         'Save this journey offline?',
         'This browser will keep the planner and ' +
-          (plan.firstWalk || plan.walk ? 'all stages of this journey' : 'one route') +
+          (itinerary
+            ? 'all ' + itinerary.parts.length + ' legs of this trip, including stop names and stay times'
+            : plan.firstWalk || plan.walk
+              ? 'all stages of this journey'
+              : 'one route') +
           (tiles ? ' and its route map' : '') +
           ', including its start and destination. It replaces any saved journey. Other pages on this origin may read it. Remove it under Maps & offline.',
       ))
@@ -761,7 +846,7 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
     busy(true)
     status('Saving the planner and this journey…')
     try {
-      await saveJourney(plan, tiles)
+      await saveJourney(itinerary ?? plan, tiles)
       if (!signal.aborted) status('Saved. Open it from Maps & offline, even without a connection.')
     } catch {
       if (!signal.aborted) status('Could not save. Check available browser storage.')
@@ -814,6 +899,13 @@ export function openJourney(plan, area, { origin, destination, onWalk, tiles, la
         'check-walk',
       ])
         $('guide-' + id).textContent = ''
+      partMenu.onchange = null
+      partMenu.hidden = true
+      partMenu.replaceChildren()
+      if (nextPart !== undefined && !document.hidden) {
+        previewPart(nextPart, tiles, layer)
+        partMenu.focus({ preventScroll: true })
+      }
     },
     { once: true },
   )

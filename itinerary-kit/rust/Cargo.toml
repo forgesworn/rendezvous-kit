@@ -1,0 +1,7 @@
+[package]
+name = "forgesworn-itinerary"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/forgesworn/rendezvous-kit"
+license = "MIT"
+description = "Directed stop ordering and door-to-door schedules"
