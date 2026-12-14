@@ -1850,6 +1850,7 @@ function paintRoutes(routes) {
           {
             origin: route.origin,
             destination: venue,
+            arriveBy: custom ? Date.parse($('when').value) : undefined,
             onWalk(key, walk) {
               if (ranked[selected]?.venue !== venue || shapes.get(venue) !== routes) return
               route[key] = walk

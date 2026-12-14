@@ -1033,6 +1033,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         basemap.area(),
         {
           points: points(),
+          arriveBy: Date.parse($('solo-time').value),
           onPart(i, next) {
             if (!active || trips[mode]?.parts !== parts) return
             parts[i].selected.journey = next
@@ -1043,6 +1044,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
     if (trip?.journey)
       openJourney(trip.journey, basemap.area(), {
+        arriveBy: Date.parse($('solo-time').value),
         origin: selectedPoint(ends[0]),
         destination: selectedPoint(ends[1]),
         onWalk(key, walk) {

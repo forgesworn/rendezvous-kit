@@ -809,6 +809,14 @@
           <button id="guide-atlas" hidden>Route map</button>
           <button id="guide-save">Save offline</button>
         </div>
+        <details id="guide-eta" hidden>
+          <summary id="guide-estimate">
+            <span id="guide-next-time"></span>
+            <strong id="guide-end"></strong>
+            <span id="guide-delta"></span>
+          </summary>
+          <ol id="guide-timeline" aria-label="Remaining stops"></ol>
+        </details>
         <progress id="guide-progress" aria-label="Route progress" value="0" max="1"></progress>
         <div class="guide-line">
           <p id="guide-status" role="status"></p>
@@ -818,6 +826,7 @@
         <p id="guide-audio" role="status"></p>
         <div class="guide-line">
           <button id="guide-prev" aria-label="Previous step">‹</button>
+          <button id="guide-continue" hidden></button>
           <button id="guide-start">Follow my location</button>
           <button id="guide-auto" aria-pressed="false" hidden>Auto reroute</button>
           <button id="guide-stop" hidden>Stop location</button>

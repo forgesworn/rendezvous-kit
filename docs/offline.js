@@ -1,8 +1,9 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'710325ec9fcd4c3c17'
+const name=prefix+'e38712dc310b209e87'
 const files=[
   "approach.js",
+  "arrival.js",
   "cartography.js",
   "choices.js",
   "controls.js",
