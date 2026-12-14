@@ -20,7 +20,8 @@ import {
 import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd, accessNote } from './guidance.js'
 import { arrivalBoard } from './arrival.js'
-import { tilePlan, downloadMap, mapLayer } from './route-map.js'
+import { followMap } from './follow-map.js'
+import { tilePlan, mapCoverage, downloadMap, mapLayer } from './route-map.js'
 import { readSavedJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -263,12 +264,13 @@ export function openJourney(
   const hasNext = itinerary && itinerary.index + 1 < itinerary.parts.length
   const status = (text) => ($('guide-status').textContent = text)
   let includesFerry = false,
+    loadingStreets = false,
     remoteRoute = false
   const serviceLabel = (remote) => {
     remoteRoute = remote
     $('guide-label').textContent =
       modes[mode] +
-      (remote ? ' · ForgeSworn' : ' · On this device') +
+      (remote || loadingStreets ? ' · ForgeSworn' : ' · On this device') +
       (includesFerry ? ' · Check ferry times' : '')
   }
   serviceLabel(false)
@@ -289,6 +291,7 @@ export function openJourney(
   const backdrop = localMap(map, area, signal)
   if (layer) backdrop.routeMap(layer)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
+  let endMap
   const neighbourhoods = new Map()
   const showLanes = laneStrip()
   let selectedLane
@@ -307,12 +310,12 @@ export function openJourney(
   }
   function detailButton(live) {
     const button = $('guide-detail')
-    if (live || layer?.zoom === 15 || !canLoadDetail()) {
+    if (live || !canLoadDetail()) {
       button.hidden = true
       return
     }
-    const { label, loaded } = detailChoice()
-    button.hidden = loaded
+    const { label, loaded, key } = detailChoice()
+    button.hidden = loaded || !!tiles?.has(key)
     button.textContent = label + ' map'
   }
   const line = (points, color, weight) => L.polyline(points, { color, weight, interactive: false }).addTo(map)
@@ -456,7 +459,7 @@ export function openJourney(
       ? spokenTurn(text, until, false)
       : spokenTurn(steps[index].speech || text, until, index === last, next, stopNumber)
     $('guide-left').textContent = distance(remaining) + ' left'
-    $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
+    $('guide-time').textContent = 'About ' + Math.ceil(minutes) + ' min'
     $('guide-progress').value = guide.track.lengthMetres - remaining
     $('guide-next').disabled = index === last
     if (between) spoken = text + '. ' + preferred(lane.lanes) + ' from the left. Check road signs.'
@@ -640,7 +643,7 @@ export function openJourney(
     if (!area)
       return status('Outside coverage or too far for one route map. Try an end map or a local archive.')
     const count = area.keys.length
-    const detail = area.zoom === 15 ? 'Street detail. ' : 'This longer route has less detail. '
+    const detail = mapCoverage(area)
     if (
       !(await permission(
         'Load a map along this route?',
@@ -749,6 +752,9 @@ export function openJourney(
   function stop() {
     board.clear()
     voice.cancel()
+    endMap?.()
+    endMap = undefined
+    if (guide !== original) backdrop.routeMap(layer)
     recovery?.end()
     recovery = undefined
     serviceLabel(false)
@@ -1015,6 +1021,27 @@ export function openJourney(
       if (centred) centre()
       else $('guide-centre').hidden = false
     }
+    function offerMap(replacement) {
+      endMap?.()
+      if (replacement) backdrop.routeMap(layer)
+      endMap = followMap(replacement ?? itinerary ?? plan, {
+        current,
+        enabled: canLoadDetail,
+        existing: tiles,
+        downloading(active) {
+          loadingStreets = active
+          serviceLabel(remoteRoute)
+        },
+        replacement: !!replacement,
+        apply(fixed, ready) {
+          if (!replacement) {
+            tiles = fixed
+            layer = ready
+          }
+          backdrop.routeMap(ready)
+        },
+      })
+    }
     recovery = recoverySession(journey, {
       join: journey === plan.firstWalk ? plan.path[0] : journey.walk?.path[0],
       auto: $('guide-auto'),
@@ -1024,6 +1051,7 @@ export function openJourney(
       serviceLabel,
       replace(next, prepared, sample) {
         draw(next, prepared)
+        offerMap(next)
         move({
           coords: { latitude: sample.lat, longitude: sample.lon, accuracy: sample.accuracy },
           timestamp: sample.timestamp,
@@ -1031,6 +1059,7 @@ export function openJourney(
       },
     })
     controls(true)
+    offerMap()
     centred = true
     lost('Waiting for a fresh position.')
     waitForFix()

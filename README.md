@@ -417,7 +417,11 @@ The optional `RouteGeometry.laneGuidance` field in both routing packages holds a
 
 Tap a named landmark on the local planning map to use its mapped point for a traveller, meeting point or end of a trip. Search by name to pick a mapped entrance instead. The overview includes road numbers. Street names and landmarks appear where the map has detail. Labels use the files already on your device.
 
-**Route map** in **Open journey** asks to download a fixed map along the planned route, including checked walks. Our Hetzner server receives your IP and tile addresses, which can reveal the route. Pan, zoom and follow without further tile requests. The limit is 80 tiles and 24 MiB of uncompressed data. Longer routes may show less detail or exceed the limit. Changing a walk clears the route map. Choose **Save offline** to keep the map with the directions, then **Maps & offline → Open journey** to use it. **Delete journey** removes both.
+**Route map** is available in the journey preview and while following the planned route. It asks to download a fixed map for all legs and checked walks. Short trips get street detail along the route. On longer trips, the planner prioritises detailed streets at route ends, turns and lane junctions. When a continuous map will not fit, the overview fills the gaps. Each map is limited to 80 tiles and 24 MiB of uncompressed data. Our Hetzner server receives your IP and tile addresses, which can reveal the route. Panning, zooming and following request no more tiles.
+
+After a reroute, **New route map** asks separately before fetching missing tiles for the replacement. The tile addresses can reveal where you rerouted. The planner reuses matching tiles from your planned route map. The temporary map goes away on the next reroute or when you stop following. Cancel a download without stopping guidance. With a local archive open or a custom street service selected, these ForgeSworn map downloads are unavailable.
+
+Choose **Stop location** before saving. **Save offline** keeps the planned map and directions together. Use **Maps & offline → Open journey** to return to them and **Delete journey** to remove both. Changing a checked walk clears the planned route map.
 
 **Turn map** on an intermediate preview step asks before loading up to nine street tiles around that planned turn from ForgeSworn on Hetzner. The server sees your IP and the tile addresses, which can identify the junction. A new turn map replaces the last one. These neighbourhoods are discarded when the journey closes. Use **Route map** for an offline map.
 

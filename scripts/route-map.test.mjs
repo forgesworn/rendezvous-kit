@@ -99,3 +99,51 @@ assert.deepEqual(await unpackJourney(packJourney(multi, combinedTiles)), {
   tiles: combinedTiles,
 })
 assert.equal(tilePlan({ ...multi, parts: Array(6).fill(second) }), null)
+
+// The long drive has a coarse corridor. Its turns and marked lane junctions
+// should still have street detail, including both ends of the trip.
+const longPath = [
+  [51.5, -0.2],
+  [51.52, -0.92],
+  [51.5, -1.2],
+  [51.54, -1.47],
+  [51.6, -1.9],
+]
+const trip = { path: longPath, steps: [0, 1, 3, 4].map((index) => ({ index })), laneGuidance: [{ index: 2 }] }
+const streetKey = (p) => '15/' + tileAt(...p, 15).join('/')
+const mixed = tilePlan(trip)
+assert.ok(mixed.zoom < 15)
+assert.ok(mixed.keys.length <= 80)
+for (const point of longPath) assert.ok(mixed.keys.includes(streetKey(point)), 'Missing junction detail')
+assert.equal(new Set(mixed.keys).size, mixed.keys.length)
+const previous = tilePlan({ path: longPath })
+const saved = (plan) => new Map(plan.keys.map((k) => [k, tile]))
+for (const map of [saved(previous), saved(mixed)]) {
+  const unpacked = await unpackJourney(packJourney(trip, map))
+  assert.deepEqual(unpacked.tiles, map)
+}
+const missing = saved(mixed)
+missing.delete(streetKey(longPath[0]))
+await assert.rejects(unpackJourney(packJourney(trip, missing)))
+const huge = {
+  path: Array.from({ length: 120 }, (_, i) => [50 + i / 12, -4]),
+  steps: Array.from({ length: 120 }, (_, index) => ({ index })),
+}
+const sparse = tilePlan(huge)
+assert.equal(sparse.zoom, null)
+assert.equal(sparse.keys.length, 80)
+assert.ok(sparse.keys.includes(streetKey(huge.path[0])))
+assert.ok(sparse.keys.includes(streetKey(huge.path.at(-1))))
+assert.ok(sparse.keys.includes(streetKey(huge.path[60])) || sparse.keys.includes(streetKey(huge.path[59])))
+assert.equal(tilePlan({ ...huge, path: huge.path.map(([lat, lon]) => [lat, lon + 40]) }), null)
+const secondLeg = {
+  path: [
+    [52, -3],
+    [52.01, -3.01],
+  ],
+  steps: [{ index: 0 }, { index: 1 }],
+}
+const longTrip = tilePlan({ version: 2, parts: [huge, secondLeg] })
+assert.ok(longTrip.keys.includes(streetKey(secondLeg.path[0])))
+assert.ok(longTrip.keys.includes(streetKey(secondLeg.path[1])))
+console.log('Checked detailed junctions, long drives, bounded fallback and old saved maps')
