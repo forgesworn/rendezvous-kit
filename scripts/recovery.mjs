@@ -68,7 +68,7 @@ try {
       })
       return new Promise((resolve) => {
         window.lastSignal = opts.signal
-        window.answer = (bad = false) => {
+        window.answer = (bad = false, toll = false) => {
           const [from, to] = JSON.parse(opts.body).locations
           let lat = 0,
             lon = 0
@@ -98,7 +98,9 @@ try {
             time: i === 2 ? 0 : 60,
           }))
           resolve(
-            Response.json({ trip: { summary: { time: 120, length: 1 }, legs: [{ shape, maneuvers }] } }),
+            Response.json({
+              trip: { summary: { time: 120, length: 1, has_toll: toll }, legs: [{ shape, maneuvers }] },
+            }),
           )
         }
       })
@@ -288,6 +290,48 @@ try {
   await shot('junction')
   await send(51.51006, -0.1258)
   assert.doesNotMatch(await el('guide-turn').innerText(), /Then/)
+  await click('guide-close')
+  await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
+  // A restored drive retains the filters for each explicit or automatic reroute.
+  await page.evaluate(async () => {
+    document.querySelector('#valhalla').value = 'https://dl.forgesworn.dev/rendezvous/api'
+    const { openJourney } = await import('./journey.js')
+    const { packJourney, unpackJourney } = await import('./route-map.js')
+    const { journey } = await unpackJourney(
+      packJourney({
+        version: 1,
+        name: 'Town Hall',
+        mode: 'drive',
+        avoid: ['tolls'],
+        path: [
+          [51.51, -0.13],
+          [51.51, -0.126],
+          [51.515, -0.126],
+        ],
+        steps: [
+          { index: 0, text: 'Drive east.', minutes: 1 },
+          { index: 1, text: 'Turn left.', minutes: 1 },
+          { index: 2, text: 'Arrive.', minutes: 0 },
+        ],
+      }),
+    )
+    openJourney(journey)
+  })
+  await start()
+  await send(51.516, -0.13, 6, 5000)
+  await send(51.516, -0.13)
+  await consent('guide-reroute')
+  assert.match(await el('disclosure').textContent(), /avoid tolls/)
+  await page.waitForFunction(() => window.sent.length === 6)
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1).body.avoid), ['tolls'])
+  await page.evaluate(() => window.answer(false, true))
+  await el('guide-status')
+    .filter({ hasText: /could not/i })
+    .waitFor()
+  await consent('guide-reroute')
+  await page.waitForFunction(() => window.sent.length === 7)
+  await page.evaluate(() => window.answer())
+  await el('guide-turn').filter({ hasText: 'Head east on New Street.' }).waitFor()
   await click('guide-close')
   assert.deepEqual(errors, [])
   assert.deepEqual(leaked, [])

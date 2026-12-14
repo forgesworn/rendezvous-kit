@@ -1,3 +1,4 @@
+import { validAvoid } from './drive.js'
 import { prepareTrack } from './map/index.js'
 import { distanceFromCoords, initialBearing } from './lib/geohash/geodesy.js'
 
@@ -34,6 +35,7 @@ export function journeyFor(route, name, mode) {
   const [startGap, endGap] = accessGaps(route)
   return {
     version: 1,
+    ...(mode === 'drive' && route.avoid ? { avoid: route.avoid } : {}),
     ...(startGap ? { startGap } : {}),
     ...(endGap ? { endGap } : {}),
     name,
@@ -54,9 +56,10 @@ export function journeyFor(route, name, mode) {
 }
 
 /** Build a local turn index and consume fixes without retaining a position history. */
-export function prepareGuide({ version, name, mode, path, steps, startGap, endGap }) {
+export function prepareGuide({ version, name, mode, path, steps, startGap, endGap, avoid }) {
   if (
     version !== 1 ||
+    (avoid !== undefined && (mode !== 'drive' || !validAvoid(avoid))) ||
     [startGap, endGap].some(
       (gap) => gap !== undefined && (!Number.isInteger(gap) || gap < 15 || gap > 500),
     ) ||

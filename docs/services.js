@@ -1,3 +1,4 @@
+import { driveFetch } from './drive.js'
 import { planTransit } from './metro.js'
 import { home } from './places.js'
 import { ValhallaEngine, timetableQuery } from './lib/index.js'
@@ -78,19 +79,23 @@ export function connection(plan) {
   return { timetable: plan, durationMinutes: plan.durationMinutes, legs, geometry: { coordinates: [] } }
 }
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
-export function liveEngine(road, transit, when) {
+export function liveEngine(road, transit, when, avoid = []) {
   const valhalla = road
     ? new ValhallaEngine({
         baseUrl: road.href,
         timeoutMs: 15000,
         fetch: (url, options) =>
-          fetch(url, {
-            ...options,
-            credentials: 'omit',
-            redirect: 'error',
-            cache: 'no-store',
-            referrerPolicy: 'no-referrer',
-          }),
+          driveFetch(
+            url,
+            {
+              ...options,
+              credentials: 'omit',
+              redirect: 'error',
+              cache: 'no-store',
+              referrerPolicy: 'no-referrer',
+            },
+            avoid,
+          ),
       })
     : null
   const request = (signal, fn) => (road?.href === home + 'api' ? fn() : paced(signal, fn))
@@ -136,7 +141,11 @@ export function liveEngine(road, transit, when) {
     async computeRoutes(from, to, mode, signal) {
       // The controlled gateway supports bounded alternatives. Preserve the
       // existing single-route contract and pacing for a custom service.
-      if (road.href === home + 'api') return valhalla.computeRoutes(from, to, mode, signal)
+      if (road.href === home + 'api') {
+        const routes = await valhalla.computeRoutes(from, to, mode, signal)
+        if (mode === 'drive' && avoid.length) for (const route of routes) route.avoid = avoid
+        return routes
+      }
       return [await request(signal, () => valhalla.computeRoute(from, to, mode, signal))]
     },
     async computeRoute(from, to, mode, signal) {
