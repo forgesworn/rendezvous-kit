@@ -67,13 +67,15 @@ impl Source {
     }
 }
 
-/// Coarse outline of Wales, [lat, lon], drawn a little outside the border but
-/// west of the Dee estuary, so the Wirral and Chester stay out.
-const WALES: [[f64; 2]; 19] = [
-    [53.45, -4.75], [53.45, -3.35], [53.30, -3.17], [53.20, -2.93], [52.99, -2.70], [52.85, -3.02],
-    [52.56, -2.98], [52.34, -3.03], [52.08, -3.08], [51.94, -2.88], [51.80, -2.63], [51.60, -2.63],
-    [51.45, -2.98], [51.36, -3.30], [51.52, -4.35], [51.57, -5.35], [52.02, -5.25], [52.50, -4.15],
-    [52.78, -4.85],
+/// Coarse outline of Wales, [lat, lon]. Along the English border it runs a
+/// little inside Wales, so a route in England is never counted as covered;
+/// a few Welsh border villages are left out instead.
+const WALES: [[f64; 2]; 28] = [
+    [53.45, -4.75], [53.45, -3.35], [53.30, -3.17], [53.20, -2.93], [53.00, -2.92], [52.95, -3.07],
+    [52.80, -3.12], [52.66, -3.10], [52.56, -3.12], [52.45, -3.15], [52.34, -3.07], [52.27, -3.05],
+    [52.15, -3.13], [52.08, -3.15], [51.95, -3.02], [51.88, -2.85], [51.81, -2.70], [51.75, -2.69],
+    [51.70, -2.685], [51.64, -2.665], [51.58, -2.70], [51.45, -2.98], [51.36, -3.30], [51.52, -4.35],
+    [51.57, -5.35], [52.02, -5.25], [52.50, -4.15], [52.78, -4.85],
 ];
 /// Coarse outline of Scotland and its islands, [lat, lon], passing between
 /// Kintyre and Rathlin so that no part of Ireland is inside.
@@ -448,6 +450,19 @@ mod tests {
             ("Birkenhead", 53.39, -3.02, false, false),
             ("Neston", 53.29, -3.06, false, false),
             ("Chester", 53.19, -2.89, false, false),
+            ("Oswestry", 52.86, -3.05, false, false),
+            ("Gobowen", 52.89, -3.04, false, false),
+            ("Chirbury", 52.58, -3.09, false, false),
+            ("Kington", 52.20, -3.03, false, false),
+            ("Tutshill", 51.65, -2.66, false, false),
+            ("Sedbury", 51.63, -2.65, false, false),
+            ("St Briavels", 51.74, -2.64, false, false),
+            ("Wrexham", 53.046, -2.993, true, false),
+            ("Llangollen", 52.97, -3.17, true, false),
+            ("Welshpool", 52.659, -3.147, true, false),
+            ("Abergavenny", 51.82, -3.02, true, false),
+            ("Monmouth", 51.812, -2.716, true, false),
+            ("Chepstow", 51.641, -2.674, true, false),
             ("Flint", 53.25, -3.13, true, false),
             ("Saltney", 53.17, -2.93, true, false),
             ("Prestatyn", 53.34, -3.41, true, false),

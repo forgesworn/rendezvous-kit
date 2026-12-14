@@ -389,8 +389,9 @@ function judgeTraffic() {
     try {
       const result = state.plan.traffic(held.bytes, now, source.name)
       result.routes.forEach((list, i) => routes[i].push(...list))
+      // An area is named when it covers part of the route or reported on it.
       result.coverage.forEach((share, i) => {
-        if (share < 0.01) return
+        if (share < 0.01 && !result.routes[i].length) return
         cover[i].share += share
         cover[i].areas.push(source.area)
       })
