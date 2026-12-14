@@ -83,7 +83,7 @@ function along(path, from = 0, to = Infinity, step = 30) {
 }
 
 // Replace device location and speech before any page script runs.
-function devices({ localVoice = false } = {}) {
+function devices({ localVoice = false, wakeLock = true } = {}) {
   addEventListener('unhandledrejection', (e) => console.error('Unhandled: ' + (e.reason?.stack || e.reason)))
   const geo = { watches: new Map(), next: 1, cleared: [], starts: 0, single: 0 }
   window.__geo = geo
@@ -115,6 +115,24 @@ function devices({ localVoice = false } = {}) {
   window.__deny = () => {
     for (const w of [...geo.watches.values()]) w.error({ code: 1, message: 'denied' })
   }
+  // A screen wake lock that counts what is asked of it.
+  const wake = { requests: 0, released: 0 }
+  window.__wake = wake
+  if (wakeLock)
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: {
+        request: async () => {
+          wake.requests++
+          const lock = new EventTarget()
+          lock.release = async () => {
+            wake.released++
+            lock.dispatchEvent(new Event('release'))
+          }
+          return lock
+        },
+      },
+    })
   window.__blocked = []
   addEventListener('securitypolicyviolation', (e) => window.__blocked.push(e.blockedURI + ' ' + e.violatedDirective))
   window.__spoken = []
@@ -135,12 +153,14 @@ function devices({ localVoice = false } = {}) {
   })
 }
 
+const scheme = process.env.CAPTURE_SCHEME || 'light'
+const shot = async (page, name) => process.env.CAPTURE && (await page.screenshot({ path: process.env.CAPTURE + '/' + name + '-' + scheme + '.png' }))
 const browser = await playwright[engine].launch()
 console.log('Browser:', engine, browser.version())
 let failures = 0
 let lastPage = null
 try {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce' })
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce', colorScheme: scheme })
   await context.addInitScript(devices)
   // Anything outside this origin is a failure; the page's policy should
   // also refuse it, which the init script records.
@@ -161,11 +181,15 @@ try {
   await page.goto(server.site)
   await page.waitForSelector('body[data-ready=true]')
   assert.equal(calls.length, 0, 'Nothing is requested from the service on load')
+  assert.equal(await $('guide-announce').getAttribute('aria-live'), 'polite', 'The announcer is present from load')
+  await shot(page, 'plan')
 
   // Destination by postcode: only the area letters leave the device.
   await $('to').fill('CF99 1SN')
   await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
-  await consent('no')
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-postcode')
+  await page.locator('#consent button[value=no]').click()
   assert.equal(count('postal/CF.json.gz'), 0, 'Refusing sends nothing')
   await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
   await consent('yes')
@@ -205,7 +229,9 @@ try {
 
   // Routes need explicit consent; refusal sends nothing.
   await $('find').click()
-  await consent('no')
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-route')
+  await page.locator('#consent button[value=no]').click()
   assert.equal(count('api/route'), 0)
   await $('find').click()
   await consent('yes')
@@ -218,7 +244,9 @@ try {
   assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
   assert.equal(body.costing, 'auto')
   assert.equal(body.alternates, 2)
+  await shot(page, 'routes')
   const options = page.locator('#route-list .route')
+  assert.equal(await page.locator('#route-list input[type=radio]:checked').count(), 1, 'One card is checked')
   assert.equal(await options.count(), 2)
   assert.match(await options.nth(0).textContent(), /Fastest/)
   assert.match(await options.nth(0).textContent(), /No tolls/)
@@ -238,6 +266,7 @@ try {
   assert.match(await options.nth(0).textContent(), /1 report nearby/)
   assert.match(await options.nth(1).textContent(), /No reports nearby$/, 'A route wholly in Wales is fully covered')
   assert.match(await $('alerts').textContent(), /Bute Street: lane closed/)
+  await shot(page, 'routes-traffic')
   assert.match(await $('traffic-note').textContent(), /Traffic Wales © Crown copyright/)
   assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register data, 2026.*Published 4 hours ago/)
   assert.equal(count('traffic/wales-v1.json'), 1)
@@ -266,18 +295,25 @@ try {
 
   // Follow it. Location starts only now, and only on the device.
   await $('start').click()
-  await consent('yes')
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-follow')
+  await page.locator('#consent button[value=yes]').click()
   await $('guide').waitFor({ state: 'visible' })
   await page.waitForFunction(() => window.__geo.starts === 1)
+  assert.equal(await page.evaluate(() => window.__wake.requests), 1, 'Start holds the screen awake once')
+  await shot(page, 'guide-waiting')
   const before = calls.length
   const route = paths[0]
   await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 300)])
   assert.match(await $('turn-text').textContent(), /Westgate Street|Bute Street/)
   assert.match(await $('eta').textContent(), /Arrive about \d\d:\d\d/)
   assert.match(await $('left').textContent(), /left$/)
+  assert.ok(await $('glyph').locator('svg').count(), 'The panel draws a turn glyph')
+  await shot(page, 'guide-following')
   // Voice: a cloud voice is never used.
   await $('voice').click()
-  assert.equal(await $('voice').textContent(), 'No offline voice')
+  assert.equal(await $('voice').getAttribute('aria-checked'), 'false')
+  assert.match(await $('guide-status').textContent(), /No English on-device voice/)
   // A missed turn: the banner changes at once; a spoken warning waits for a
   // sustained deviation (checked with the on-device voice below).
   const [lat, lon] = along(route, 300, 300)[0]
@@ -286,6 +322,8 @@ try {
   await page.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
   assert.match(await $('turn-text').textContent(), /Head (west|north-west|south-west) to rejoin/)
   assert.ok(await $('reroute').isVisible())
+  await page.locator('#guide-announce', { hasText: /Off route\. Head/ }).waitFor()
+  await shot(page, 'guide-away')
   assert.equal(calls.length, before, 'Following and deviation send nothing')
   // A new route is a separate choice.
   await $('reroute').click()
@@ -314,12 +352,18 @@ try {
   const end = mock.rerouted.path.at(-1)
   await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
   await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  assert.equal(await $('stop').textContent(), 'Done', 'After arrival the button reads Done')
+  assert.match(await $('arrival').textContent(), /^Location stopped\. Your position was not sent while you followed the route, except with a new route you asked for\.$/)
+  assert.doesNotMatch(await $('guide').innerText(), /Arrive about|left/, 'No ETA after arrival')
+  assert.equal(await page.evaluate(() => window.__wake.released), 1, 'Arrival releases the wake lock')
+  await shot(page, 'guide-arrived')
   assert.deepEqual(await page.evaluate(() => window.__spoken), [], 'With only a remote voice installed, nothing is spoken')
   const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
   assert.deepEqual(geo, { live: 0, cleared: 1 }, 'Arrival stops location')
   assert.equal(calls.length, before + 1)
   await $('stop').click()
   await $('routes').waitFor({ state: 'visible' })
+  assert.match(await $('routes-status').textContent(), /You arrived\. Location is off\./)
   console.log('Guidance, deviation, opt-in reroute, arrival and location stop passed')
 
   // Denied permission keeps the directions usable.
@@ -330,6 +374,7 @@ try {
   await page.locator('#guide-status', { hasText: 'permission denied' }).waitFor()
   assert.equal(await page.evaluate(() => window.__geo.watches.size), 0)
   await $('stop').click()
+  assert.deepEqual(await page.evaluate(() => [window.__wake.requests, window.__wake.released]), [2, 2], 'Stop releases the wake lock')
 
   // Cold restart without a connection: the saved journey still guides.
   // Playwright's WebKit offline mode also bypasses the service worker, so
@@ -378,13 +423,14 @@ try {
   await context.close()
 
   // Layout in other shapes: no sideways scrolling and large touch targets.
-  for (const [width, height] of [[320, 640], [844, 390], [1280, 800]]) {
-    const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+  for (const [width, height] of [[320, 640], [844, 390], [1280, 800], ...(process.env.CAPTURE ? [[768, 1024], [1180, 820]] : [])]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce', colorScheme: scheme })
     watch(ctx)
     await ctx.addInitScript(devices)
     const p = await ctx.newPage()
     await p.goto(server.site)
     await p.waitForSelector('body[data-ready=true]')
+    await shot(p, 'plan-' + width + 'x' + height)
     await p.fill('#to', '51.4643, -3.1631')
     await p.locator('#to-results button').first().click()
     await p.fill('#from', '51.4821, -3.1811')
@@ -402,7 +448,15 @@ try {
     assert.ok(layout.overflow <= 0, width + 'x' + height + ' scrolls sideways')
     assert.deepEqual(layout.small, [], width + 'x' + height + ' small targets')
     assert.ok(layout.map > 150, width + 'x' + height + ' map too small: ' + layout.map)
-    if (process.env.CAPTURE) await p.screenshot({ path: process.env.CAPTURE + '/routes-' + width + 'x' + height + '.png' })
+    await shot(p, 'routes-' + width + 'x' + height)
+    if (process.env.CAPTURE) {
+      await p.click('#start')
+      await p.locator('#consent button[value=yes]').click()
+      await p.locator('#guide').waitFor({ state: 'visible' })
+      await p.waitForFunction(() => window.__geo.starts === 1)
+      await p.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 300)])
+      await shot(p, 'guide-' + width + 'x' + height)
+    }
     await ctx.close()
     console.log(width + 'x' + height, 'layout passed')
   }
@@ -426,9 +480,17 @@ try {
   await v.locator('#guide').waitFor({ state: 'visible' })
   await v.waitForFunction(() => window.__geo.starts === 1)
   await v.click('#voice')
-  assert.equal(await v.textContent('#voice'), 'Voice on')
+  assert.equal(await v.getAttribute('#voice', 'aria-checked'), 'true')
   await v.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 600, 20)])
   const said = await v.evaluate(() => window.__spoken)
+  assert.equal(await v.textContent('#guide-announce'), '', 'With the voice on, nothing is announced')
+  // A hidden page pauses location and the wake lock; showing it again says so.
+  const toggle = (hidden) => v.evaluate((h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')) }, hidden)
+  await toggle(true)
+  assert.equal(await v.evaluate(() => window.__geo.watches.size), 0, 'A hidden page stops location')
+  await toggle(false)
+  await v.locator('#guide-status', { hasText: 'Guidance paused while this page was hidden.' }).waitFor()
+  assert.equal(await v.evaluate(() => window.__wake.requests), 2, 'Returning asks for the wake lock again')
   assert.ok(said.length > 0, 'Prompts are spoken')
   assert.ok(said.every((s) => s.startsWith('Device voice: ')), 'Only the on-device voice speaks: ' + said.join(' | '))
   // Leaving the route is spoken only once it is sustained.
