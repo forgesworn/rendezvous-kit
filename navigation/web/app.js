@@ -49,8 +49,10 @@ const duration = (minutes) => {
 const clock = (ms) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 const ago = (ms) => {
   const min = Math.max(0, Math.round((Date.now() - ms) / 60000))
-  return min < 1 ? 'just now' : min + ' min ago'
+  return min < 1 ? 'just now' : min < 90 ? min + ' min ago' : Math.round(min / 60) + ' hours ago'
 }
+const when = (ms) =>
+  new Date(ms).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 function show(section) {
   for (const id of ['plan', 'routes', 'guide']) $(id).hidden = id !== section
   document.body.dataset.view = section
@@ -79,8 +81,8 @@ const disclosures = {
     'Send the start and destination to ' + service.host + ' to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device.',
   ],
   traffic: () => [
-    'Check Welsh traffic reports',
-    'Download the current Traffic Wales snapshot from ' + service.host + '. Everyone receives the same file and no route details are sent. Reports are matched to your routes on this device and expire after 20 minutes.',
+    'Check traffic reports',
+    'Download two shared files from ' + service.host + ': current Traffic Wales reports and the daily Scottish road works register. Everyone receives the same files and no route details are sent. Reports are matched to your routes on this device. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.',
   ],
   follow: () => [
     'Follow with your location',
@@ -240,9 +242,19 @@ function openPlan(req, plan) {
   state.journey = null
   $('routes-to').textContent = state.to.name
   $('check-traffic').hidden = req.mode !== 'drive'
-  $('traffic-note').textContent = req.mode === 'drive' ? 'Optional. Official reports for Wales only.' : ''
+  $('traffic-note').textContent = req.mode === 'drive' ? 'Optional. Official reports for Wales and road works in Scotland.' : ''
   show('routes')
   renderRoutes()
+}
+
+function alertLabel(r) {
+  if (r.source === 'scotland') return r.kind === 'closure' ? 'Road closed' : 'Road works'
+  return r.kind === 'works' ? 'Roadworks' : 'Incident'
+}
+function alertTimes(r) {
+  if (r.times) return ' (' + r.times + ')'
+  if (r.start === undefined) return ''
+  return r.start > Date.now() ? ' (from ' + when(r.start) + ' until ' + when(r.end) + ')' : ' (until ' + when(r.end) + ')'
 }
 
 function renderRoutes() {
@@ -283,8 +295,8 @@ function renderRoutes() {
       element(
         'li',
         { className: 'alert ' + r.kind },
-        element('strong', { textContent: (r.kind === 'works' ? 'Roadworks' : 'Incident') + ' · ' + distance(r.metres) + ' along' }),
-        ' ' + r.title + (r.times ? ' (' + r.times + ')' : ''),
+        element('strong', { textContent: alertLabel(r) + ' · ' + distance(r.metres) + ' along' }),
+        ' ' + r.title + (r.detail ? ', ' + r.detail : '') + alertTimes(r),
       ),
     ),
   )
@@ -321,31 +333,69 @@ $('back').addEventListener('click', () => {
 })
 
 // ---------- Traffic ----------
+// Each source is fetched, judged and expired on its own, so one outage or
+// stale file never hides the other.
+const sources = [
+  { name: 'wales', file: 'traffic/wales-v1.json', limit: 512 * 1024, label: 'Welsh reports', stale: 'have expired' },
+  { name: 'scotland', file: 'traffic/scotland-v1.json', limit: 4 << 20, label: 'Scottish road works', stale: 'are out of date' },
+]
 function clearTraffic(note = '') {
   clearTimeout(state.trafficTimer)
   state.traffic = null
   $('traffic-note').textContent = note
   $('alerts').replaceChildren()
 }
+// Match what is held against the routes as it stands now. Reports that have
+// ended drop out here, without another download.
+function judgeTraffic() {
+  clearTimeout(state.trafficTimer)
+  const now = Date.now()
+  const routes = state.summary.map(() => [])
+  const notes = []
+  let next = Infinity
+  let usable = false
+  for (const source of sources) {
+    const held = state.traffic.held[source.name]
+    if (held.error) {
+      notes.push(held.error)
+      continue
+    }
+    try {
+      const result = state.plan.traffic(held.bytes, now, source.name)
+      result.routes.forEach((list, i) => routes[i].push(...list))
+      notes.push(result.credit + ' Published ' + ago(result.asOf) + '.')
+      next = Math.min(next, result.expires, result.nextChange ?? Infinity)
+      usable = true
+    } catch {
+      held.error = held.seen ? source.label + ' ' + source.stale + '. Check again for current ones.' : 'No current ' + source.label + ' are available.'
+      notes.push(held.error)
+      continue
+    }
+    held.seen = true
+  }
+  for (const list of routes) list.sort((a, b) => a.metres - b.metres)
+  // With no usable source, routes are shown as if never checked.
+  state.traffic.routes = usable ? routes : []
+  $('traffic-note').textContent = notes.join(' ') + ' Open Government Licence v3.0. Reports are advisory and never change a route time.'
+  if (next < Infinity)
+    state.trafficTimer = setTimeout(() => {
+      judgeTraffic()
+      renderRoutes()
+    }, Math.min(2 ** 31 - 1, Math.max(0, next - now) + 50))
+}
 $('check-traffic').addEventListener('click', async () => {
   if (!(await ask('traffic'))) return ($('traffic-note').textContent = 'Not checked. Routes are compared without reports.')
   $('traffic-note').textContent = 'Checking…'
-  try {
-    const bytes = await request(new URL('traffic/wales-v1.json', service), { limit: 512 * 1024, timeout: 12000 })
-    const result = state.plan.traffic(bytes, Date.now())
-    clearTraffic()
-    state.traffic = result
-    $('traffic-note').textContent =
-      result.credit + ' · Open Government Licence v3.0 · published ' + ago(result.asOf) + '. Reports are advisory and never change a route time.'
-    state.trafficTimer = setTimeout(() => {
-      clearTraffic('Those reports have expired. Check again for current ones.')
-      renderRoutes()
-    }, Math.max(0, result.expires - Date.now()))
-    renderRoutes()
-  } catch (e) {
-    clearTraffic(e.message === 'No current bulletin' ? 'No current Welsh reports are available. Routes are unchanged.' : 'Reports unavailable: ' + e.message)
-    renderRoutes()
-  }
+  const fetched = await Promise.allSettled(sources.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
+  clearTraffic()
+  state.traffic = { held: {}, routes: [] }
+  sources.forEach((source, i) => {
+    const got = fetched[i]
+    state.traffic.held[source.name] =
+      got.status === 'fulfilled' ? { bytes: got.value } : { error: source.label + ' unavailable: ' + got.reason.message }
+  })
+  judgeTraffic()
+  renderRoutes()
 })
 
 // ---------- Guidance ----------

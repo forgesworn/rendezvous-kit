@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
-import { bayDrives, bulletin, castle, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, edinburghDrive, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -16,7 +16,8 @@ const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd
 // The mocked ForgeSworn service. It runs in the local server, so every
 // browser sends it real requests, including through a service worker.
 const calls = []
-const mock = { traffic: () => bulletin(Date.now() - 60000), rerouted: null }
+const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null }
+const edinburgh = edinburghDrive()
 async function answer(req, res, path) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
@@ -25,6 +26,7 @@ async function answer(req, res, path) {
   const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
   if (path === 'api/route' && req.method === 'POST') {
     const [from] = JSON.parse(entry.body).locations
+    if (from.lat > 55) return json({ trip: edinburgh.trip })
     // A router snaps a new start to the road; rejoin the first drive.
     if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
       mock.rerouted = trip(
@@ -42,6 +44,7 @@ async function answer(req, res, path) {
     return json(response)
   }
   if (path === 'traffic/wales-v1.json' && req.method === 'GET') return json(mock.traffic())
+  if (path === 'traffic/scotland-v1.json' && req.method === 'GET') return json(mock.scotland())
   if (path === 'postal/CF.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(pack)
   entry.unknown = true
   return res.writeHead(404).end()
@@ -191,19 +194,23 @@ try {
   assert.match(await options.nth(1).textContent(), /No reports nearby/)
   assert.match(await $('alerts').textContent(), /Bute Street: lane closed/)
   assert.match(await $('traffic-note').textContent(), /Traffic Wales © Crown copyright/)
+  assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register data, 2026.*Published 4 hours ago/)
   assert.equal(count('traffic/wales-v1.json'), 1)
+  assert.equal(count('traffic/scotland-v1.json'), 1)
   // A snapshot past its lifetime is rejected outright.
   mock.traffic = () => bulletin(Date.now() - 21 * 60000)
   await $('check-traffic').click()
   await page.locator('#traffic-note', { hasText: 'No current Welsh reports' }).waitFor()
-  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
+  assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register/, 'Scotland is judged on its own')
+  assert.doesNotMatch(await options.nth(0).textContent(), /1 report/)
   // A current snapshot expires on the device without another request.
   mock.traffic = () => bulletin(Date.now() - 20 * 60000 + 3000)
   await $('check-traffic').click()
   await page.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
-  await page.locator('#traffic-note', { hasText: 'expired' }).waitFor({ timeout: 10000 })
-  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
+  await page.locator('#traffic-note', { hasText: 'Welsh reports have expired' }).waitFor({ timeout: 10000 })
+  assert.doesNotMatch(await options.nth(0).textContent(), /1 report/)
   assert.equal(count('traffic/wales-v1.json'), 3)
+  assert.equal(count('traffic/scotland-v1.json'), 3)
   console.log('Search, consent, route comparison and Welsh reports passed')
 
   // Save the chosen journey for offline use.
@@ -378,6 +385,48 @@ try {
   assert.ok(said.every((s) => s.startsWith('Device voice: ')), 'Only the on-device voice speaks: ' + said.join(' | '))
   await spoken.close()
   console.log('On-device voice passed:', said[0])
+
+  // Scotland: a closure on the drive ends on the device while Welsh reports
+  // stay current, and a stale Scottish file is refused on its own.
+  const closureEnds = Date.now() + 8000
+  mock.scotland = () =>
+    scottishWorks(Date.now() - 3 * 3600000, [
+      { id: 'EX002-SYNTHETIC/1', lat: 55.9519, lon: -3.1994, kind: 'closure', title: 'Princes Street, Edinburgh: road closed', detail: 'between Hanover Street and Frederick Street', status: 'active', start: Date.now() - 3600000, end: closureEnds },
+      { id: 'EX003-SYNTHETIC/1', lat: 55.9580, lon: -3.1994, kind: 'works', title: 'Queen Street, Edinburgh: lane closure', status: 'active', start: Date.now() - 3600000, end: Date.now() + 3600000 },
+    ])
+  mock.traffic = () => bulletin(Date.now() - 60000)
+  const scot = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  await scot.addInitScript(devices)
+  const e = await scot.newPage()
+  e.setDefaultTimeout(15000)
+  e.on('pageerror', (err) => errors.push(err.message))
+  await e.goto(server.site)
+  await e.waitForSelector('body[data-ready=true]')
+  await e.fill('#to', '55.9533, -3.1883')
+  await e.locator('#to-results button').first().click()
+  await e.fill('#from', '55.9496, -3.2105')
+  await e.locator('#from-results button').first().click()
+  await e.click('#find')
+  await e.locator('#consent button[value=yes]').click()
+  await e.locator('#routes').waitFor({ state: 'visible' })
+  const scotBefore = calls.filter((c) => c.url === 'traffic/scotland-v1.json').length
+  await e.click('#check-traffic')
+  await e.locator('#consent button[value=yes]').click()
+  await e.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
+  const closure = await e.textContent('#alerts')
+  assert.match(closure, /Road closed · .* along Princes Street, Edinburgh: road closed, between Hanover Street and Frederick Street \(until /)
+  assert.doesNotMatch(closure, /Queen Street/, 'Works on a parallel street are not on this drive')
+  await e.locator('#route-list .route', { hasText: 'No reports nearby' }).waitFor({ timeout: 15000 })
+  assert.ok(Date.now() >= closureEnds, 'The closure dropped out when it ended')
+  assert.equal(await e.textContent('#alerts'), '')
+  assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/, 'Welsh reports are still current')
+  assert.equal(calls.filter((c) => c.url === 'traffic/scotland-v1.json').length, scotBefore + 1, 'No new download')
+  mock.scotland = () => scottishWorks(Date.now() - 31 * 3600000)
+  await e.click('#check-traffic') // consent for the shared files holds for this visit
+  await e.locator('#traffic-note', { hasText: 'No current Scottish road works are available.' }).waitFor()
+  assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/)
+  await scot.close()
+  console.log('Scottish closure ended on the device and a stale Scottish file was refused, with Welsh reports current')
 } catch (e) {
   failures++
   console.error(e)

@@ -6,8 +6,56 @@ use forgesworn_map::track::Track;
 
 /// A Traffic Wales snapshot expires twenty minutes after its oldest feed.
 pub const WALES_LIFETIME_MS: f64 = 20. * 60000.;
-/// Reports further than this from a drive are not shown against it.
+/// The Scottish register is exported daily; one missed day makes it stale.
+pub const SCOTLAND_LIFETIME_MS: f64 = 30. * 3_600_000.;
+/// Welsh trunk-road reports further than this from a drive are not shown against it.
 pub const NEAR_METRES: f64 = 500.;
+/// Scottish works are mapped on the street itself, so only works on or beside
+/// the drive are shown. Side streets in a town would otherwise crowd it out.
+pub const SCOTLAND_NEAR_METRES: f64 = 75.;
+const MAX_TIME: f64 = 9_007_199_254_740_991.;
+
+/// Where a snapshot comes from. Each has its own freshness policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Wales,
+    Scotland,
+}
+
+impl Source {
+    pub fn from_code(code: u32) -> Option<Source> {
+        match code {
+            0 => Some(Source::Wales),
+            1 => Some(Source::Scotland),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Wales => "wales",
+            Source::Scotland => "scotland",
+        }
+    }
+    pub fn lifetime_ms(self) -> f64 {
+        match self {
+            Source::Wales => WALES_LIFETIME_MS,
+            Source::Scotland => SCOTLAND_LIFETIME_MS,
+        }
+    }
+    pub fn near_metres(self) -> f64 {
+        match self {
+            Source::Wales => NEAR_METRES,
+            Source::Scotland => SCOTLAND_NEAR_METRES,
+        }
+    }
+    /// Parse a snapshot from this source as it stands at `now_ms`.
+    pub fn parse(self, data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> {
+        match self {
+            Source::Wales => parse_wales(data, now_ms),
+            Source::Scotland => parse_scotland(data, now_ms),
+        }
+    }
+}
 
 /// One mapped report.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,15 +64,27 @@ pub struct Report {
     pub lon: f64,
     pub kind: String,
     pub title: String,
+    /// The publisher's time window as text (Wales).
     pub times: String,
+    /// Where on the street (Scotland).
+    pub detail: String,
+    /// `active` or `planned` (Scotland); empty for Wales.
+    pub status: String,
+    /// When the restriction applies (Scotland), in milliseconds.
+    pub window: Option<(f64, f64)>,
 }
 
 /// A complete, current snapshot.
 #[derive(Debug, Clone)]
 pub struct Bulletin {
+    pub source: Source,
     pub as_of: f64,
     pub credit: String,
     pub reports: Vec<Report>,
+    /// When the snapshot itself stops being usable.
+    pub expires: f64,
+    /// The next moment a report starts or ends, if before `expires`.
+    pub next_change: Option<f64>,
 }
 
 fn wales_credit(credit: &str) -> bool {
@@ -64,12 +124,89 @@ pub fn parse_wales(data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> 
                     kind: kind.to_string(),
                     title: title.to_string(),
                     times: times.to_string(),
+                    detail: String::new(),
+                    status: String::new(),
+                    window: None,
                 }),
                 _ => Err(fail),
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Bulletin { as_of, credit: credit.to_string(), reports })
+    Ok(Bulletin {
+        source: Source::Wales,
+        as_of,
+        credit: credit.to_string(),
+        reports,
+        expires: as_of + WALES_LIFETIME_MS,
+        next_change: None,
+    })
+}
+
+fn time(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::num).filter(|t| t.fract() == 0. && t.abs() <= MAX_TIME)
+}
+
+/// Reject a whole stale or damaged Scottish snapshot, then drop each report
+/// that has ended or does not start within the snapshot's life. Completed
+/// and cancelled works were removed when the snapshot was made.
+pub fn parse_scotland(data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> {
+    let fail = "No current Scottish snapshot";
+    let as_of = time(field(data, "asOf")).ok_or(fail)?;
+    let credit = field(data, "credit").and_then(Value::str).ok_or(fail)?;
+    let reports = field(data, "reports").and_then(Value::arr).ok_or(fail)?;
+    if field(data, "version").and_then(Value::num) != Some(1.)
+        || !now_ms.is_finite()
+        || as_of > now_ms + 120000.
+        || now_ms - as_of >= SCOTLAND_LIFETIME_MS
+        || !credit.starts_with("Contains Scottish Road Works Register data")
+        || js_len(credit) > 300
+        || reports.len() > 15000
+    {
+        return Err(fail);
+    }
+    let expires = as_of + SCOTLAND_LIFETIME_MS;
+    let mut next_change: Option<f64> = None;
+    let mut kept = Vec::new();
+    for r in reports {
+        let lat = r.get("lat").and_then(Value::num).filter(|v| (54.5..=61.).contains(v));
+        let lon = r.get("lon").and_then(Value::num).filter(|v| (-9. ..=-0.5).contains(v));
+        let kind = r.get("kind").and_then(Value::str).filter(|k| *k == "closure" || *k == "works");
+        let title = r.get("title").and_then(Value::str).filter(|t| !js_trim(t).is_empty() && js_len(t) <= 200);
+        let status = r.get("status").and_then(Value::str).filter(|k| *k == "active" || *k == "planned");
+        let detail = match r.get("detail") {
+            None | Some(Value::Null) => Some(""),
+            Some(v) => v.str().filter(|t| js_len(t) <= 160),
+        };
+        let (start, end) = (time(r.get("start")), time(r.get("end")));
+        let (Some(lat), Some(lon), Some(kind), Some(title), Some(status), Some(detail), Some(start), Some(end)) =
+            (lat, lon, kind, title, status, detail, start, end)
+        else {
+            return Err(fail);
+        };
+        if end < start {
+            return Err(fail);
+        }
+        // Ended works and works beyond this snapshot's life stay out of decisions.
+        if end < now_ms || start > expires {
+            continue;
+        }
+        for moment in [start, end] {
+            if moment > now_ms && moment < expires {
+                next_change = Some(next_change.map_or(moment, |n| n.min(moment)));
+            }
+        }
+        kept.push(Report {
+            lat,
+            lon,
+            kind: kind.to_string(),
+            title: title.to_string(),
+            times: String::new(),
+            detail: detail.to_string(),
+            status: status.to_string(),
+            window: Some((start, end)),
+        });
+    }
+    Ok(Bulletin { source: Source::Scotland, as_of, credit: credit.to_string(), reports: kept, expires, next_change })
 }
 
 /// A report matched to a route.
@@ -83,12 +220,17 @@ pub struct Alert {
 /// Order nearby reports by progress along the drive. A nearby report is
 /// advisory: it never closes a road or changes a journey time.
 pub fn alerts_near(track: &Track, reports: &[Report]) -> Vec<Alert> {
+    alerts_within(track, reports, NEAR_METRES)
+}
+
+/// As `alerts_near`, with the source's own distance.
+pub fn alerts_within(track: &Track, reports: &[Report], near: f64) -> Vec<Alert> {
     let mut hits: Vec<Alert> = reports
         .iter()
         .enumerate()
         .filter_map(|(i, r)| {
             let pos = track.locate([r.lat, r.lon], None, 0.).ok()?;
-            (pos.offset_metres <= NEAR_METRES).then_some(Alert { report: i, metres: pos.metres, offset: pos.offset_metres })
+            (pos.offset_metres <= near).then_some(Alert { report: i, metres: pos.metres, offset: pos.offset_metres })
         })
         .collect();
     hits.sort_by(|a, b| a.metres.total_cmp(&b.metres));
@@ -102,12 +244,18 @@ pub fn alerts_json(bulletin: &Bulletin, alerts: &[Alert]) -> Value {
             .iter()
             .map(|a| {
                 let r = &bulletin.reports[a.report];
+                let text = |s: &String| (!s.is_empty()).then(|| Value::Str(s.clone()));
                 obj(vec![
                     ("metres", Some(Value::Num(a.metres))),
                     ("offset", Some(Value::Num(a.offset))),
+                    ("source", Some(Value::Str(bulletin.source.name().into()))),
                     ("kind", Some(Value::Str(r.kind.clone()))),
                     ("title", Some(Value::Str(r.title.clone()))),
                     ("times", Some(Value::Str(r.times.clone()))),
+                    ("detail", text(&r.detail)),
+                    ("status", text(&r.status)),
+                    ("start", r.window.map(|w| Value::Num(w.0))),
+                    ("end", r.window.map(|w| Value::Num(w.1))),
                     ("lat", Some(Value::Num(r.lat))),
                     ("lon", Some(Value::Num(r.lon))),
                 ])
@@ -144,6 +292,82 @@ mod tests {
             fields[2].1 = Value::Str("Someone else".into());
         }
         assert!(parse_wales(&forged, NOW).is_err());
+    }
+
+    const HOUR: f64 = 3_600_000.;
+
+    fn scotland(as_of: f64, reports: &str) -> Value {
+        let text = format!(
+            r#"{{"version":1,"asOf":{as_of},"lifetime":108000000,"interval":"daily","credit":"Contains Scottish Road Works Register data, 2026. Public sector information licensed under the Open Government Licence v3.0.","reports":[{reports}]}}"#
+        );
+        parse(text.as_bytes()).unwrap()
+    }
+
+    fn works(id: &str, start: f64, end: f64) -> String {
+        format!(
+            r#"{{"id":"{id}","lat":55.9521,"lon":-3.1965,"kind":"closure","title":"Princes Street, Edinburgh: road closed","detail":"between Hanover Street and Frederick Street","status":"active","start":{start},"end":{end}}}"#
+        )
+    }
+
+    #[test]
+    fn scottish_closure_ends_while_welsh_reports_stay_current() {
+        let wales = bulletin(NOW - 60000., "");
+        let data = scotland(NOW - 4. * HOUR, &[works("A/1", NOW - HOUR, NOW + 10. * 60000.), works("B/1", NOW - HOUR, NOW + 5. * HOUR)].join(","));
+        let before = Source::Scotland.parse(&data, NOW).unwrap();
+        assert_eq!(before.reports.len(), 2);
+        assert_eq!(before.next_change, Some(NOW + 10. * 60000.));
+        // Eleven minutes later the first closure has ended on the device,
+        // without a new download; Wales is still within its own lifetime.
+        let later = NOW + 11. * 60000.;
+        let after = Source::Scotland.parse(&data, later).unwrap();
+        assert_eq!(after.reports.iter().map(|r| r.window.unwrap().1).collect::<Vec<_>>(), [NOW + 5. * HOUR]);
+        assert_eq!(Source::Wales.parse(&bulletin(later - 60000., ""), later).unwrap().reports.len(), 2);
+        assert!(Source::Wales.parse(&wales, later).is_ok());
+    }
+
+    #[test]
+    fn each_source_keeps_its_own_freshness() {
+        let fresh_wales = bulletin(NOW - 60000., "");
+        let stale_wales = bulletin(NOW - WALES_LIFETIME_MS, "");
+        let fresh_scotland = scotland(NOW - 20. * HOUR, &works("A/1", NOW - HOUR, NOW + HOUR));
+        let stale_scotland = scotland(NOW - SCOTLAND_LIFETIME_MS, &works("A/1", NOW - HOUR, NOW + HOUR));
+        assert!(Source::Scotland.parse(&stale_scotland, NOW).is_err());
+        assert!(Source::Wales.parse(&fresh_wales, NOW).is_ok());
+        assert!(Source::Wales.parse(&stale_wales, NOW).is_err());
+        assert!(Source::Scotland.parse(&fresh_scotland, NOW).is_ok());
+        // A Welsh file is never read as Scottish, or the other way round.
+        assert!(Source::Scotland.parse(&fresh_wales, NOW).is_err());
+        assert!(Source::Wales.parse(&fresh_scotland, NOW).is_err());
+    }
+
+    #[test]
+    fn planned_works_start_on_time_and_damage_is_refused() {
+        let data = scotland(NOW - HOUR, &[works("A/1", NOW + 2. * HOUR, NOW + 6. * HOUR), works("B/1", NOW + 40. * HOUR, NOW + 50. * HOUR)].join(","));
+        let snapshot = Source::Scotland.parse(&data, NOW).unwrap();
+        assert_eq!(snapshot.reports.len(), 1, "works beyond the snapshot's life are left out");
+        assert_eq!(snapshot.next_change, Some(NOW + 2. * HOUR));
+        for damaged in [
+            works("A/1", NOW + HOUR, NOW),
+            works("A/1", NOW, NOW + HOUR).replace("55.9521", "51.5"),
+            works("A/1", NOW, NOW + HOUR).replace("closure", "rumour"),
+            works("A/1", NOW, NOW + HOUR).replace("active", "maybe"),
+            works("A/1", NOW + 0.5, NOW + HOUR),
+        ] {
+            assert!(Source::Scotland.parse(&scotland(NOW, &damaged), NOW).is_err(), "{damaged}");
+        }
+        assert!(Source::Scotland.parse(&scotland(NOW + 120001., ""), NOW).is_err());
+        assert_eq!(Source::Scotland.parse(&scotland(NOW, ""), NOW).unwrap().reports.len(), 0);
+    }
+
+    #[test]
+    fn scottish_works_match_only_on_or_beside_the_drive() {
+        let track = Track::new(&[[55.9500, -3.2000], [55.9540, -3.1930]]).unwrap();
+        let beside = works("A/1", NOW - HOUR, NOW + HOUR);
+        // About 150 m off the line: near enough for a Welsh trunk road, not here.
+        let side_street = beside.replace("55.9521", "55.9540");
+        let data = Source::Scotland.parse(&scotland(NOW, &[beside, side_street].join(",")), NOW).unwrap();
+        let near = alerts_within(&track, &data.reports, Source::Scotland.near_metres());
+        assert_eq!(near.iter().map(|a| a.report).collect::<Vec<_>>(), [0], "{near:?}");
     }
 
     #[test]

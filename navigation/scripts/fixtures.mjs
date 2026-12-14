@@ -122,3 +122,34 @@ export function bulletin(asOf, reports) {
     ],
   }
 }
+
+/** A Princes Street drive in Edinburgh, west to east, as one Valhalla trip. */
+export function edinburghDrive() {
+  return trip(
+    [[55.9496, -3.2105], [55.9512, -3.2035], [55.9526, -3.1953], [55.9533, -3.1883]],
+    [
+      { type: 2, text: 'Drive east on Princes Street.', street: 'Princes Street' },
+      { type: 8, text: 'Continue on Princes Street.', street: 'Princes Street' },
+      { type: 8, text: 'Continue onto Waterloo Place.', street: 'Waterloo Place' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+  )
+}
+
+/** A daily Scottish road works snapshot in the scotland-v1 shape. */
+export function scottishWorks(asOf, reports) {
+  return {
+    version: 1,
+    asOf,
+    lifetime: 30 * 3600000,
+    interval: 'daily',
+    credit: 'Contains Scottish Road Works Register data, 2026. Public sector information licensed under the Open Government Licence v3.0.',
+    source: 'https://roadworks.scot/publications/scottish-road-works-register-open-data',
+    adapted: true,
+    licence: 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
+    coverage: 'Planned and current road works on Scottish public roads. Not incidents or congestion.',
+    reports: reports ?? [
+      { id: 'EX001-SYNTHETIC/1', lat: 57.1497, lon: -2.0943, kind: 'works', title: 'Union Street, Aberdeen: lane closure', status: 'active', start: asOf - 3600000, end: asOf + 48 * 3600000 },
+    ],
+  }
+}

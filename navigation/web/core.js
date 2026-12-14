@@ -65,7 +65,12 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
       const h = owned(handle(call(x.nav_plan_new, [request, response])), x.nav_plan_free)
       return {
         summary: () => take(x.nav_plan_summary(h.ptr)),
-        traffic: (bulletin, now) => take(call((p, l) => x.nav_plan_traffic(h.ptr, p, l, now), [bulletin])),
+        /** Match a snapshot from 'wales' or 'scotland' as it stands at `now`. */
+        traffic: (bulletin, now, source = 'wales') => {
+          const code = { wales: 0, scotland: 1 }[source]
+          if (code === undefined) throw Error('Unknown traffic source')
+          return take(call((p, l) => x.nav_plan_traffic(h.ptr, p, l, now, code), [bulletin]))
+        },
         journey: (index, name) => take(call((p, l) => x.nav_plan_journey(h.ptr, index, p, l), [name])),
         free: h.free,
       }

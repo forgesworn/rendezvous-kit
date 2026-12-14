@@ -7,7 +7,7 @@ use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
 use crate::route::{decode_routes, journey_json, summary, Request, Route};
-use crate::traffic::{alerts_json, alerts_near, parse_wales};
+use crate::traffic::{alerts_json, alerts_within};
 use forgesworn_map::track::Track;
 use std::cell::RefCell;
 
@@ -154,20 +154,24 @@ pub unsafe extern "C" fn nav_plan_summary(plan: *const Plan) -> *mut NavBuffer {
     reply(Ok(summary(&plan.routes)))
 }
 
-/// Match a Traffic Wales snapshot against every option at `now_ms`.
+/// Match a traffic snapshot (source 0 Wales, 1 Scotland) against every option at `now_ms`.
 ///
 /// # Safety
 /// `plan` must be live and the input readable.
 #[no_mangle]
-pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len: usize, now_ms: f64) -> *mut NavBuffer {
+pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len: usize, now_ms: f64, source: u32) -> *mut NavBuffer {
     let Some(plan) = plan.as_ref() else { return reply(Err("No plan")) };
+    let Some(source) = crate::traffic::Source::from_code(source) else { return reply(Err("Unknown traffic source")) };
     reply(parse(input(ptr, len)).and_then(|data| {
-        let bulletin = parse_wales(&data, now_ms)?;
-        let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_near(t, &bulletin.reports))).collect();
+        let bulletin = source.parse(&data, now_ms)?;
+        let near = source.near_metres();
+        let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_within(t, &bulletin.reports, near))).collect();
         Ok(obj(vec![
+            ("source", Some(Value::Str(source.name().into()))),
             ("asOf", Some(Value::Num(bulletin.as_of))),
             ("credit", Some(Value::Str(bulletin.credit.clone()))),
-            ("expires", Some(Value::Num(bulletin.as_of + crate::traffic::WALES_LIFETIME_MS))),
+            ("expires", Some(Value::Num(bulletin.expires))),
+            ("nextChange", bulletin.next_change.map(Value::Num)),
             ("routes", Some(Value::Arr(routes))),
         ]))
     }))

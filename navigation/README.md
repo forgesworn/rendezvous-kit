@@ -7,12 +7,12 @@ A free, UK-first navigation app that does not track its users. No account, adver
 - Search towns from a directory stored in the app, UK postcodes (only the area letters leave the device) and typed coordinates.
 - Choose a start by search or, after a prompt, from the device location.
 - Compare up to three real road routes: time and distance, the difference from the fastest, main roads, tolls, motorways, ferries and a short reason to choose each. Driving options avoid tolls, motorways or ferries.
-- Optionally check official Traffic Wales reports. Reports within 500 m of each drive are listed with their age and credit. They are advisory: they never change a route or a time, and they expire after 20 minutes.
+- Optionally check official reports. One consent downloads two shared files: current Traffic Wales reports and the daily Scottish Road Works Register snapshot. Welsh reports within 500 m of each drive, and Scottish works within 75 m, are listed with their source, age, credit and dates. Each source is judged on its own: Welsh reports expire after 20 minutes, a Scottish snapshot after 30 hours, and each Scottish entry when its works end, without another download. One source failing or going stale never hides the other. Reports are advisory and never change a route or a time.
 - Follow a route with turn, roundabout and distance prompts, the next turn when two are close together, remaining distance and arrival time. Off-route detection explains which way to rejoin. A new route from the current position is a separate choice. Location stops on arrival or Stop.
 - Speak prompts only with an on-device voice. Remote voices are never used; without a local voice the prompts stay on screen.
 - Save one route for offline use. After a cold restart without a connection the app opens, the saved route guides, and the app explains that a new route needs a connection.
 
-Not yet: street map tiles, dropped pins, venue and street search, live traffic beyond Wales, traffic-adjusted times, background guidance with the screen locked, and the meet-up planner inside the app. See the repository's main README for the group planner.
+Not yet: street map tiles, dropped pins, venue and street search, incidents outside Wales, English and Northern Irish reports, traffic-adjusted times, background guidance with the screen locked, and the meet-up planner inside the app. See the repository's main README for the group planner.
 
 ## Privacy contract
 
@@ -30,18 +30,18 @@ These are tested in `scripts/e2e.mjs` against a mocked service:
 
 CI runs the check in Chromium. Firefox and WebKit pass when run locally with `NAV_BROWSER`. Playwright's WebKit offline mode bypasses the service worker, so in WebKit the cold restart runs with the host unreachable rather than the browser offline. None of this replaces a test on a physical phone.
 
-Loading the app, a postcode pack or the traffic file reveals your IP address to the host. A route request reveals its start and destination, and repeated rerouting can reveal movement. The app says so before each one. It does not claim anonymity, and calculating a new route needs a connection.
+Loading the app, a postcode pack or the traffic files reveals your IP address to the host. A route request reveals its start and destination, and repeated rerouting can reveal movement. The app says so before each one. It does not claim anonymity, and calculating a new route needs a connection.
 
 ## Architecture
 
 | Part | Language | Responsibility |
 |---|---|---|
-| `core/` | Rust, no third-party crates | Route requests and decoding, route comparison, saved journey validation, turn-by-turn guidance, Traffic Wales checks and matching, town and postcode search. No I/O and no clock: hosts pass bytes, positions and times. |
+| `core/` | Rust, no third-party crates | Route requests and decoding, route comparison, saved journey validation, turn-by-turn guidance, Welsh and Scottish traffic checks and matching, town and postcode search. No I/O and no clock: hosts pass bytes, positions and times. |
 | C ABI (`core/src/ffi.rs`) | Rust | One interface for every host: JSON byte slices in, owned JSON buffers out. |
 | `web/` | HTML, CSS and plain JavaScript | The web host: screen, consent dialogs, fetch, geolocation, local speech, Cache Storage and the offline service worker. It makes no routing or guidance decisions. |
 | Android and Apple hosts | Kotlin and Swift (planned) | The same core through JNI and C import, following the pattern Map Kit already ships, for background guidance, audio and storage. |
 
-Guidance follows a route with Map Kit's Rust track matcher. The core is a port of the planner's JavaScript (`journeyFor`, `prepareGuide`, `GuidanceCues`, `spokenTurn`, the Traffic Wales checks and town search), which remains the oracle: `scripts/conformance.mjs` replays the same journeys, thousands of noisy fixes, traffic snapshots and searches through both and requires them to agree.
+Guidance follows a route with Map Kit's Rust track matcher. The core is a port of the planner's JavaScript (`journeyFor`, `prepareGuide`, `GuidanceCues`, `spokenTurn`, the Traffic Wales checks and town search), which remains the oracle: `scripts/conformance.mjs` replays the same journeys, thousands of noisy fixes, traffic snapshots and searches through both and requires them to agree. Scottish reports have no planner counterpart yet; the core's unit tests and the journey check cover them.
 
 ## Commands
 
@@ -62,7 +62,7 @@ node navigation/scripts/build.mjs                                 # assemble nav
 
 ## Self-hosting
 
-The app expects a service with the planner's public paths: `api/route` (a Valhalla gateway such as `server/planner.mjs`), `traffic/wales-v1.json` and `postal/<AREA>.json.gz`. Set the base in `web/index.html`:
+The app expects a service with the planner's public paths: `api/route` (a Valhalla gateway such as `server/planner.mjs`), `traffic/wales-v1.json`, `traffic/scotland-v1.json` (from `server/scotland.py`) and `postal/<AREA>.json.gz`. Set the base in `web/index.html`:
 
 ```html
 <meta name="navigation-service" content="/rendezvous/" />

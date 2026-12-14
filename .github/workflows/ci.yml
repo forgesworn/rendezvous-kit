@@ -30,6 +30,9 @@ jobs:
       - run: cargo test --manifest-path footpath-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path itinerary-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path navigation/core/Cargo.toml --locked
+      - name: Check the Welsh and Scottish traffic importers
+        working-directory: server
+        run: python3 -m unittest traffic_test scotland_test
       - name: Check the navigation core against the planner
         run: |
           node navigation/scripts/conformance.mjs
