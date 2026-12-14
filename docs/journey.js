@@ -19,7 +19,7 @@ import {
 } from './approach.js'
 import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd, accessNote } from './guidance.js'
-import { arrivalBoard } from './arrival.js'
+import { arrivalBoard, duration } from './arrival.js'
 import { chooseMap, followMap } from './follow-map.js'
 import { mapChoices, downloadMap, mapLayer } from './route-map.js'
 import { readSavedJourney, saveJourney, forgetJourney } from './saved.js'
@@ -239,7 +239,7 @@ export function openJourney(
             itinerary.parts.length +
             ' · ' +
             part.name +
-            (stay ? ' · Stay ' + stay + ' min' : ''),
+            (stay ? ' · Stay ' + duration(stay) : ''),
           String(i),
         ),
       )
@@ -459,7 +459,7 @@ export function openJourney(
       ? spokenTurn(text, until, false)
       : spokenTurn(steps[index].speech || text, until, index === last, next, stopNumber)
     $('guide-left').textContent = distance(remaining) + ' left'
-    $('guide-time').textContent = 'About ' + Math.ceil(minutes) + ' min'
+    $('guide-time').textContent = 'About ' + duration(minutes)
     $('guide-progress').value = guide.track.lengthMetres - remaining
     $('guide-next').disabled = index === last
     if (between) spoken = text + '. ' + preferred(lane.lanes) + ' from the left. Check road signs.'
@@ -488,9 +488,9 @@ export function openJourney(
     const gaps = accessNote(remainingGaps(plan, [plan.startGap, plan.endGap]))
     const walks = walkingNotes(plan)
     if (walks) {
-      const minutes = Math.ceil(primary.times[0]) + walkingMinutes(plan)
+      const minutes = primary.times[0] + walkingMinutes(plan)
       const check = plan.mode === 'drive' ? 'Check parking and access.' : 'Check cycle parking and access.'
-      status(walks + ' · ' + minutes + ' min total. ' + (gaps || check))
+      status(walks + ' · ' + duration(minutes) + ' total. ' + (gaps || check))
     } else
       status(
         gaps ||
@@ -530,12 +530,12 @@ export function openJourney(
       select.hidden = !plan[key]
       remove.hidden = !onWalk || !plan[key]
       if (plan[key]) {
-        select.textContent = label + '\n' + walkTime(plan[key]) + ' min'
+        select.textContent = label + '\n' + duration(walkTime(plan[key]))
         select.setAttribute('aria-pressed', String(journey === plan[key]))
       }
     }
     $('guide-legs').hidden = live || !(plan.firstWalk || plan.walk)
-    $('guide-road').textContent = modes[plan.mode] + '\n' + Math.ceil(primary.times[0]) + ' min'
+    $('guide-road').textContent = modes[plan.mode] + '\n' + duration(primary.times[0])
     $('guide-road').setAttribute('aria-pressed', String(journey === plan))
     if (live) map.invalidateSize({ pan: false })
   }
@@ -862,7 +862,7 @@ export function openJourney(
     turnBanner()
     $('guide-index').hidden = false
     $('guide-distance').textContent = title
-    $('guide-index').textContent = stay ? 'Stay ' + stay + ' min' : ''
+    $('guide-index').textContent = stay ? 'Stay ' + duration(stay) : ''
     $('guide-turn').textContent = 'Next · ' + next.name
     $('guide-banner').scrollTop = 0
     status('Location stopped. Open the next leg when ready.')

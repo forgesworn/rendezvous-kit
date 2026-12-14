@@ -1,6 +1,13 @@
 import { schedule } from './lib/itinerary-kit.js'
 import { walkTime } from './approach.js'
 
+/** Display whole minutes for short journeys and hours with any remaining
+ * minutes for longer ones. Ignore rounding noise from adding step times. */
+export function duration(minutes) {
+  const n = Math.max(0, Math.ceil(minutes - 1e-9))
+  return n < 60 ? n + ' min' : Math.floor(n / 60) + ' h' + (n % 60 ? ' ' + (n % 60) + ' min' : '')
+}
+
 // Segments already checked by prepareGuide. A stored journey only has step
 // durations. Do this once per preview, independently of the number of fixes.
 function timing(part) {
@@ -64,13 +71,8 @@ function difference(finish, target) {
   const delta = (round(finish) - round(target)) / 60000
   if (!delta) return 'On time'
   const n = Math.abs(delta)
-  const duration =
-    n < 60
-      ? n + ' min'
-      : n < 1440
-        ? Math.floor(n / 60) + ' h' + (n % 60 ? ' ' + (n % 60) + ' min' : '')
-        : Math.floor(n / 1440) + ' d'
-  return duration + (delta > 0 ? ' late' : ' early')
+  const span = n < 1440 ? duration(n) : Math.floor(n / 1440) + ' d'
+  return span + (delta > 0 ? ' late' : ' early')
 }
 
 const $ = (id) => document.getElementById('guide-' + id)
@@ -122,7 +124,7 @@ export function arrivalBoard(parts, stays, index, target, signal) {
       li.append(name, at)
       if (stays[n]) {
         const pause = document.createElement('small')
-        pause.textContent = 'Stay ' + stays[n] + ' min · Leave ' + clock(now, times[i + 1][0])
+        pause.textContent = 'Stay ' + duration(stays[n]) + ' · Leave ' + clock(now, times[i + 1][0])
         li.append(pause)
       }
       return li
@@ -142,7 +144,7 @@ export function arrivalBoard(parts, stays, index, target, signal) {
     const leave = reached + delay
     const left = Math.max(0, Math.ceil((leave - now) / 60000))
     write($('left'), delay ? 'Leave ' + clock(now, leave) : 'No planned stay')
-    write($('time'), delay ? ' · ' + (left ? left + ' min left' : 'Stay complete') : '')
+    write($('time'), delay ? ' · ' + (left ? duration(left) + ' left' : 'Stay complete') : '')
     show(now, calculate(now, 'stop', 0, { reached }))
     const remaining = leave - now
     const wait = remaining > 0 ? ((remaining - 1) % 60000) + 1 : 60000 - ((now - 1000) % 60000)

@@ -1,3 +1,4 @@
+import { duration } from './arrival.js'
 import { timetableCredit, walkNotice } from './metro.js'
 import { accessGaps, accessNote, roadEnd } from './guidance.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
@@ -74,7 +75,9 @@ export const scheduledTime = (at, reference) =>
 function timetableNote(trip) {
   const wait = Math.floor(Math.round((trip.requiredMinutes - trip.durationMinutes) * 60000) / 60000)
   return (
-    'Arrive ' + scheduledTime(trip.arrival, trip.departure) + (wait > 0 ? ' · ' + wait + ' min early' : '')
+    'Arrive ' +
+    scheduledTime(trip.arrival, trip.departure) +
+    (wait > 0 ? ' · ' + duration(wait) + ' early' : '')
   )
 }
 
@@ -104,7 +107,7 @@ export function departures(points, times, routes, modes, colours, routed) {
     sub.textContent = [
       (route?.firstWalk ? 'Walk + ' : '') + modes[p.mode] + (route?.walk ? ' + walk' : ''),
       Number.isFinite(route?.distanceKm) ? distance(route.distanceKm + walkingKm(route)) : '',
-      minutes + ' min',
+      duration(minutes),
       schedule ? timetableNote(schedule) : transit ? 'No timetable' : '',
       walkingNotes(route),
       route && accessNote(remainingGaps(route, accessGaps(route))),
@@ -198,7 +201,7 @@ export function routeSteps(route, path, label, colour, focus, follow, stages) {
         scheduledTime(departure, timetable.departure) +
         '–' +
         scheduledTime(arrival, departure) +
-        (wait ? ' · ' + wait + ' min wait to board' : '')
+        (wait ? ' · ' + duration(wait) + ' wait to board' : '')
       instruction.append(timing)
       if (stage?.length) instruction.onclick = () => focus(stage, colour, instruction)
     }

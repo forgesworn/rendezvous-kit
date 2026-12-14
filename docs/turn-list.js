@@ -1,3 +1,4 @@
+import { duration } from './arrival.js'
 import { diagram, preferred } from './lanes.js'
 import { ManoeuvreType as turn } from './lib/index.js'
 import { turnSearch, signLines } from './turns.js'
@@ -145,7 +146,7 @@ export function turnList({ steps, guide, step, selectedLane, title, distance, ch
       const at = lane?.metres ?? guide.starts[i]
       const elapsed = Math.round(guide.times[0] - (lane?.minutes ?? guide.times[i]))
       const fromStart = browsing ? metres.format(at) + ' m' : distance(at)
-      const length = at === 0 ? 'Start' : fromStart + (elapsed > 0 ? ' · ' + elapsed + ' min' : '')
+      const length = at === 0 ? 'Start' : fromStart + (elapsed > 0 ? ' · ' + duration(elapsed) : '')
       const between = lane && !lane.atTurn
       const name = browsing ? 'Diagram ' + (n + 1) : 'Step ' + (i + 1)
       meta.append(node('b', '', name), node('span', '', length))
