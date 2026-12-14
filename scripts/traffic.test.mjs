@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { routeRequest } from '../server/limits.mjs'
 import { driveFetch } from '../docs/drive.js'
 import { home } from '../docs/places.js'
@@ -119,3 +120,27 @@ try {
   globalThis.fetch = original
 }
 console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')
+
+// The planner's Wales contract agrees with Traffic Kit's shared vectors:
+// the same snapshots are accepted or refused, and the same reports match.
+{
+  const vectors = JSON.parse(readFileSync(new URL('../traffic-kit/vectors.json', import.meta.url)))
+  const expand = (v) =>
+    Array.isArray(v) ? v.map(expand)
+    : v && typeof v === 'object' ? ('$repeat' in v ? Array(v.$repeat).fill(v.item) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)])))
+    : v
+  let checked = 0
+  for (const c of vectors.cases.filter((c) => c.source === 'wales')) {
+    const snapshot = expand(c.snapshot)
+    if (c.expect.error) {
+      assert.throws(() => parseBulletin(snapshot, c.now), c.name)
+    } else {
+      const bulletin = parseBulletin(snapshot, c.now)
+      assert.equal(bulletin.reports.length, c.expect.reports, c.name)
+      const titles = alertsNear(prepareTrack(vectors.routes[c.route]), bulletin.reports).map((hit) => hit.report.title)
+      assert.deepEqual(titles, c.expect.alerts, c.name)
+    }
+    checked++
+  }
+  assert.ok(checked >= 20)
+}

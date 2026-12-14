@@ -11,4 +11,12 @@ name = "forgesworn-navigation"
 version = "0.1.0"
 dependencies = [
  "forgesworn-map",
+ "forgesworn-traffic",
+]
+
+[[package]]
+name = "forgesworn-traffic"
+version = "0.1.0"
+dependencies = [
+ "forgesworn-map",
 ]

@@ -10,9 +10,10 @@ mod ffi;
 mod fold;
 pub mod geo;
 pub mod guide;
-pub mod json;
 pub mod places;
 pub mod route;
-pub mod traffic;
 
 pub use ffi::NavBuffer;
+/// The strict JSON reader and the traffic model come from Traffic Kit.
+pub use forgesworn_traffic as traffic;
+pub use forgesworn_traffic::json;

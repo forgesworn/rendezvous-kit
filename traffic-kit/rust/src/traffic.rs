@@ -30,6 +30,13 @@ impl Source {
             _ => None,
         }
     }
+    pub fn from_name(name: &str) -> Option<Source> {
+        match name {
+            "wales" => Some(Source::Wales),
+            "scotland" => Some(Source::Scotland),
+            _ => None,
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Source::Wales => "wales",
@@ -91,7 +98,7 @@ pub fn coverage(source: Source, path: &[[f64; 2]]) -> f64 {
     let (mut inside_m, mut total) = (0.0, 0.0);
     for pair in path.windows(2) {
         let ([a, b], [c, d]) = (pair[0], pair[1]);
-        let metres = crate::geo::distance(a, b, c, d);
+        let metres = crate::distance(a, b, c, d);
         total += metres;
         if source.covers((a + c) / 2.0, (b + d) / 2.0) {
             inside_m += metres;

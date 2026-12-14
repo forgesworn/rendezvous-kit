@@ -12,6 +12,7 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
 forgesworn-map = { path = "../../map-kit/rust" }
+forgesworn-traffic = { path = "../../traffic-kit/rust" }
 
 [profile.release]
 lto = true

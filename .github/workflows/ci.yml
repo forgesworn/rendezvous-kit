@@ -29,6 +29,7 @@ jobs:
       - run: cargo test --manifest-path map-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path footpath-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path itinerary-kit/rust/Cargo.toml --locked
+      - run: cargo test --manifest-path traffic-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path navigation/core/Cargo.toml --locked
       - name: Check the Welsh and Scottish traffic importers
         working-directory: server
