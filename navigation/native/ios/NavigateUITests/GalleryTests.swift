@@ -30,6 +30,8 @@ final class GalleryTests: XCTestCase {
         case "plan-error": return text("label CONTAINS 'Choose a destination'")
         case "routes-1", "routes-2", "routes-3", "routes-saved": return app.buttons["start"]
         case "plan-saved", "plan-offline-saved": return app.buttons["open-saved"]
+        case "routes-traffic": return app.buttons.containing(NSPredicate(format: "label CONTAINS 'report nearby'")).firstMatch
+        case "routes-traffic-stale": return text("label CONTAINS 'Welsh reports have expired'")
         case "delete-confirm": return app.alerts["Delete the saved route?"]
         case "guide-waiting": return text("label CONTAINS 'Waiting for your position'")
         case "guide-following": return text("identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")
@@ -76,7 +78,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,routes-1,routes-2,routes-3,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")

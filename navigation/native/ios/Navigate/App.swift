@@ -148,6 +148,10 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
     case "reroute":
         return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
                           facts: [("Sent to", Service.host), ("What is sent", "Your current position and the destination."), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
+    case "traffic":
+        return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),
+                                  ("On this device", "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.")], verb: "Check reports")
     case "save":
         // `arg` is the name of the route already saved, when there is one.
         return Disclosure(title: "Save for offline use", lede: "",

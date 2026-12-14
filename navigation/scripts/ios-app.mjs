@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, castle, metres, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 
@@ -85,6 +85,10 @@ if (check) {
     if (req.url === '/__saved') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(savedFile()))
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
     if (down) return req.socket.destroy()
+    // The two shared traffic files, as the planner serves them.
+    const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
+    if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       const [from] = JSON.parse(calls.at(-1).body).locations
       if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400 && ++reroutes === 1) return res.writeHead(503).end()
@@ -225,8 +229,20 @@ try {
 
   // What the service received: one route request carrying only the two
   // points, with no cookie, referrer or device detail in its headers.
-  const sent = calls.filter((c) => c.path.startsWith('/rendezvous/'))
-  assert.deepEqual(calls.map((c) => c.path), Array(3).fill('/rendezvous/api/route'), 'The routes and the two new routes asked for, nothing else')
+  const sent = calls.filter((c) => c.path === '/rendezvous/api/route')
+  assert.deepEqual(calls.map((c) => c.path).sort(), [
+    ...Array(2).fill('/rendezvous/traffic/scotland-v1.json'),
+    ...Array(2).fill('/rendezvous/traffic/wales-v1.json'),
+    ...Array(3).fill('/rendezvous/api/route'),
+  ].sort(), 'The routes, the two new routes asked for, and the two shared report files twice: nothing else')
+  // The report files are fetched with GET, no body, and the same fixed headers as a route request without its body.
+  for (const c of calls.filter((c) => c.path.includes('/traffic/'))) {
+    assert.equal(c.method, 'GET')
+    assert.equal(c.body, '')
+    const { host: h, ...fixed } = c.headers
+    assert.deepEqual(fixed, { 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }, 'Only fixed headers are sent')
+  }
+  console.log('  ok  the report files carry no body and only fixed headers')
   // The new route: from the last position to the route's end, by the same mode, with no alternatives.
   for (const asked of sent.slice(1).map((c) => JSON.parse(c.body))) {
     assert.deepEqual(Object.keys(asked.locations[0]).sort(), ['lat', 'lon'])

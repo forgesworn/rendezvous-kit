@@ -106,6 +106,40 @@ final class FlowTests: XCTestCase {
         XCUIDevice.shared.appearance = .light
         pass("one route request after consent; the routes stay in light and dark")
 
+        // Traffic reports: asked once a visit. Refusing sends nothing. After consent, exactly the two shared
+        // files are fetched, with no body and fixed headers; chips appear on the covered cards and the chosen
+        // route's reports are listed. Reports never change a time, an order or a reason.
+        let plain = (0..<options.count).map { options.element(boundBy: $0).label }
+        let beforeTraffic = try received().count
+        app.buttons["check-traffic"].tap()
+        wait(app.staticTexts["consent-title"], "the traffic consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Check traffic reports")
+        try shot("3-consent-traffic")
+        app.buttons["consent-no"].tap()
+        wait(text("Not checked. Routes are compared without reports."), "the refusal note")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try received().count, beforeTraffic, "Refusing the traffic check sends nothing")
+        app.buttons["check-traffic"].tap()
+        wait(app.staticTexts["consent-title"], "the traffic consent, asked again after a refusal")
+        XCTAssertEqual(try received().count, beforeTraffic, "Nothing is sent while the question is open")
+        app.buttons["consent-yes"].tap()
+        wait(app.buttons.containing(NSPredicate(format: "label ENDSWITH ', 1 report nearby'")).firstMatch, "the traffic chip on the first route")
+        wait(app.buttons.containing(NSPredicate(format: "label ENDSWITH ', No reports nearby'")).firstMatch, "the traffic chip on the second route")
+        let traffic = try received().dropFirst(beforeTraffic)
+        XCTAssertEqual(traffic.compactMap { $0["path"] as? String }.sorted(), ["/rendezvous/traffic/scotland-v1.json", "/rendezvous/traffic/wales-v1.json"], "Exactly the two shared files")
+        XCTAssertTrue(traffic.allSatisfy { $0["method"] as? String == "GET" && $0["body"] as? String == "" }, "GET, with no body")
+        for (i, was) in plain.enumerated() {
+            XCTAssertTrue(options.element(boundBy: i).label.hasPrefix(was + ", "), "A report changes no time, order or reason: \(options.element(boundBy: i).label)")
+        }
+        wait(text("Bute Street: lane closed for resurfacing"), "the chosen route's report")
+        try shot("3-routes-traffic")
+        // Checking again in the same visit asks nothing.
+        app.buttons["check-traffic"].tap()
+        let again = NSPredicate { _, _ in ((try? self.received().count) ?? 0) == beforeTraffic + 4 }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: again, object: nil)], timeout: 15), .completed, "Four traffic requests in all")
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "Asked once a visit")
+        pass("traffic: refusing sends nothing; after consent exactly the two shared files are fetched, with no body and fixed headers; chips and the chosen route's reports appear, and no time, order or reason changes")
+
         // Saving is asked about every time. Refusing writes and sends nothing; a save is kept out of
         // backups; saving again names what it replaces.
         let beforeSave = try received().count
@@ -247,8 +281,8 @@ final class FlowTests: XCTestCase {
         wait(text("is out of date"), "the old start refused")
         pass("a start from the device names its time and is refused once old")
 
-        XCTAssertEqual(try received().count, 1, "Following sent nothing")
-        pass("following sent nothing; one request in all")
+        XCTAssertEqual(try received().count, 7, "Following sent nothing: the routes, the two new routes, and the shared report files twice")
+        pass("following sent nothing; the only requests were the routes, the two new routes asked for, and the shared report files twice")
 
         // The saved route, on a cold start with the service refusing every request: nothing is asked of
         // the network, it opens, Start guides it, and Delete asks first.

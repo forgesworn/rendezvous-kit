@@ -103,7 +103,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         driveOptions.isHidden = trip.mode != "drive"
         find = primaryButton("Find routes") { [unowned self] in findRoutes() }
         find.accessibilityIdentifier = "find"
-        let note = label("Postcodes and routes are requested from \(Service.host) only after you agree, and each request shows \(Service.host) your IP address. No account, ads, analytics or tracking.", style: .footnote, quiet: true)
+        let note = label("Postcodes, routes and traffic reports are requested from \(Service.host) only after you agree, and each request shows \(Service.host) your IP address. No account, ads, analytics or tracking.", style: .footnote, quiet: true)
         note.accessibilityIdentifier = "privacy"
         for e in [toError, fromError] { e.textColor = Palette.danger; e.isHidden = true }
         let fromHeading = heading("From")
@@ -514,6 +514,7 @@ final class PrivacyController: UIViewController {
             "A postcode lookup sends only the area letters to \(host).",
             "Finding routes sends your start and destination to \(host). If you set the start with Use my location, that start is your position.",
             "A new route from where you are sends your current position and the destination.",
+            "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Every request shows \(host) your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
@@ -524,6 +525,7 @@ final class PrivacyController: UIViewController {
             "Town names and postcodes from GeoNames, CC BY 4.0.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
             "Land outline from Natural Earth (public domain).",
+            "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
             "App code is MIT licensed.",
         ])
         let content = stack(rows, spacing: 12)
@@ -558,6 +560,9 @@ final class PrivacyController: UIViewController {
 final class RouteCard: UIControl {
     private let mark = UIImageView()
     private let radius: CGFloat = 12
+    private let body = stack(spacing: 4)
+    private var trafficRow: UIView?
+    private var spoken = ""
 
     init(time: String, length: String, slower: String?, via: String?, reasons: [String], flags: [String], spoken: String, index: Int, count: Int, single: Bool, stacked: Bool) {
         super.init(frame: .zero)
@@ -582,7 +587,8 @@ final class RouteCard: UIControl {
             chips.addArrangedSubview(UIView())
             lines.append(chips)
         }
-        let body = stack(lines, spacing: 4)
+        for line in lines { body.addArrangedSubview(line) }
+        self.spoken = spoken
         let row = UIStackView(arrangedSubviews: single ? [body] : [mark, body])
         row.spacing = 12
         row.alignment = .top
@@ -599,6 +605,29 @@ final class RouteCard: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The traffic tag, always last in the card and in what it says. Made in place, so the card keeps VoiceOver's place.
+    func showTraffic(_ tag: String?, kind: String?) {
+        trafficRow?.removeFromSuperview()
+        trafficRow = nil
+        if let tag {
+            let text = label(tag, style: .subheadline)
+            let marks: [UIView] = kind.map { [ReportMark(kind: $0, size: 12)] } ?? []
+            let box = UIStackView(arrangedSubviews: marks + [text])
+            box.spacing = 6
+            box.alignment = .center
+            box.isLayoutMarginsRelativeArrangement = true
+            box.layoutMargins = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
+            box.layer.cornerRadius = 12
+            box.layer.borderWidth = 1
+            box.layer.borderColor = Palette.outline.resolvedColor(with: traitCollection).cgColor
+            // On its own line, left aligned, so a long tag wraps rather than pushing the card wider.
+            let line = UIStackView(arrangedSubviews: [box, UIView()])
+            body.addArrangedSubview(line)
+            trafficRow = line
+        }
+        accessibilityLabel = tag.map { spoken + ", " + $0 } ?? spoken
+    }
 
     private static func chip(_ text: String, filled: Bool) -> UIView {
         let l = label(text, style: .subheadline)
@@ -642,6 +671,13 @@ final class RoutesController: UIViewController {
     private let scroll = UIScrollView()
     private let bar = UIView()
     private var saveButton: UIButton!
+    /// Traffic: a heading, the check button, the note, and the chosen route's reports.
+    private let trafficBox = stack(spacing: 4)
+    private let trafficHeading = label("Traffic", style: .headline)
+    private var trafficButton: UIButton!
+    private let trafficNote = label("", style: .subheadline, quiet: true)
+    private let alerts = stack(spacing: 4)
+    private var observer: NSObjectProtocol?
     private var shape: Shape?
     private var mapHeight: NSLayoutConstraint!
     private var topPane: [NSLayoutConstraint] = []
@@ -664,9 +700,16 @@ final class RoutesController: UIViewController {
         let directions = label("Directions", style: .headline)
         directions.accessibilityTraits = .header
         let attribution = label("Routes © OpenStreetMap contributors", style: .footnote, quiet: true)
-        let content = stack([heading, supporting, statusLine, options, directions, steps, attribution], spacing: 8)
+        trafficHeading.accessibilityTraits = .header
+        trafficButton = plainButton("Check traffic reports") { [unowned self] in checkTraffic() }
+        trafficButton.accessibilityIdentifier = "check-traffic"
+        trafficNote.accessibilityIdentifier = "traffic-note"
+        for view in [trafficHeading, trafficButton!, trafficNote, alerts] { trafficBox.addArrangedSubview(view) }
+        let content = stack([heading, supporting, statusLine, options, trafficBox, directions, steps, attribution], spacing: 8)
         content.setCustomSpacing(12, after: statusLine)
         content.setCustomSpacing(24, after: options)
+        content.setCustomSpacing(24, after: trafficBox)
+        observer = NotificationCenter.default.addObserver(forName: Trip.trafficChanged, object: trip, queue: .main) { [weak self] _ in self?.updateTraffic() }
         let start = primaryButton("Start") { [unowned self] in start() }
         start.accessibilityIdentifier = "start"
         saveButton = secondaryButton("Save for offline") { [unowned self] in save() }
@@ -723,6 +766,10 @@ final class RoutesController: UIViewController {
         }
         makeOptions()
         render()
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     private var destination: String { trip.planTo?.name ?? "destination" }
@@ -840,6 +887,54 @@ final class RoutesController: UIViewController {
             row.isAccessibilityElement = true
             row.accessibilityLabel = leg.map { "\(text) \($0.replacingOccurrences(of: " m", with: " metres").replacingOccurrences(of: " km", with: " kilometres"))" } ?? text
             steps.addArrangedSubview(row)
+        }
+        updateTraffic()
+    }
+
+    /// Check the traffic reports: asked once a visit, and nothing is requested before the answer.
+    private func checkTraffic() {
+        ask(trip, "traffic", refused: { [weak self] in self?.trip.noteTraffic("Not checked. Routes are compared without reports.") }) { [unowned self] in
+            trip.checkTraffic()
+        }
+    }
+
+    /// The Traffic section, the cards' traffic tags, the chosen route's reports and their pins. A saved route says its reports are not kept.
+    private func updateTraffic() {
+        let saved = trip.opened != nil
+        trafficBox.isHidden = !(saved || trip.planMode == "drive")
+        trafficHeading.isHidden = saved
+        trafficButton.isHidden = saved
+        trafficButton.isEnabled = !trip.trafficBusy
+        trafficButton.configuration?.title = trip.traffic != nil ? "Check again" : "Check traffic reports"
+        trafficNote.text = saved ? "Saved route. Traffic reports are not stored with it." : trip.trafficNote
+        let now = trip.now()
+        let judged = trip.traffic?.judged
+        if !saved {
+            for (i, card) in cards.enumerated() {
+                let reports = judged.flatMap { i < $0.routes.count ? $0.routes[i] : nil } ?? []
+                let cover = judged.flatMap { i < $0.cover.count ? $0.cover[i] : nil }
+                card.showTraffic(judged == nil ? nil : reportTag(reports, cover, now: now), kind: reports.first?["kind"] as? String)
+            }
+        }
+        for row in alerts.arrangedSubviews { row.removeFromSuperview() }
+        let chosen = judged.flatMap { trip.selected < $0.routes.count ? $0.routes[trip.selected] : nil } ?? []
+        for r in chosen {
+            let kind = r["kind"] as? String ?? "event"
+            let head = reportLabel(r, now: now) + " · " + distance(r["metres"] as? Double ?? 0) + " along"
+            let text = reportText(r, now: now)
+            let lines = stack([label(head, style: .subheadline, bold: true), label(text, style: .subheadline)], spacing: 2)
+            let row = UIStackView(arrangedSubviews: [ReportMark(kind: kind, size: 14), lines])
+            row.spacing = 10
+            row.alignment = .top
+            row.isLayoutMarginsRelativeArrangement = true
+            row.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+            row.isAccessibilityElement = true
+            row.accessibilityLabel = head + ". " + text
+            alerts.addArrangedSubview(row)
+        }
+        map.data.pins = chosen.map { r in
+            let at = r["at"] as? [Double]
+            return (at?[0] ?? r["lat"] as? Double ?? 0, at?[1] ?? r["lon"] as? Double ?? 0, r["kind"] as? String ?? "event")
         }
     }
 
