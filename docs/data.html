@@ -153,6 +153,32 @@
         of the returned routes match, a suitable route may still exist. Clear trip resets your
         options. They stay out of group plans and invitations.
       </p>
+      <h2 id="road-reports">Road alerts and detours</h2>
+      <p>
+        After comparing road routes, choose Drive and Road alerts &amp; detours. For drives near Wales,
+        Check Welsh roads asks before downloading one file for the whole of Wales from dl.forgesworn.dev.
+        This reveals your IP and ordinary connection details. The route, search, stops and times stay on
+        your device during this check. The planner matches reports in memory and discards them when you
+        close the panel. Reports are excluded from saved journeys and offline installation.
+      </p>
+      <p>
+        Adapted from <a href="https://traffic.wales/rss" rel="noreferrer">Traffic Wales</a> © Crown copyright 2026.
+        Contains public sector information licensed under the
+        <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/" rel="noreferrer">Open Government Licence v3.0</a>.
+        Our server checks the public incidents, events and roadworks feeds every five minutes.
+        The time shown is the earlier feed timestamp. Reports expire after 20 minutes. We show reports
+        within 500 m of the selected drive, including planned works. Check the road, direction and times.
+        A reported window may include breaks. Locations are approximate and coverage is incomplete.
+        Journey times exclude traffic.
+      </p>
+      <p>
+        Mark a point on the route or choose a report to mark the nearest point on your drive.
+        Preview alternative uses a route already on this device when one clears the 150 m circle.
+        Find detour asks before sending both ends of that leg, driving options, the marked point and
+        your IP to the ForgeSworn router on Hetzner. The browser checks the returned road line against
+        the circle. This does not guarantee avoidance of a whole closure. Only Use detour changes your
+        trip. Replanning and rerouting may use the same road again.
+      </p>
       <h2>Walking to and from a road route</h2>
       <p>
         For gaps over 15 metres at either end of a drive or cycle, Open journey can offer Check first walk
@@ -286,7 +312,7 @@
       <h2>Optional services</h2>
       <p>
         The default map and town search run on this device. Street maps, postcode areas, venue tiles, map
-        downloads and road routes are separate choices. Our default server is dl.forgesworn.dev on Hetzner. It
+        downloads, road reports and road routes are separate choices. Our default server is dl.forgesworn.dev on Hetzner. It
         receives your IP and ordinary connection details. We run our own copy of the data and Valhalla. These
         requests do not go to another mapping company. Access logs are disabled for these services. The road
         gateway uses your IP in memory for a short-lived rate limit. This does not prevent network providers from seeing

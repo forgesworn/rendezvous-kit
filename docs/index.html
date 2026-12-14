@@ -30,6 +30,7 @@
     <link rel="stylesheet" href="journey.css" />
     <link rel="stylesheet" href="direct.css" />
     <link rel="stylesheet" href="along.css" />
+    <link rel="stylesheet" href="traffic.css" />
   </head>
   <body>
     <a class="skip" href="#planner">Skip to planner</a>
@@ -341,6 +342,7 @@
                 <p id="solo-status" role="status"></p>
                 <button id="get-routes" disabled>Compare road routes</button>
                 <button id="start-trip" hidden>Open journey</button>
+                <button id="road-alerts" aria-haspopup="dialog" hidden>Road alerts &amp; detours</button>
                 <button id="find-stop" hidden>Find stops along route</button>
                 <div id="solo-arrival" hidden>
                   <label for="solo-time">Arrive by · local time</label>
@@ -780,6 +782,59 @@
         <button id="drive-check">Preview drive</button>
         <button id="drive-back" hidden>Back</button>
         <button id="drive-use" hidden>Use this drive</button>
+      </div>
+    </dialog>
+    <dialog id="traffic" aria-labelledby="traffic-title">
+      <div class="traffic-head">
+        <h2 id="traffic-title">Road alerts &amp; detours</h2>
+        <button id="traffic-close" aria-label="Close road alerts" autofocus>×</button>
+      </div>
+      <div class="traffic-view">
+        <div id="traffic-map" aria-label="Current drive and area to avoid"></div>
+        <button id="traffic-fit">Whole leg</button>
+        <a href="https://openstreetmap.org/copyright" rel="noreferrer">© OpenStreetMap contributors</a>
+      </div>
+      <div id="traffic-body">
+        <select id="traffic-leg" aria-label="Driving leg"></select>
+        <div class="traffic-summary">
+          <small>Current drive</small>
+          <strong id="traffic-current"></strong>
+          <button id="traffic-undo" hidden>Undo detour</button>
+        </div>
+        <section id="traffic-pick">
+          <h3>Avoid a stretch of road</h3>
+          <p>Tap the route or move the slider to mark a 150 m radius. Zoom in to check the location.</p>
+          <label for="traffic-slider" id="traffic-position">Choose a point</label>
+          <input type="range" id="traffic-slider" min="0" max="1000" step="1" />
+          <div id="traffic-wales">
+            <h3>Welsh road reports</h3>
+            <p>Incidents, events and planned works within 500 m of this leg. Check dates and direction. Coverage is partial.</p>
+            <button id="traffic-refresh">Check Welsh roads</button>
+            <p id="traffic-status" role="status"></p>
+            <div id="traffic-credit"></div>
+            <div id="traffic-results"></div>
+          </div>
+        </section>
+        <section id="traffic-preview" hidden>
+          <div class="traffic-summary">
+            <small>Proposed drive</small>
+            <strong id="traffic-next"></strong>
+            <b id="traffic-change"></b>
+          </div>
+          <p id="traffic-notes"></p>
+          <p>Green shows the detour. Dashes show the current drive. The red circle marks the area to avoid.</p>
+          <p>For this leg only. Replanning or rerouting may use the area again. Check any connecting walks.</p>
+          <div id="traffic-proposal"></div>
+        </section>
+      </div>
+      <div class="traffic-actions">
+        <p id="traffic-info" role="status"></p>
+        <div>
+          <button id="traffic-local" hidden>Preview alternative</button>
+          <button id="traffic-check">Find detour</button>
+          <button id="traffic-back" hidden>Back</button>
+          <button id="traffic-use" hidden>Use detour</button>
+        </div>
       </div>
     </dialog>
     <dialog id="along" aria-labelledby="along-title">

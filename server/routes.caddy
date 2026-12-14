@@ -49,6 +49,10 @@ handle_path /rendezvous/* {
 			root * /opt/bulk/rendezvous
 			file_server
 		}
+		handle /traffic/wales-v1.json {
+			root * /opt/bulk/rendezvous
+			file_server
+		}
 		handle /map.json {
 			root * /opt/bulk/rendezvous
 			file_server

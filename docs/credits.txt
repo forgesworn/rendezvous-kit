@@ -68,3 +68,8 @@ Machine-readable derived network https://dl.forgesworn.dev/rendezvous/timetable/
 Footpath Kit code is MIT licensed. See map/LICENSE.
 
 Itinerary Kit code is MIT licensed. See map/LICENSE.
+
+Optional Welsh road reports adapted from Traffic Wales © Crown copyright 2026.
+https://traffic.wales/rss
+Contains public sector information licensed under the Open Government Licence v3.0.
+https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
