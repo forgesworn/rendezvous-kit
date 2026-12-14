@@ -19,6 +19,23 @@ try {
       reducedMotion: 'reduce',
     })
     const page = await context.newPage()
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'geolocation', {
+        value: {
+          watchPosition(fix) {
+            window.sendLegPosition = () =>
+              fix({
+                timestamp: Date.now(),
+                coords: { latitude: 51.51, longitude: -0.12, accuracy: 4 },
+              })
+            return 1
+          },
+          clearWatch() {
+            delete window.sendLegPosition
+          },
+        },
+      })
+    })
     const errors = [],
       calls = [],
       unexpected = []
@@ -209,6 +226,13 @@ try {
         'Landscape guidance controls are cut off',
       )
     if (width === 1280) {
+      await page.clock.setFixedTime(new Date('2026-12-16T09:35:00Z'))
+      await click('guide-start')
+      await accept()
+      await page.waitForFunction(() => typeof window.sendLegPosition === 'function')
+      await page.evaluate(() => window.sendLegPosition())
+      assert.match(await el('guide-estimate').innerText(), /09:40.*09:55.*5 min early/s)
+      await click('guide-stop')
       await click('guide-save')
       assert.match(await el('disclosure').textContent(), /3 legs/)
       await accept()
@@ -256,6 +280,13 @@ try {
       await click('open-journey')
       await el('guide-part').waitFor()
       assert.equal(await el('guide-part').inputValue(), '1')
+      await click('guide-start')
+      await accept()
+      await page.waitForFunction(() => typeof window.sendLegPosition === 'function')
+      await page.evaluate(() => window.sendLegPosition())
+      assert.match(await el('guide-estimate').innerText(), /09:40.*09:55/s)
+      assert.equal(await el('guide-delta').textContent(), '', 'The deadline stays out of saved journeys')
+      await click('guide-stop')
       await el('guide-part').selectOption('0')
       await el('guide-turn').filter({ hasText: 'South Street' }).waitFor()
       await click('guide-close')

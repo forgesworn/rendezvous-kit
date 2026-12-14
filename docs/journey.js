@@ -15,6 +15,7 @@ import {
 } from './approach.js'
 import { recoverySession, router, routerAvailable } from './recovery.js'
 import { prepareGuide, roadEnd, accessNote } from './guidance.js'
+import { arrivalBoard } from './arrival.js'
 import { tilePlan, downloadMap, mapLayer } from './route-map.js'
 import { readSavedJourney, saveJourney, forgetJourney } from './saved.js'
 import { tileAt } from './map/index.js'
@@ -25,6 +26,7 @@ const distance = (m) => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(
 const modes = { walk: 'Walk', drive: 'Drive', cycle: 'Cycle' }
 const buttonIds = [
   'guide-start',
+  'guide-continue',
   'guide-stop',
   'guide-prev',
   'guide-next',
@@ -154,7 +156,7 @@ function streetLabels(map, shape, steps, arrows) {
 // Restore the complete trip before making any part available. Switching legs
 // closes the old map and stops location tracking before the next preview.
 /** Open a chosen leg with the rest of the selected itinerary available offline. */
-export function openItinerary(record, area, { points, onPart, tiles, layer } = {}) {
+export function openItinerary(record, area, { points, onPart, tiles, layer, arriveBy } = {}) {
   const { parts, stays, index } = record
   if (
     record.version !== 2 ||
@@ -181,6 +183,7 @@ export function openItinerary(record, area, { points, onPart, tiles, layer } = {
       tiles,
       layer,
       itinerary,
+      arriveBy,
       preview,
       origin: points?.[i],
       destination: points?.[i + 1],
@@ -199,7 +202,7 @@ export function openItinerary(record, area, { points, onPart, tiles, layer } = {
 export function openJourney(
   plan,
   area,
-  { origin, destination, onWalk, tiles, layer, itinerary, preview: previewPart } = {},
+  { origin, destination, onWalk, tiles, layer, itinerary, preview: previewPart, arriveBy } = {},
 ) {
   const primary = prepareGuide(plan)
   const { name } = plan
@@ -243,6 +246,15 @@ export function openJourney(
   }
   const session = new AbortController()
   const { signal } = session
+  const board = arrivalBoard(
+    itinerary ? [...itinerary.parts] : [plan],
+    itinerary?.stays ?? [],
+    itinerary?.index ?? 0,
+    arriveBy,
+    signal,
+  )
+  const onward = $('guide-continue')
+  const hasNext = itinerary && itinerary.index + 1 < itinerary.parts.length
   const status = (text) => ($('guide-status').textContent = text)
   let includesFerry = false,
     remoteRoute = false
@@ -299,7 +311,20 @@ export function openJourney(
     here,
     nearest,
     sessionNumber = 0
+  // The expanded arrival list changes the space available for the map.
+  // Keep the current centre, including any deliberate pan by the traveller.
+  let nextShape
+  const resize = new ResizeObserver(() => {
+    if (!signal.aborted && dialog.open) {
+      map.invalidateSize()
+      if (nextShape) frame(nextShape)
+    }
+  })
+  resize.observe($('guide-map'))
+  signal.addEventListener('abort', () => resize.disconnect(), { once: true })
   function draw(next, prepared) {
+    nextShape = undefined
+    routeLine.getElement()?.classList.remove('guide-onward')
     guide = prepared
     guide.reset()
     cues.reset()
@@ -351,12 +376,15 @@ export function openJourney(
     $('guide-index').textContent =
       until == null ? 'of ' + steps.length : 'Step ' + (index + 1) + ' of ' + steps.length
     const short = index === last && (journey === plan.firstWalk || original.endGap || guide.endGap)
+    const stopNumber = hasNext ? itinerary.index + 1 : undefined
     const text = short
       ? endNote(guide !== original)
       : index === last && until !== null
-        ? until > 4
-          ? 'Arrive at ' + name
-          : 'Near the end of the route'
+        ? stopNumber
+          ? 'Stop ' + stopNumber + ' · ' + name
+          : until > 4
+            ? 'Arrive at ' + name
+            : 'Near the end of the route'
         : steps[index].text
     const next = until == null ? null : guide.nextTurn(index)
     const turnText = $('guide-turn')
@@ -374,7 +402,7 @@ export function openJourney(
     }
     spoken = short
       ? spokenTurn(text, until, false)
-      : spokenTurn(steps[index].speech || text, until, index === last, next)
+      : spokenTurn(steps[index].speech || text, until, index === last, next, stopNumber)
     $('guide-left').textContent = distance(remaining) + ' left'
     $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
     $('guide-progress').value = guide.track.lengthMetres - remaining
@@ -410,6 +438,8 @@ export function openJourney(
       plan.firstWalk || plan.walk
         ? 'Follow ' + (journey === plan ? 'road route' : 'walk')
         : 'Follow my location'
+    onward.hidden = true
+    onward.onclick = null
     $('guide-start').hidden = live
     $('guide-stop').hidden = !live
     $('guide-prev').hidden = $('guide-next').hidden = live
@@ -434,6 +464,7 @@ export function openJourney(
   }
   // Each leg owns its own track, prompts and permission to follow location.
   function stage(key) {
+    board.clear()
     voice.cancel()
     journey = key ? plan[key] : plan
     original = key ? prepared[key] : primary
@@ -453,6 +484,7 @@ export function openJourney(
       backdrop.routeMap()
     }
     onWalk(key, walk)
+    board.change(plan)
     stage(walk ? key : null)
   }
   const walks = [
@@ -480,6 +512,7 @@ export function openJourney(
     $('guide-cancel').hidden = !pending || !value
     for (const id of [
       'guide-start',
+      'guide-continue',
       'guide-save',
       'guide-detail',
       'guide-atlas',
@@ -625,6 +658,7 @@ export function openJourney(
     status('Request cancelled. Your route is unchanged.')
   }
   function stop() {
+    board.clear()
     voice.cancel()
     recovery?.end()
     recovery = undefined
@@ -661,15 +695,75 @@ export function openJourney(
   $('guide-centre').onclick = centre
   $('guide-fit').onclick = () => {
     detach()
-    frame(nearest && here ? [...shape, here] : shape)
+    frame(nextShape ?? (nearest && here ? [...shape, here] : shape))
   }
   function browse(index) {
+    if (!onward.hidden) {
+      if (nextShape) draw(journey, original)
+      board.clear()
+      controls(false)
+    }
     preview(index)
     voice.say(spoken)
   }
   $('guide-prev').onclick = () => browse(step - 1)
   $('guide-next').onclick = () => browse(step + 1)
   $('guide-stop').onclick = pause
+  function offerNext(label, action) {
+    $('guide-start').hidden = $('guide-atlas').hidden = $('guide-detail').hidden = true
+    onward.hidden = false
+    onward.textContent = label
+    onward.onclick = () => {
+      if (dialog.open && !signal.aborted && !document.hidden && !pending) action()
+    }
+    map.invalidateSize({ pan: false })
+  }
+  // Preview just the next selected leg. Keep the separate walks as separate
+  // shapes. A gap between stages must never look like a verified connection.
+  function showOnward(next) {
+    const paths = []
+    let lon = shape.at(-1)[1]
+    for (const stage of [next.firstWalk, next, next.walk]) {
+      if (!stage) continue
+      const path = []
+      for (const [lat, x] of stage.path) {
+        lon = unwrapLongitude(x, lon)
+        path.push([lat, lon])
+      }
+      paths.push(path)
+    }
+    nextShape = paths
+    casing.setLatLngs(paths)
+    routeLine.setLatLngs(paths)
+    routeLine.getElement()?.classList.add('guide-onward')
+    startPin.setLatLng(paths[0][0])
+    endPin.setLatLng(paths.at(-1).at(-1))
+    focus.setLatLngs([])
+    turn.remove()
+    arrows.clearLayers()
+    labels?.remove()
+    labels = streetLabels(map, paths[next.firstWalk ? 1 : 0], next.steps, arrows)
+    frame(paths)
+  }
+  function atStop() {
+    const i = itinerary.index
+    const next = itinerary.parts[i + 1]
+    const stay = itinerary.stays[i]
+    const title = 'Stop ' + (i + 1) + ' of ' + (itinerary.parts.length - 1)
+    $('guide-distance').textContent = title
+    $('guide-index').textContent = stay ? 'Stay ' + stay + ' min' : ''
+    $('guide-turn').textContent = 'Next · ' + next.name
+    $('guide-banner').scrollTop = 0
+    status('Location stopped. Open the next leg when ready.')
+    spoken = title + '. ' + (stay ? 'Planned stay ' + stay + ' minutes. ' : '') + 'Location stopped.'
+    voice.say(spoken)
+    board.rest()
+    offerNext('Next leg →', () => {
+      nextPart = i + 1
+      dialog.close()
+    })
+    showOnward(next)
+  }
   $('guide-start').onclick = async () => {
     if ($('guide-save').disabled) return
     if (!navigator.geolocation) return status('Location unavailable. You can step through the route.')
@@ -697,6 +791,7 @@ export function openJourney(
       focus.setLatLngs([])
       turn.remove()
       arrows.clearLayers()
+      board.clear()
       $('guide-distance').textContent = 'Paused'
       $('guide-time').textContent = $('guide-left').textContent = $('guide-index').textContent = ''
       status(text)
@@ -741,6 +836,11 @@ export function openJourney(
               : 'Road route ended. Location stopped.',
           )
           voice.say(note)
+          if (journey === plan.firstWalk) offerNext('Next · ' + modes[plan.mode], () => stage())
+          else if (journey.walk) offerNext('Next · Final walk', () => stage('walk'))
+          else if (hasNext) offerNext("I'm at the stop", atStop)
+        } else if (hasNext) {
+          atStop()
         } else {
           status('You have arrived. Location stopped.')
           voice.say('You have arrived.')
@@ -763,6 +863,8 @@ export function openJourney(
         recovery.clear()
         nearest = null
         showTurn(update.step, update.until, update.remaining, update.minutes)
+        const stage = journey === plan.firstWalk ? 'firstWalk' : journey === plan.walk ? 'walk' : 'road'
+        board.follow(stage, update.minutes, { ferry: includesFerry, gap: !!guide.endGap && !journey.walk })
         status((guide === original ? 'Following' : 'New route') + ' · Accuracy ±' + distance(accuracy))
       }
       if (cue.prompt) voice.say(spoken)
@@ -897,6 +999,7 @@ export function openJourney(
         'walk',
         'check-first',
         'check-walk',
+        'continue',
       ])
         $('guide-' + id).textContent = ''
       partMenu.onchange = null
