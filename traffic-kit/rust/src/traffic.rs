@@ -18,9 +18,13 @@ pub const SCOTLAND_NEAR_METRES: f64 = 75.;
 pub const GEOMETRY_METRES: f64 = 30.;
 /// Most parts and points one report's geometry may carry.
 pub const MAX_PARTS: usize = 16;
-pub const MAX_POINTS: usize = 64;
-/// Geometry is sampled at least this often when matched.
+pub const MAX_POINTS: usize = 128;
+/// Geometry is sampled at least this often when matched, up to
+/// MAX_SAMPLES points a report. Longer geometry is sampled more coarsely;
+/// a crossing is still found while the spacing stays within twice
+/// GEOMETRY_METRES, that is for geometry up to 300 km long.
 const SAMPLE_METRES: f64 = 10.;
+const MAX_SAMPLES: f64 = 5000.;
 const MAX_TIME: f64 = 9_007_199_254_740_991.;
 
 /// Where a snapshot comes from. Each has its own freshness policy.
@@ -361,8 +365,10 @@ pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
             if r.geometry.is_empty() {
                 return (centre.offset_metres <= near).then_some(Alert { report: i, metres: centre.metres, offset: centre.offset_metres });
             }
-            // Every geometry point is within `reach` of the centre, so none can be close enough.
-            if centre.offset_metres - r.reach > close {
+            // Every geometry point is within `reach` of the centre, so none can be
+            // close enough. The route measures offsets on a local flat map, not
+            // by haversine, so the bound is padded.
+            if centre.offset_metres - 1.01 * r.reach - 1. > close {
                 return None;
             }
             nearest(track, &r.geometry)
@@ -374,8 +380,11 @@ pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
     hits
 }
 
-/// The point of the geometry nearest the route, sampled every SAMPLE_METRES.
+/// The point of the geometry nearest the route, sampled every SAMPLE_METRES
+/// or, for long geometry, MAX_SAMPLES times in all.
 fn nearest(track: &Track, geometry: &[Vec<[f64; 2]>]) -> Option<forgesworn_map::track::TrackPosition> {
+    let length: f64 = geometry.iter().flat_map(|part| part.windows(2)).map(|p| crate::distance(p[0][0], p[0][1], p[1][0], p[1][1])).sum();
+    let spacing = SAMPLE_METRES.max(length / MAX_SAMPLES);
     let mut best: Option<forgesworn_map::track::TrackPosition> = None;
     let mut consider = |p: [f64; 2]| {
         if let Ok(at) = track.locate(p, None, 0.) {
@@ -385,10 +394,12 @@ fn nearest(track: &Track, geometry: &[Vec<[f64; 2]>]) -> Option<forgesworn_map::
         }
     };
     for part in geometry {
-        consider(part[0]);
+        if let Some(first) = part.first() {
+            consider(*first);
+        }
         for pair in part.windows(2) {
             let ([a, b], [c, d]) = (pair[0], pair[1]);
-            let steps = (crate::distance(a, b, c, d) / SAMPLE_METRES).ceil().clamp(1., 2000.) as usize;
+            let steps = (crate::distance(a, b, c, d) / spacing).ceil().clamp(1., MAX_SAMPLES) as usize;
             for k in 1..=steps {
                 let t = k as f64 / steps as f64;
                 consider([a + (c - a) * t, b + (d - b) * t]);

@@ -36,7 +36,7 @@ export interface TrafficReport {
   status?: string
   start?: number
   end?: number
-  /** Up to 16 parts and 64 points: each part a point, line or ring. */
+  /** Up to 16 parts and 128 points: each part a point, line or ring. */
   geometry?: [number, number][][]
 }
 export interface TrafficBulletin {

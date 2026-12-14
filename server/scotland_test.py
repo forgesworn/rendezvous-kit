@@ -195,22 +195,47 @@ class Scotland(unittest.TestCase):
 
     def test_geometry_is_bounded_and_converted(self):
         centre = (325600, 673950)
-        shape = geometry('LINESTRING (325500 673940, 325600 673950, 325700 673960)', centre)
+        point = grid_to_wgs84(*centre)
+        shape = geometry('LINESTRING (325500 673940, 325600 673950, 325700 673960)', centre, point)
         self.assertEqual(len(shape), 1)
         self.assertTrue(all(55.9 < lat < 56 and -3.3 < lon < -3.1 for lat, lon in shape[0]))
         self.assertTrue(all(round(v, 5) == v for p in shape[0] for v in p))
         # A long winding line is simplified to at most MAX_POINTS.
-        wiggle = ', '.join(f'{325000 + i} {673950 + (i % 7) * 3}' for i in range(0, 3000, 5))
-        long = geometry(f'LINESTRING ({wiggle})', centre)
+        wiggle = ', '.join(f'{325000 + i} {673950 + (i % 7) * 0.5}' for i in range(0, 3000, 5))
+        long = geometry(f'LINESTRING ({wiggle})', centre, point)
         self.assertLessEqual(sum(map(len, long)), MAX_POINTS)
         self.assertEqual(long[0][0], [round(v, 5) for v in grid_to_wgs84(325000, 673950)])
         # Too far from its centre, too many parts or unreadable: centre point only.
-        self.assertIsNone(geometry('LINESTRING (325600 673950, 345600 673950)', centre))
-        self.assertIsNone(geometry('MULTIPOINT (' + ', '.join(f'{325600 + i} 673950' for i in range(17)) + ')', centre))
-        self.assertIsNone(geometry('LINESTRING (oops)', centre))
+        self.assertIsNone(geometry('LINESTRING (325600 673950, 345600 673950)', centre, point))
+        self.assertIsNone(geometry('MULTIPOINT (' + ', '.join(f'{325600 + i} 673950' for i in range(17)) + ')', centre, point))
+        self.assertIsNone(geometry('LINESTRING (oops)', centre, point))
+        # More than 8 m of simplification would be needed: centre point only.
+        zigzag = ', '.join(f'{325000 + i * 20} {673950 + (i % 2) * 40}' for i in range(200))
+        self.assertIsNone(geometry(f'LINESTRING ({zigzag})', centre, point))
+
+    def test_geometry_that_disagrees_with_the_register_is_left_out(self):
+        point = grid_to_wgs84(325600, 673950)
+        # A placeholder centroid and geometry far from the row's own point.
+        self.assertIsNone(geometry('POINT (0 0)', (0, 0), point))
+        # A consistent centroid and line, but in the wrong town.
+        self.assertIsNone(geometry('LINESTRING (258400 666360, 258420 666370)', (258410, 666365), point))
+        # Easting and northing swapped.
+        self.assertIsNone(geometry('POINT (673950 325600)', (673950, 325600), point))
+        # Off the grid, absurd or non-finite values never raise.
+        for wkt, centroid in [('POINT (325600 99999999999)', (325600, 99999999999)), ('POINT (1' + '0' * 200 + ' 2)', (325600, 673950)),
+                              ('POINT (325600 673950)', (float('inf'), 673950)), ('POINT (-5 673950)', (325600, 673950))]:
+            self.assertIsNone(geometry(wkt, centroid, point), wkt[:40])
+
+    def test_a_placeholder_geometry_never_reaches_the_snapshot(self):
+        rows = [activity('A-ZERO', Latitude='55.95191', Longitude='-3.19940', GeometryCentroid='POINT (0 0)', GeometryFull='POINT (0 0)')]
+        data = snapshot(source(export(rows)), NOW)
+        self.assertEqual(len(data['reports']), 1)
+        self.assertNotIn('geometry', data['reports'][0])
 
     def test_reports_carry_their_geometry_when_the_register_gives_one(self):
-        rows = [activity('A-LINE', GeometryCentroid='POINT (325600 673950)', GeometryFull='LINESTRING (325500 673940, 325700 673960)'),
+        lat, lon = grid_to_wgs84(325600, 673950)
+        rows = [activity('A-LINE', Latitude=str(round(lat, 5)), Longitude=str(round(lon, 5)),
+                         GeometryCentroid='POINT (325600 673950)', GeometryFull='LINESTRING (325500 673940, 325700 673960)'),
                 activity('A-NONE', GeometryCentroid='', GeometryFull='')]
         reports = {r['id']: r for r in snapshot(source(export(rows)), NOW)['reports']}
         self.assertEqual(len(reports['A-LINE/1']['geometry'][0]), 2)
@@ -218,17 +243,23 @@ class Scotland(unittest.TestCase):
 
     def test_geometry_gives_way_to_the_size_limit(self):
         import scotland
-        line = [[55.95 + i / 1e5, -3.19] for i in range(64)]
-        data = {'version': 1, 'reports': [{'id': f'A{i}/1', 'geometry': [line]} for i in range(200)]
-                + [{'id': 'SMALL/1', 'geometry': [[[55.95, -3.19]]]}]}
-        full = len(encode(json.loads(json.dumps(data))))
+        # 100 long lines reaching 600 m, and 100 small outlines within 20 m of their point.
+        long = [[55.95 + i / 1e4, -3.19] for i in range(64)]
+        small = [[55.95 + i / 1e6, -3.19] for i in range(64)]
+        data = {'version': 1, 'reports': [{'id': f'L{i}/1', 'lat': 55.95, 'lon': -3.19, 'geometry': [long]} for i in range(100)]
+                + [{'id': f'S{i}/1', 'lat': 55.95, 'lon': -3.19, 'geometry': [small]} for i in range(100)]}
+        size = lambda d: len(json.dumps(d, ensure_ascii=False, separators=(',', ':')).encode())
+        full = size(data)
+        one = len(json.dumps([small], separators=(',', ':'))) + len(',"geometry":')
         old = scotland.MAX_BYTES
         try:
-            scotland.MAX_BYTES = full - 1000
+            # Room for all but ten small outlines: exactly ten small ones go, no long ones.
+            scotland.MAX_BYTES = full - 10 * one
             fitted = json.loads(encode(json.loads(json.dumps(data))))
-            self.assertLessEqual(len(json.dumps(fitted, ensure_ascii=False, separators=(',', ':'))), full - 1000)
-            kept = [r for r in fitted['reports'] if 'geometry' in r]
-            self.assertTrue(0 < len(kept) < 201 and any(r['id'] == 'SMALL/1' for r in kept))
+            dropped = [r['id'] for r in fitted['reports'] if 'geometry' not in r]
+            self.assertEqual(len(dropped), 10)
+            self.assertTrue(all(d.startswith('S') for d in dropped))
+            self.assertLessEqual(size(fitted), scotland.MAX_BYTES)
             scotland.MAX_BYTES = 100
             with self.assertRaises(ValueError):
                 encode(json.loads(json.dumps(data)))

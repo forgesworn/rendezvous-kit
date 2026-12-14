@@ -122,6 +122,48 @@ try {
 }
 console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')
 
+// A fresh copy of the module fetches the kit itself: once for concurrent
+// loads, never with credentials, and again after a failed or abandoned load.
+{
+  const fresh = await import('../docs/traffic-data.js?kit-fetch')
+  const wasm = readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url))
+  const original = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = async (url, options) => {
+      calls++
+      assert.ok(String(url).endsWith('/docs/traffic-kit/traffic.wasm'), String(url))
+      assert.equal(options.credentials, 'omit')
+      assert.equal(options.redirect, 'error')
+      assert.ok(options.signal)
+      return new Response('missing', { status: 404 })
+    }
+    await assert.rejects(fresh.loadTraffic(), /unavailable/)
+    globalThis.fetch = (url, options) =>
+      new Promise((resolve, reject) => {
+        calls++
+        options.signal.addEventListener('abort', () => reject(options.signal.reason))
+      })
+    const job = new AbortController()
+    const abandoned = fresh.loadTraffic(undefined, job.signal)
+    job.abort()
+    await assert.rejects(abandoned)
+    globalThis.fetch = async () => {
+      calls++
+      return new Response(wasm)
+    }
+    const [a, b] = await Promise.all([fresh.loadTraffic(), fresh.loadTraffic()])
+    assert.equal(a, b)
+    assert.equal(calls, 3)
+    assert.equal(await fresh.loadTraffic(), a)
+    assert.equal(calls, 3)
+    assert.equal(fresh.parseBulletin(data, now).reports.length, data.reports.length)
+  } finally {
+    globalThis.fetch = original
+  }
+  console.log('Traffic Kit loads once, without credentials, and retries after a failed or abandoned load')
+}
+
 // The planner reads Welsh snapshots through Traffic Kit and matches them with
 // Map Kit's track: check that path against the shared vectors.
 {

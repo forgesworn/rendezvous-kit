@@ -3,19 +3,33 @@ import { createTraffic } from './traffic-kit/index.js'
 
 const limit = 512 * 1024
 let kit = null
+let loading = null
 
 /**
- * Load Traffic Kit, which decides whether a snapshot is current and
- * complete. The page fetches its own copy; tests pass the bytes.
+ * Load Traffic Kit once, which decides whether a snapshot is current and
+ * complete. The page fetches its own copy; tests pass the bytes. A failed
+ * or abandoned load is forgotten, so the next request tries again.
  */
-export async function loadTraffic(bytes) {
-  if (!kit) {
-    const wasm =
-      bytes ??
-      new Uint8Array(await (await fetch(new URL('./traffic-kit/traffic.wasm', import.meta.url), { credentials: 'omit', redirect: 'error' })).arrayBuffer())
-    kit = await createTraffic(wasm)
-  }
-  return kit
+export function loadTraffic(bytes, signal) {
+  if (kit) return Promise.resolve(kit)
+  loading ??= (async () => {
+    let wasm = bytes
+    if (!wasm) {
+      const timeout = AbortSignal.timeout(12000)
+      const response = await fetch(new URL('./traffic-kit/traffic.wasm', import.meta.url), {
+        credentials: 'omit',
+        redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      })
+      if (!response.ok) throw Error('Traffic Kit is unavailable')
+      wasm = new Uint8Array(await response.arrayBuffer())
+    }
+    return (kit = await createTraffic(wasm))
+  })().catch((error) => {
+    loading = null
+    throw error
+  })
+  return loading
 }
 
 /**
@@ -51,7 +65,7 @@ export async function readBulletin(signal) {
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
-    await loadTraffic()
+    await loadTraffic(undefined, signal)
     return parseBulletin(text)
   } finally {
     await reader.cancel()

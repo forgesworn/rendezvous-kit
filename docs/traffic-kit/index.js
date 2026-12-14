@@ -54,8 +54,10 @@ export async function createTraffic(wasmBytes) {
      */
     match(source, snapshot, route, now) {
       const value = code(source, now)
-      const held = [put(snapshot), put(route)]
+      const held = []
       try {
+        held.push(put(snapshot))
+        held.push(put(route))
         return take(x.traffic_match(value, ...held[0], ...held[1], now))
       } finally {
         for (const [ptr, len] of held) x.traffic_dealloc(ptr, len)

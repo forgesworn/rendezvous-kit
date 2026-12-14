@@ -2,7 +2,8 @@
 
 Reads the Scottish Road Works Register open data export (OGL v3). No
 traveller input or queries reach the publisher. Only structured fields are
-kept: free-text descriptions, promoters and geometry are dropped.
+kept: free-text descriptions and promoters are dropped. Each works' own
+geometry is converted from British National Grid to WGS84 when it is usable.
 """
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -49,7 +50,7 @@ EFFECTS = {
 }
 ACTIVE = {'In Progress', 'Commenced'}
 PLANNED = {'Proposed', 'Advance Planning', 'Potential', 'Recorded'}  # any other status is left out
-csv.field_size_limit(MAX_CURRENT)  # full geometry columns are long; they are read and dropped
+csv.field_size_limit(MAX_CURRENT)  # full geometry columns are long
 CONTACT = re.compile(r'[@<>]|https?://|www\.|(?<![\d+])(?:0|\+44)(?:[ ()-]*\d){9,11}(?!\d)', re.I)
 WHEN = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,7})?Z')
 REFERENCE = re.compile(r'[A-Za-z0-9][A-Za-z0-9/. \\-]{2,39}')
@@ -96,7 +97,7 @@ def grid_to_osgb36(e, n):
     a, b = AIRY
     e2, k = 1 - b * b / (a * a), (a - b) / (a + b)
     lat, m = LAT0, 0.0
-    while True:
+    for _ in range(20):
         lat = (n - N0 - m) / (a * F0) + lat
         d, s = lat - LAT0, lat + LAT0
         m = b * F0 * ((1 + k + 1.25 * k**2 + 1.25 * k**3) * d
@@ -105,6 +106,8 @@ def grid_to_osgb36(e, n):
                       - 35 / 24 * k**3 * math.sin(3 * d) * math.cos(3 * s))
         if abs(n - N0 - m) < 1e-5:
             break
+    else:
+        raise ValueError('Grid conversion did not converge')
     sin, cos, tan = math.sin(lat), math.cos(lat), math.tan(lat)
     nu = a * F0 / math.sqrt(1 - e2 * sin * sin)
     rho = a * F0 * (1 - e2) / (1 - e2 * sin * sin) ** 1.5
@@ -151,8 +154,11 @@ GROUP = re.compile(r'\(([^()]*)\)')
 PAIR = re.compile(r'\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*')
 MAX_WKT = 1 << 20       # characters of one geometry
 MAX_PARTS = 16
-MAX_POINTS = 64         # across all parts of one report
+MAX_POINTS = 128        # across all parts of one report
 REACH = 10000           # metres from the centre point; beyond this the geometry is not trusted
+TOLERANCES = (1, 2, 4, 8)  # metres of simplification allowed before falling back to the centre point
+CENTRE_AGREES = 50      # metres between the register's centroid and its latitude and longitude
+GRID = (0, 700000, 0, 1250000)  # the National Grid's extent in metres
 
 
 def parts_of(wkt):
@@ -192,27 +198,54 @@ def simplify(points, tolerance):
     return [points[k] for k in sorted(keep)]
 
 
-def geometry(wkt, centre):
-    """WGS84 parts for a report, at most MAX_PARTS and MAX_POINTS, or None to match its centre point only."""
-    parts = []
-    for part in parts_of(wkt):
-        clean_part = [p for i, p in enumerate(part) if i == 0 or p != part[i - 1]]
-        parts.append(clean_part)
-    if not parts or len(parts) > MAX_PARTS:
-        return None
-    if any(math.hypot(x - centre[0], y - centre[1]) > REACH for part in parts for x, y in part):
-        return None
-    tolerance = 2.0
-    while sum(map(len, parts)) > MAX_POINTS:
-        parts = [simplify(p, tolerance) for p in parts]
-        tolerance *= 2
-        if tolerance > REACH:
+def on_grid(x, y):
+    return GRID[0] <= x <= GRID[1] and GRID[2] <= y <= GRID[3]
+
+
+def inside_scotland(lat, lon):
+    """The bounds every client reads reports within."""
+    return 54.5 <= lat <= 61 and -9 <= lon <= -0.5
+
+
+def metres_between(lat1, lon1, lat2, lon2):
+    """Haversine distance, as the client measures it."""
+    r = math.radians
+    a = math.sin(r(lat2 - lat1) / 2) ** 2 + math.cos(r(lat1)) * math.cos(r(lat2)) * math.sin(r(lon2 - lon1) / 2) ** 2
+    return 6371000 * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
+
+
+def geometry(wkt, centroid, point):
+    """WGS84 parts for a report, or None to match its centre point only.
+
+    The register's grid centroid must agree with its own latitude and
+    longitude (`point`), every point must lie on the grid, within REACH of
+    the centroid and, once converted, inside the bounds clients accept.
+    Simplification stops at TOLERANCES[-1] metres. Any failure leaves the
+    report with its point, never the row damaged.
+    """
+    try:
+        if not on_grid(*centroid) or metres_between(*grid_to_wgs84(*centroid), *point) > CENTRE_AGREES:
             return None
-    out = []
-    for part in parts:
-        points = [[round(v, 5) for v in grid_to_wgs84(x, y)] for x, y in part]
-        out.append([p for i, p in enumerate(points) if i == 0 or p != points[i - 1]])
-    return out
+        parts = [[p for i, p in enumerate(part) if i == 0 or p != part[i - 1]] for part in parts_of(wkt)]
+        if not parts or len(parts) > MAX_PARTS:
+            return None
+        if any(not on_grid(x, y) or math.hypot(x - centroid[0], y - centroid[1]) > REACH for part in parts for x, y in part):
+            return None
+        for tolerance in (0,) + TOLERANCES:
+            fitted = [simplify(p, tolerance) for p in parts] if tolerance else parts
+            if sum(map(len, fitted)) <= MAX_POINTS:
+                break
+        else:
+            return None
+        out = []
+        for part in fitted:
+            points = [[round(v, 5) for v in grid_to_wgs84(x, y)] for x, y in part]
+            if not all(inside_scotland(*p) for p in points):
+                return None
+            out.append([p for i, p in enumerate(points) if i == 0 or p != points[i - 1]])
+        return out
+    except (ValueError, ArithmeticError):
+        return None
 
 
 def moment(text):
@@ -266,7 +299,7 @@ def report(row, now):
         out['detail'] = detail
     # The works' own outline or line, when the register gives a usable one.
     centre = PAIR.fullmatch(row.get('GeometryCentroid', '').strip().removeprefix('POINT').strip(' ()'))
-    shape = geometry(row.get('GeometryFull', ''), (float(centre[1]), float(centre[2]))) if centre else None
+    shape = geometry(row.get('GeometryFull', ''), (float(centre[1]), float(centre[2])), (lat, lon)) if centre else None
     if shape:
         out['geometry'] = shape
     out.update(status='active' if status in ACTIVE else 'planned', start=start * 1000, end=end * 1000)
@@ -324,7 +357,13 @@ def encode(data):
     text = lambda: json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
     out = text()
     if len(out) > MAX_BYTES:
-        shaped = sorted((r for r in data['reports'] if 'geometry' in r), key=lambda r: -sum(map(len, r['geometry'])))
+        # Geometry that never strays far from its point gains nothing over the
+        # centre rule (75 m, against 30 m from the geometry), so it goes first.
+        # Then the largest go, which lose the most precision.
+        def reach(r):
+            return max(metres_between(r['lat'], r['lon'], *p) for part in r['geometry'] for p in part)
+        shaped = sorted((r for r in data['reports'] if 'geometry' in r),
+                        key=lambda r: (reach(r) > 45, -sum(map(len, r['geometry']))))
         excess = len(out) - MAX_BYTES
         for r in shaped:
             if excess <= 0:

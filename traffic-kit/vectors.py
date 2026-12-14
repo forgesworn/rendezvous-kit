@@ -116,14 +116,36 @@ parallel = [north(55.9514, -3.2023, 40 / k), north(55.9524, -3.1965, 40 / k)]
 case('scotland: works whose own line runs 40 m from the drive are not matched, though their centre is within 75 m', 'scotland',
      scotland([sr('Rose Street, Edinburgh: lane closure', north(*mid, 40 / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[parallel])]),
      {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': [], 'coverage': 1}, 'edinburgh')
+for metres, matched in [(27, True), (33, False)]:
+    line = [north(55.9514, -3.2023, metres / k), north(55.9524, -3.1965, metres / k)]
+    case(f'scotland: works whose own line runs {metres} m from the drive are {"matched" if matched else "not matched"}', 'scotland',
+         scotland([sr('Rose Street, Edinburgh: lane closure', north(*mid, metres / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[line])]),
+         {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Rose Street, Edinburgh: lane closure'] if matched else [], 'coverage': 1}, 'edinburgh')
+# Between points: each of these lines meets the drive only between points
+# that are themselves 140 m or more away, so only sampling along them finds it.
+crossing = [north(*mid, 150), north(*mid, -150)]
+case('scotland: a closed road crossing the drive is matched between its far-apart points', 'scotland',
+     scotland([sr('Hanover Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[crossing])]),
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Hanover Street, Edinburgh: road closed'], 'coverage': 1}, 'edinburgh')
+case('scotland: works are matched when only their second part meets the drive', 'scotland',
+     scotland([sr('Frederick Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 500), north(*mid, 600)], crossing])]),
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Frederick Street, Edinburgh: road closed'], 'coverage': 1}, 'edinburgh')
+case('scotland: works are not matched when none of their parts comes near the drive', 'scotland',
+     scotland([sr('Frederick Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 500), north(*mid, 600)], [north(*mid, 150), north(*mid, 140)]])]),
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': [], 'coverage': 1}, 'edinburgh')
+ring_ends = [[55.9514, -3.2023], [55.9524, -3.1965]]
+ring = [north(*ring_ends[0], -150 / k), north(*ring_ends[1], -150 / k), north(*ring_ends[1], 150 / k), north(*ring_ends[0], 150 / k), north(*ring_ends[0], -150 / k)]
+case('scotland: an outline the drive passes through is matched where the drive crosses its edge', 'scotland',
+     scotland([sr('Princes Street Gardens, Edinburgh: works area', north(*mid, 150 / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[ring])]),
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Princes Street Gardens, Edinburgh: works area'], 'coverage': 1}, 'edinburgh')
 case('scotland: point works 20 m from the drive are matched', 'scotland',
      scotland([sr('Princes Street, Edinburgh: lane closure', north(*mid, 20 / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[[north(*mid, 20 / k)]])]),
      {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Princes Street, Edinburgh: lane closure'], 'coverage': 1}, 'edinburgh')
-case('scotland: geometry of 64 points is accepted', 'scotland',
-     scotland([sr('Many', near60, NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 200 + i) for i in range(64)]])]),
+case('scotland: geometry of 128 points is accepted', 'scotland',
+     scotland([sr('Many', near60, NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 200 + i) for i in range(128)]])]),
      {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': [], 'coverage': 1}, 'edinburgh')
-case('scotland: geometry of 65 points refuses the snapshot', 'scotland',
-     scotland([sr('Too many', near60, NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 200 + i) for i in range(33)], [north(*mid, 300 + i) for i in range(32)]])]), NOSCOT, 'edinburgh')
+case('scotland: geometry of 129 points refuses the snapshot', 'scotland',
+     scotland([sr('Too many', near60, NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 200 + i) for i in range(65)], [north(*mid, 400 + i) for i in range(64)]])]), NOSCOT, 'edinburgh')
 case('scotland: geometry of 17 parts refuses the snapshot', 'scotland',
      scotland([sr('Parts', near60, NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 200 + i)] for i in range(17)])]), NOSCOT, 'edinburgh')
 case('scotland: an empty geometry part refuses the snapshot', 'scotland',
