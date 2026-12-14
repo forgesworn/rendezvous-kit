@@ -35,6 +35,8 @@ final class GalleryTests: XCTestCase {
         case "guide-roundabout": return text("identifier == 'turn-text' AND label CONTAINS '2nd exit'")
         case "guide-uncertain": return text("label CONTAINS 'Position unclear'")
         case "guide-away": return text("label == 'Off route'")
+        case "guide-rerouting": return app.buttons["Finding a new route…"]
+        case "guide-rerouted": return text("label CONTAINS 'New route ready'")
         case "guide-arrived", "guide-arrived-gap": return text("label == 'Arrived'")
         default: return app.staticTexts["consent-title"]
         }
@@ -72,7 +74,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-error,consent-route,consent-follow,consent-postcode,consent-location,routes-1,routes-2,routes-3,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-error,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,routes-1,routes-2,routes-3,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")

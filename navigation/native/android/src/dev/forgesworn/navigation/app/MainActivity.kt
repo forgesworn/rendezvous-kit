@@ -88,6 +88,7 @@ class MainActivity : Activity() {
     private lateinit var guideStatus: TextView
     private lateinit var voiceSwitch: Switch
     private lateinit var stopButton: Button
+    private lateinit var rerouteButton: Button
     private lateinit var guideMap: RouteMapView
     private lateinit var tripBox: View
 
@@ -709,7 +710,8 @@ class MainActivity : Activity() {
                 cornerRadii = if (sideBySide) floatArrayOf(0f, 0f, corners, corners, corners, corners, 0f, 0f) else floatArrayOf(0f, 0f, 0f, 0f, corners, corners, corners, corners)
             }
             clipToOutline = true
-            addView(inner)
+            // Side by side the panel fills the height, and the caution band keeps to its bottom edge.
+            addView(inner, LinearLayout.LayoutParams(MATCH, if (sideBySide) 0 else ViewGroup.LayoutParams.WRAP_CONTENT, if (sideBySide) 1f else 0f))
             // Beside a cutout the band still runs to the screen edge, through the panel's inset.
             clipToPadding = false
             addView(caution, LinearLayout.LayoutParams(MATCH, dp(6)).apply { if (sideBySide) marginStart = -insets[0] })
@@ -745,6 +747,12 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setOnClickListener { stop() }
         }
+        // Off route only, and asked about every time: it sends the current position.
+        rerouteButton = styled(Button(this).also { it.text = "New route from here" }, "guide_action", null, "guide_on_action", 56).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            visibility = View.GONE
+            setOnClickListener { reroute() }
+        }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -756,13 +764,17 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(side, dp(12), side, if (bigText) 0 else dp(16))
+            // Portrait puts the new-route button above the trip; side by side, below it.
+            if (!bigText && !sideBySide) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { bottomMargin = dp(12) })
             addView(tripBox)
+            if (!bigText && sideBySide) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(12) })
             if (!bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         val pinnedControls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(col("guide_canvas"))
             setPadding(side, dp(8), side, dp(16))
+            if (bigText) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
             if (bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val mapBox = FrameLayout(this).apply {
@@ -884,6 +896,9 @@ class MainActivity : Activity() {
         if (eta.text.toString() != line.toString()) eta.text = line
         remaining.update(g.remaining)
         stopButton.update(if (arrived) "Done" else "Stop")
+        rerouteButton.visibility = if (g.away && v.following) View.VISIBLE else View.GONE
+        rerouteButton.isEnabled = !v.rerouting
+        rerouteButton.update(if (v.rerouting) "Finding a new route…" else "New route from here")
         quiet = true
         voiceSwitch.isChecked = v.voiceState == "on"
         quiet = false
@@ -949,8 +964,9 @@ class MainActivity : Activity() {
         for (line in listOf(
             "A postcode lookup sends only the area letters to ${Service.host}.",
             "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
+            "A new route from where you are sends your current position and the destination.",
             "Every request shows ${Service.host} your IP address.",
-            "While you follow a route, this app does not send your position. Location stops when you arrive or press Stop.",
+            "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
         )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
         c.addView(section("Data"))
         for (line in listOf(
@@ -1088,13 +1104,23 @@ class MainActivity : Activity() {
             "Follow with your location",
             "Your position guides you turn by turn.",
             listOf(
-                "On this device" to "This app does not send your position while you follow the route.",
+                "On this device" to "This app does not send your position while you follow the route. Asking for a new route sends it, and you are asked first.",
                 "Positioning" to "Navigate asks only for satellite positioning, not Wi-Fi or mobile-network location. Your phone may still download satellite assistance data.",
                 "In the background" to "Guidance continues if you switch apps or lock the screen. A notification shows the next turn and a Stop button. Connected watches and apps with notification access can read it. " +
                     "With notifications off, guidance pauses while the app is out of sight.",
                 "Stops" to "When you arrive or press Stop, or close the app from recent apps.",
             ) + (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
             "Start guidance",
+        )
+        "reroute" -> Disclosure(
+            "New route from here",
+            "A new route is calculated on the server.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Your current position and the destination.",
+                "The server sees" to "Your IP address and where you are now.",
+            ),
+            "Find new route",
         )
         else -> error(kind)
     }
@@ -1121,14 +1147,30 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Explain each kind of disclosure before its first use in this visit. */
+    /**
+     * Explain each kind of disclosure before its first use in this visit. A
+     * new route is asked about every time, so its answer is never kept.
+     */
     private fun ask(kind: String, arg: String? = null, then: () -> Unit) {
         val key = if (kind == "postcode") "$kind:$arg" else kind
-        if (key in v.allowed) return then()
+        val everyTime = kind in EVERY_TIME
+        if (!everyTime && key in v.allowed) return then()
         showConsent(kind, arg, yes = {
-            v.allowed.add(key)
+            if (!everyTime) v.allowed.add(key)
             then()
         }, no = { refused(kind) })
+    }
+
+    /** Off route, ask for a new route from the last position; never sent unasked. */
+    private fun reroute() {
+        if (v.rerouteRequest() == null) return
+        ask("reroute") {
+            // The position may have moved, or aged, while the question was open.
+            val req = v.rerouteRequest() ?: return@ask run {
+                if (v.following && v.guide.away) { v.guide.status = "Waiting for a fresh position."; renderGuide() }
+            }
+            v.reroute(req)
+        }
     }
 
     private fun refused(kind: String) {
@@ -1312,5 +1354,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        /** Disclosures asked about every time, whose answer is never kept. */
+        val EVERY_TIME = setOf("reroute", "save")
     }
 }

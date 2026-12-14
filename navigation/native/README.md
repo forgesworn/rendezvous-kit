@@ -66,16 +66,17 @@ The device step needs `ANDROID_SERIAL` and touches only that device. It runs und
 4. One route request, only after consent, carries only the two points, and every header is pinned to a fixed value.
 5. Guidance asks for consent and then permission, and follows positions through the turns while the screen is rebuilt twice, with one location request from the satellite provider throughout.
 6. With notifications refused, leaving the app removes the location request and returning resumes guidance; after a long absence the paused guidance ends and consent is asked again.
-7. Arrival removes the location request, and rebuilding the screen afterwards does not start it again.
-8. With notifications allowed, leaving the app keeps one location request, and the notification follows the drive. Its Stop removes the request and the notification.
-9. A long absence asks for consent again, and a start from the device's position is refused once old. The check builds with seconds for both time limits.
-10. Following sends nothing to the service.
+7. Off route, "New route from here" is asked about every time. Refusing sends nothing; a failed request keeps guidance and the one location request running, and its message stays over the next position; the new route starts from the last position and ends at the route's end, by the same mode, with no alternatives.
+8. Arrival removes the location request, and rebuilding the screen afterwards does not start it again.
+9. With notifications allowed, leaving the app keeps one location request, and the notification follows the drive. Guiding out of sight for longer than the idle limit is not an absence: the notification opens guidance still running, with no new consent. Arrival out of sight removes the request and the notification, as does the notification's Stop.
+10. A long absence asks for consent again, and a start from the device's position is refused once old. The check builds with seconds for both time limits.
+11. Following sends nothing to the service: the only requests are the routes and the new routes asked for.
 
-Steps 5 to 9 read the system's location log, counting every request this install opened and closed, listener by listener.
+Steps 5 to 10 read the system's location log, counting every request this install opened and closed, listener by listener.
 
 The check sees what reaches the mocked service and what the system's location log records; it does not watch the emulator's other network traffic. Removing the stop on arrival, or letting a rebuild restart location after arrival, makes it fail. It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
 
-Not yet: the map, traffic reports, saving a route for offline use, a new route from the current position, checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
+Not yet: a base map (the route is drawn on a plain canvas), traffic reports, saving a route for offline use, checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
 
 ## iOS app
 
@@ -93,10 +94,12 @@ Not yet: the map, traffic reports, saving a route for offline use, a new route f
 2. Typed coordinates are matched on the device.
 3. One route request, only after consent, offering both routes, in light and dark.
 4. Guidance asks for consent and then permission, and follows simulated positions through the turns.
-5. Guidance carries on in the background: the rest of the drive is simulated with the app out of sight, and it has arrived on return. Arrival needs two fixes at the end, which a paused app would not get.
-6. Arrival shows that location has stopped. This is the app's own state: unlike Android, the check has no system record of location requests to read.
-7. A long absence asks for consent again, and a start from the device's position is refused once old. The check builds with seconds for both time limits.
-8. Following sends nothing.
-9. The request carries only the two points, and every header is pinned to a fixed value. The check counts only requests that reach the mocked service.
+5. Guiding out of sight for longer than the idle limit is not an absence: the app returns to guidance still running, with no new consent.
+6. Off route, "New route from here" is asked about every time. Refusing sends nothing, a failed request keeps guidance going and its message stays over the next position, and the new route replaces the old one.
+7. Guidance carries on in the background: the rest of the drive, on the new route, is simulated with the app out of sight, and it has arrived on return. Arrival needs two fixes at the end, which a paused app would not get.
+8. Arrival shows that location has stopped. This is the app's own state: unlike Android, the check has no system record of location requests to read.
+9. A long absence asks for consent again, and a start from the device's position is refused once old. The check builds with seconds for both time limits.
+10. Following sends nothing: the only requests are the routes and the two new routes asked for, each carrying only the last position and the route's end.
+11. The route request carries only the two points, and every header is pinned to a fixed value. The check counts only requests that reach the mocked service.
 
-It passes on an iOS 26.5 simulator (iPhone 17). Not yet: a device, VoiceOver, the map and the other features missing from Android.
+Steps 1 to 5 and 7 to 11 have passed on an iOS 26.5 simulator (iPhone 17); step 6 has not yet run there. Not yet: a device, VoiceOver, a base map and the other features missing from Android.

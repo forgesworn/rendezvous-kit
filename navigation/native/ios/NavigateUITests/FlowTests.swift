@@ -130,6 +130,35 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["consent-title"].exists, "No consent asked again")
         pass("guiding out of sight past the idle limit is not an absence")
 
+        // Off route, a new route is offered and asked about every time.
+        // Refusing sends nothing; a failure keeps guidance going; the answer
+        // replaces the route. The mock fails the first new route it is asked for.
+        for point in track["away"] ?? [] { fix(point) }
+        wait(app.staticTexts["Off route"], "off route")
+        let offer = app.buttons["reroute"]
+        wait(offer, "the new-route button")
+        let before = try received().count
+        offer.tap()
+        wait(app.staticTexts["consent-title"], "the new-route consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "New route from here")
+        app.buttons["consent-no"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try received().count, before, "Refusing a new route sends nothing")
+        offer.tap()
+        wait(app.staticTexts["consent-title"], "the new-route consent, asked again")
+        app.buttons["consent-yes"].tap()
+        wait(text("No new route"), "the failed new route")
+        for point in track["again"] ?? [] { fix(point) }
+        XCTAssertTrue(text("No new route").exists, "The failure stays over the next position")
+        XCTAssertTrue(app.buttons["Stop"].exists, "Guidance carries on after a failure")
+        offer.tap()
+        wait(app.staticTexts["consent-title"], "the new-route consent, asked every time")
+        app.buttons["consent-yes"].tap()
+        wait(text("New route ready"), "the new route")
+        wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH 'Head west to rejoin Bute Street'")).firstMatch, "the new route's first instruction")
+        XCTAssertEqual(try received().count, before + 2, "Two new-route requests, both after consent")
+        pass("off route, a new route is asked about every time; refusing sends nothing, and a failure keeps guidance going")
+
         // Guidance carries on out of sight: the rest of the drive happens with
         // the app in the background, and it has arrived on return. Arrival
         // needs two fixes at the end, and a paused app would get at most one
@@ -139,7 +168,7 @@ final class FlowTests: XCTestCase {
         for point in track["rest"] ?? [] { fix(point) }
         app.activate()
         wait(app.staticTexts["Arrived"], "arrival, reached while in the background", 5)
-        wait(text("Location stopped. This app did not send your position"), "location stopping on arrival")
+        wait(text("Location stopped. This app did not send your position while you followed the route, except with a new route you asked for."), "location stopping on arrival")
         try shot("5-arrived")
         pass("guidance carries on in the background through to arrival, and arrival stops location")
 

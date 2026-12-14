@@ -433,8 +433,9 @@ final class PrivacyController: UIViewController {
         rows += bullets([
             "A postcode lookup sends only the area letters to \(host).",
             "Finding routes sends your start and destination to \(host). If you set the start with Use my location, that start is your position.",
+            "A new route from where you are sends your current position and the destination.",
             "Every request shows \(host) your IP address.",
-            "While you follow a route, this app does not send your position. Location stops when you arrive or press Stop.",
+            "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
         ])
         rows += [heading("Data")]
         rows += bullets([
@@ -743,6 +744,7 @@ final class RoutesController: UIViewController {
         do { session = try NavCore.guide(journey: journey) } catch { return statusLine.text = reason(error) }
         trip.stopGuidance()
         trip.session = session
+        trip.journey = journey
         trip.info = ((try? session.info()).flatMap { try? parsed($0) }) as? [String: Any] ?? [:]
         statusLine.text = ""
         let guide = GuideController(trip, routes: self)
@@ -782,6 +784,11 @@ final class GuideController: UIViewController {
     private let arrival = UILabel()
     private let voiceSwitch = UISwitch()
     private var stopButton: UIButton!
+    /// Off route only, and asked about every time: it sends the current position.
+    private var rerouteButton: UIButton!
+    /// A new route's outcome, kept over the fixes that follow it until `noticeUntil`.
+    private var notice = ""
+    private var noticeUntil = Date.distantPast
     private let map = RouteMapView()
     private var noFix: DispatchWorkItem?
     /// Following until arrival or Stop, also in the background.
@@ -925,6 +932,16 @@ final class GuideController: UIViewController {
         stopButton = UIButton(configuration: stopConfig, primaryAction: UIAction { [unowned self] _ in stop() })
         stopButton.accessibilityIdentifier = "stop"
         stopButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+        var rerouteConfig = UIButton.Configuration.filled()
+        rerouteConfig.title = "New route from here"
+        rerouteConfig.buttonSize = .large
+        rerouteConfig.cornerStyle = .capsule
+        rerouteConfig.baseBackgroundColor = Palette.guideAction
+        rerouteConfig.baseForegroundColor = Palette.guideOnAction
+        rerouteButton = UIButton(configuration: rerouteConfig, primaryAction: UIAction { [unowned self] _ in reroute() })
+        rerouteButton.accessibilityIdentifier = "reroute"
+        rerouteButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+        rerouteButton.isHidden = true
         let voiceRow = UIStackView(arrangedSubviews: [voiceLabel, voiceSwitch, UIView()])
         voiceRow.spacing = 12
         voiceRow.alignment = .center
@@ -935,7 +952,7 @@ final class GuideController: UIViewController {
         info.axis = .vertical
         info.spacing = 8
         for v in [eta, remaining, arrival] { info.addArrangedSubview(v) }
-        let trip = stack([info, controls], spacing: 8)
+        let trip = stack([rerouteButton, info, controls], spacing: 8)
         trip.isLayoutMarginsRelativeArrangement = true
         trip.layoutMargins = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
         // The manoeuvre panel and the trip block each scroll when large text makes them taller than
@@ -1190,6 +1207,7 @@ final class GuideController: UIViewController {
         waitForFix()
         guard let out = (try? session.fix(lat: lat, lon: lon, accuracy: accuracy, time: time)).flatMap({ try? parsed($0) }) as? [String: Any],
               let state = out["state"] as? String else { return showBanner("Waiting for a fresh position.") }
+        trip.lastFix = (lat, lon, Date(timeIntervalSince1970: time / 1000))
         away = state == "away"
         uncertain = state == "uncertain"
         if let p = out["point"] as? [Double], p.count == 2 { position = (p[0], p[1]) }
@@ -1205,7 +1223,7 @@ final class GuideController: UIViewController {
             turnDistance.isHidden = false
             instruct("Head \(direction) to rejoin the route.")
             thenRow.isHidden = true
-            showBanner("Head back to the route, or press Stop to plan again.")
+            showBanner(trip.rerouting ? "Finding a new route…" : noticed ? notice : "You can ask for a new route from here. That sends your position.")
             if out["deviation"] as? Bool == true {
                 say("Off route. Head \(direction) to rejoin.")
                 buzz(.deviation)
@@ -1219,13 +1237,94 @@ final class GuideController: UIViewController {
             setThen(out["step"] as? Int ?? 0, out["next"] as? [String: Any])
             let minutes = out["minutes"] as? Double ?? 0
             setTrip(minutes: minutes, text: duration(minutes) + " · " + distance(out["remaining"] as? Double ?? 0) + " left")
-            showBanner("")
+            // Back on a route: a failure no longer applies; "New route ready." stays its 4 seconds.
+            if !(notice == "New route ready." && noticed) { notice = "" }
+            showBanner(notice)
             if out["prompt"] != nil, let speech = out["speech"] as? String { say(speech) }
             if let kind = buzzFor(prompt: out["prompt"] as? String, deviation: false, arrived: false) { buzz(kind) }
             if state == "arrived" { arrive() }
         }
+        showReroute()
         drawMap()
     }
+
+    private var noticed: Bool { !notice.isEmpty && Date() < noticeUntil }
+
+    private func show(_ text: String, until: Date) {
+        notice = text
+        noticeUntil = until
+        showBanner(text)
+    }
+
+    /// The new-route button: off route while following, and busy while a new route is found.
+    private func showReroute() {
+        rerouteButton.isHidden = !(away && following && !arrived)
+        rerouteButton.isEnabled = !trip.rerouting
+        rerouteButton.configuration?.title = trip.rerouting ? "Finding a new route…" : "New route from here"
+    }
+
+    /// Off route, ask for a new route from the last position; never sent unasked.
+    private func reroute() {
+        guard trip.rerouteRequest() != nil else { return }
+        ask(trip, "reroute", refused: {}) { [weak self] in
+            guard let self, following else { return }
+            // The position may have moved, or aged, while the question was open.
+            guard let request = trip.rerouteRequest() else { return showBanner("Waiting for a fresh position.") }
+            notice = ""
+            trip.reroute(request) { [weak self] outcome in self?.rerouted(outcome) }
+            showBanner("Finding a new route…")
+            showReroute()
+        }
+    }
+
+    private func rerouted(_ outcome: Result<[String: Any], Error>) {
+        switch outcome {
+        case let .success(details): took(details)
+        case let .failure(error as Service.Offline): show("\(error.message) Head back to the route; a new one needs a connection.", until: .distantFuture)
+        case let .failure(error): show("No new route: \(reason(error))", until: .distantFuture)
+        }
+        showReroute()
+    }
+
+    /// Show the new route's first step; location keeps running.
+    private func took(_ details: [String: Any]) {
+        away = false
+        caution.isHidden = true
+        let first = (details["steps"] as? [[String: Any]])?.first ?? [:]
+        glyph.show(glyphFor(first["type"] as? Int, roundaboutExit: first["roundaboutExit"] as? Int), colour: Palette.guideArrow)
+        turnDistance.text = ""
+        turnDistance.isHidden = true
+        instruct(first["text"] as? String)
+        setThen(0, nil)
+        let minutes = details["minutes"] as? Double ?? 0
+        setTrip(minutes: minutes, text: duration(minutes) + " · " + distance(details["metres"] as? Double ?? 0))
+        show("New route ready.", until: Date().addingTimeInterval(4))
+        say("New route ready.")
+        if !trip.voiceOn { UIAccessibility.post(notification: .announcement, argument: "New route ready.") }
+        buzz(.arrived)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.1) { [weak self] in
+            guard let self, banner.text == "New route ready.", !noticed else { return }
+            showBanner("")
+        }
+        drawMap()
+    }
+
+    #if DEBUG
+    /// The gallery's reroute states: finding one, or `next` taken.
+    func galleryReroute(_ next: String?) {
+        guard let next else {
+            trip.rerouting = true
+            showBanner("Finding a new route…")
+            return showReroute()
+        }
+        guard let made = try? NavCore.guide(journey: next), let details = (try? made.info()).flatMap({ try? parsed($0) }) as? [String: Any] else { return }
+        trip.session = made
+        trip.info = details
+        trip.journey = next
+        took(details)
+        showReroute()
+    }
+    #endif
 
     private func arrive() {
         following = false
@@ -1245,7 +1344,7 @@ final class GuideController: UIViewController {
         eta.isHidden = true
         remaining.isHidden = true
         arrival.isHidden = false
-        arrival.text = "Location stopped. This app did not send your position while you followed the route."
+        arrival.text = "Location stopped. This app did not send your position while you followed the route, except with a new route you asked for."
         stopButton.configuration?.title = "Done"
         UIApplication.shared.isIdleTimerDisabled = false
         say("You have arrived.")

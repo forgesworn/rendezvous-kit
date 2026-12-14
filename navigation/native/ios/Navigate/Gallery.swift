@@ -44,7 +44,7 @@ enum Gallery {
             return navigation.topViewController as! RoutesController
         }
 
-        func guide(_ key: String, _ list: String) {
+        func guide(_ key: String, _ list: String, then after: ((GuideController) -> Void)? = nil) {
             let routesScreen = plan(key)
             let journey = try! made(trip, name: names["to"]!)
             let sequence = fixes[list] ?? []
@@ -70,6 +70,7 @@ enum Gallery {
                 for (i, f) in sequence.enumerated() {
                     guide.onFix(f["lat"] as! Double, f["lon"] as! Double, f["accuracy"] as! Double, now - Double(sequence.count - 1 - i) * 400)
                 }
+                after?(guide)
             }
             start(0)
         }
@@ -86,6 +87,7 @@ enum Gallery {
         case "consent-follow": consent("follow", nil, over: plan("routes-2"))
         case "consent-postcode": consent("postcode", "CF", over: planScreen)
         case "consent-location": consent("location", nil, over: planScreen)
+        case "consent-reroute": consent("reroute", nil, over: planScreen)
         case "routes-1": _ = plan("routes-1")
         case "routes-2": _ = plan("routes-2")
         case "routes-3": _ = plan("routes-3", to: names["toLong"]!)
@@ -95,6 +97,8 @@ enum Gallery {
         case "guide-roundabout": guide("routes-2", "roundabout")
         case "guide-uncertain": guide("routes-2", "uncertain")
         case "guide-away": guide("routes-2", "away")
+        case "guide-rerouting": guide("routes-2", "away") { $0.galleryReroute(nil) }
+        case "guide-rerouted": guide("routes-2", "away") { $0.galleryReroute(try? trip.plan?.journey(1, name: names["to"]!)) }
         case "guide-arrived": guide("routes-2", "arrived")
         case "guide-arrived-gap": guide("gap", "arrived")
         case "privacy": navigation.pushViewController(PrivacyController(), animated: false)

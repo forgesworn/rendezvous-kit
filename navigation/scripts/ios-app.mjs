@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, castle, senedd } from './fixtures.mjs'
+import { bayDrives, castle, metres, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 
@@ -47,6 +47,18 @@ const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { stdio: 'inher
 // GET /__calls answers with what it has received, for the UI test to read.
 const calls = []
 let server
+// A new route asked for off route: the first fails, the next rejoins the first drive.
+const rejoin = (from) => trip(
+  [from, [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+  [
+    { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+    { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+    { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+    { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+    { type: 4, text: 'You have arrived at your destination.' },
+  ],
+)
+let reroutes = 0
 if (check) {
   const { response } = bayDrives()
   server = createServer(async (req, res) => {
@@ -54,8 +66,12 @@ if (check) {
     for await (const chunk of req) chunks.push(chunk)
     if (req.url === '/__calls') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(calls))
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
-    if (req.url === '/rendezvous/api/route' && req.method === 'POST')
-      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(response))
+    if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
+      const [from] = JSON.parse(calls.at(-1).body).locations
+      if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400 && ++reroutes === 1) return res.writeHead(503).end()
+      const answer = reroutes > 1 ? { trip: rejoin([from.lat, from.lon]).trip } : response
+      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(answer))
+    }
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -93,13 +109,19 @@ if (!check) {
 // about 270 m along; through the roundabout; then on to the end.
 const path = bayDrives().paths[0]
 const track = prepareTrack(path)
-const along = (from, to, step) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => track.pointAt(from + i * step))
+const along = (from, to, step, on = track) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => on.pointAt(from + i * step))
+// Off route east of the drive, 420 m along; the new route starts from the last of these.
+const [lat0, lon0] = track.pointAt(420)
+const away = Array.from({ length: 6 }, (_, k) => [lat0, lon0 + (250 + k * 10) / 69000])
+const fresh = prepareTrack(rejoin(away.at(-1)).path)
 writeFileSync(join(out, 'track.json'), JSON.stringify({
   first: along(0, 150, 30),
   second: along(180, 330, 30),
-  // Arrival takes two fixes at the end. The simulator does not deliver an
-  // unchanged position again, so the last ones are a few metres apart.
-  rest: [...along(360, track.lengthMetres - 10, 60), track.pointAt(track.lengthMetres - 6), track.pointAt(track.lengthMetres - 3), path.at(-1)],
+  away,
+  // The simulator does not deliver an unchanged position again, so a further fix is a few metres on.
+  again: [[away.at(-1)[0] + 0.00002, away.at(-1)[1]]],
+  // Arrival takes two fixes at the end, a few metres apart for the same reason.
+  rest: [...along(0, fresh.lengthMetres - 10, 60, fresh), fresh.pointAt(fresh.lengthMetres - 6), fresh.pointAt(fresh.lengthMetres - 3), path.at(-1)],
 }))
 const shots = join(out, 'screens')
 mkdirSync(shots, { recursive: true })
@@ -185,7 +207,16 @@ try {
   // What the service received: one route request carrying only the two
   // points, with no cookie, referrer or device detail in its headers.
   const sent = calls.filter((c) => c.path.startsWith('/rendezvous/'))
-  assert.deepEqual(calls.map((c) => c.path), ['/rendezvous/api/route'], 'One request in all')
+  assert.deepEqual(calls.map((c) => c.path), Array(3).fill('/rendezvous/api/route'), 'The routes and the two new routes asked for, nothing else')
+  // The new route: from the last position to the route's end, by the same mode, with no alternatives.
+  for (const asked of sent.slice(1).map((c) => JSON.parse(c.body))) {
+    assert.deepEqual(Object.keys(asked.locations[0]).sort(), ['lat', 'lon'])
+    assert.ok(metres([asked.locations[0].lat, asked.locations[0].lon], away.at(-1)) < 10, 'The new route starts from the last position')
+    assert.ok(metres([asked.locations[1].lat, asked.locations[1].lon], path.at(-1)) < 1, "The new route ends at the route's end")
+    assert.equal(asked.costing, 'auto')
+    assert.equal(asked.alternates, undefined)
+  }
+  console.log('  ok  each new route carries only the last position and the route end')
   assert.deepEqual(JSON.parse(sent[0].body).locations, [{ lat: castle.lat, lon: castle.lon }, { lat: senedd.lat, lon: senedd.lon }], 'Only the two points are sent')
   // Every header, pinned: none may vary with the device, its language or its user.
   const { host, 'content-length': length, ...headers } = sent[0].headers

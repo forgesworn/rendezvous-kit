@@ -49,6 +49,7 @@ object Gallery {
             "consent-follow" -> screen.showConsentFromGallery("follow", null)
             "consent-postcode" -> screen.showConsentFromGallery("postcode", "CF")
             "consent-location" -> screen.showConsentFromGallery("location", null)
+            "consent-reroute" -> screen.showConsentFromGallery("reroute", null)
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))
@@ -58,6 +59,8 @@ object Gallery {
             "guide-roundabout" -> guide("routes-2", "roundabout")
             "guide-uncertain" -> guide("routes-2", "uncertain")
             "guide-away" -> guide("routes-2", "away")
+            "guide-rerouting" -> { guide("routes-2", "away"); v.galleryReroute(null) }
+            "guide-rerouted" -> { guide("routes-2", "away"); v.galleryReroute(v.plan!!.journey(1, names.getString("to"))) }
             "guide-arrived" -> guide("routes-2", "arrived")
             "guide-arrived-gap" -> guide("gap", "arrived")
             "privacy" -> v.view = "privacy"

@@ -112,12 +112,17 @@ extension UIViewController {
 
     /// Explain each kind of disclosure before its first use in this visit, in a sheet:
     /// title, lede, labelled facts, then a verb.
+    /// A new route is asked about every time, so its answer is never kept.
     func ask(_ trip: Trip, _ kind: String, _ arg: String? = nil, refused: @escaping () -> Void, then: @escaping () -> Void) {
         let key = kind == "postcode" ? "\(kind):\(arg ?? "")" : kind
-        if trip.allowed.contains(key) { return then() }
-        present(ConsentSheet(disclosure(kind, arg), yes: { trip.allowed.insert(key); then() }, no: refused), animated: true)
+        let everyTime = everyTimeDisclosures.contains(kind)
+        if !everyTime, trip.allowed.contains(key) { return then() }
+        present(ConsentSheet(disclosure(kind, arg), yes: { if !everyTime { trip.allowed.insert(key) }; then() }, no: refused), animated: true)
     }
 }
+
+/// Disclosures asked about every time, whose answer is never kept.
+let everyTimeDisclosures: Set<String> = ["reroute", "save"]
 
 /// What each consent says: title, lede, labelled facts and the verb.
 struct Disclosure {
@@ -140,9 +145,12 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
         return Disclosure(title: "Find routes online", lede: "Routes are calculated on a server.",
                           facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, nothing else."),
                                   ("The server sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
+    case "reroute":
+        return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Your current position and the destination."), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
     default:
         return Disclosure(title: "Follow with your location", lede: "Your position guides you turn by turn.",
-                          facts: [("On this device", "This app does not send your position while you follow the route."), ("Positioning", "iOS may also use nearby Wi-Fi to find it."),
+                          facts: [("On this device", "This app does not send your position while you follow the route. Asking for a new route sends it, and you are asked first."), ("Positioning", "iOS may also use nearby Wi-Fi to find it."),
                                   ("In the background", "Guidance continues if you switch apps or lock the screen. iOS shows a blue location indicator while it does."),
                                   ("Stops", "When you arrive or press Stop.")] + permission, verb: "Start guidance")
     }

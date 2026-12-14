@@ -101,11 +101,9 @@ final class Trip {
     }
 
     /// The route being followed; the last position the core took while
-    /// following, with its time; and whether this guidance has sent a
-    /// position for a new route.
+    /// following, with its time; and whether a new route is being found.
     var journey: String?
     var lastFix: (lat: Double, lon: Double, at: Date)?
-    var rerouted = false
     var rerouting = false
 
     /// The request for a new route from the last position to this route's end,
@@ -116,7 +114,7 @@ final class Trip {
         guard following, !rerouting, let here = lastFix, abs(here.at.timeIntervalSinceNow) <= 20, let journey,
               let made = try? parsed(journey) as? [String: Any],
               let path = made["path"] as? [[Double]], let end = path.last, end.count >= 2,
-              let mode = made["mode"] as? String, ["drive", "bike", "foot"].contains(mode) else { return nil }
+              let mode = made["mode"] as? String, ["drive", "cycle", "walk"].contains(mode) else { return nil }
         var request = "{\"from\":{\"lat\":\(number(here.lat)),\"lon\":\(number(here.lon))},\"to\":{\"lat\":\(number(end[0])),\"lon\":\(number(end[1]))},\"mode\":\"\(mode)\""
         let avoid = (made["avoid"] as? [String] ?? []).filter { ["tolls", "motorways", "ferries"].contains($0) }
         if !avoid.isEmpty { request += ",\"avoid\":[" + avoid.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
@@ -130,8 +128,6 @@ final class Trip {
     func reroute(_ request: String, done: @escaping (Result<[String: Any], Error>) -> Void) {
         guard let asked = session, let journey, let name = (try? parsed(journey) as? [String: Any])?["name"] as? String else { return }
         rerouting = true
-        // The position is sent from here on, whatever the answer.
-        rerouted = true
         Task { @MainActor [self] in
             let outcome = await Task.detached { try await Trip.newRoute(request, name: name) }.result
             guard session === asked, following else { return }
@@ -163,7 +159,6 @@ final class Trip {
         following = false
         journey = nil
         lastFix = nil
-        rerouted = false
         rerouting = false
         locator.stop()
         locator.background(false)

@@ -101,9 +101,8 @@ object Visit {
     var leftAt = 0L
     /** The last position the core took while following, with its time: the start of a new route. */
     var lastFix: Triple<Double, Double, Double>? = null
-    /** Whether a new route is being found, and whether this guidance has sent a position for one. */
+    /** Whether a new route is being found. */
     var rerouting = false
-    var rerouted = false
     /** A new route's outcome, kept on screen over the fixes that follow it until [noticeUntil]. */
     private var notice = ""
     private var noticeUntil = 0L
@@ -371,8 +370,6 @@ object Visit {
         val asked = session ?: return
         val name = journey?.let { runCatching { JSONObject(it).getString("name") }.getOrNull() } ?: return
         rerouting = true
-        // The position is sent from here on, whatever the answer.
-        rerouted = true
         notice = ""
         guide.status = "Finding a new route…"
         renderGuide()
@@ -394,6 +391,14 @@ object Visit {
                 renderGuide()
             }
         }
+    }
+
+    /** The gallery's reroute states: finding one, or [next] taken. */
+    fun galleryReroute(next: String?) {
+        if (next == null) {
+            rerouting = true
+            guide.status = "Finding a new route…"
+        } else took(next)
     }
 
     /** Follow [next] in place of the current route; location keeps running. */
@@ -503,7 +508,7 @@ object Visit {
                 guide.status = when {
                     rerouting -> "Finding a new route…"
                     noticed() -> notice
-                    else -> "Head back to the route, or press Stop to plan again."
+                    else -> "You can ask for a new route from here. That sends your position."
                 }
                 if (out.optBoolean("deviation")) {
                     say("Off route. Head $direction to rejoin.")
@@ -547,8 +552,7 @@ object Visit {
         guide.then = ""
         guide.thenAfter = ""
         guide.status = ""
-        guide.arrival = "Location stopped. This app did not send your position while you followed the route" +
-            (if (rerouted) ", except with a new route you asked for." else ".")
+        guide.arrival = "Location stopped. This app did not send your position while you followed the route, except with a new route you asked for."
         say("You have arrived.")
         announcer?.prompt("You have arrived.", voiceState == "on")
         buzz?.invoke(Buzz.ARRIVED)
@@ -566,7 +570,6 @@ object Visit {
         following = false
         lastFix = null
         rerouting = false
-        rerouted = false
         notice = ""
         background = false
         arrived = false

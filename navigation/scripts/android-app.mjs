@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, castle, senedd } from './fixtures.mjs'
+import { bayDrives, castle, metres, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 import { gzipSync } from 'node:zlib'
@@ -52,6 +52,8 @@ const calls = []
 let server
 let release
 const held = new Promise((done) => (release = done))
+// A new route asked for off route: failed on request, else one that rejoins the first drive.
+const reroutes = { fail: false, made: null }
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
   const { response } = bayDrives()
@@ -62,7 +64,23 @@ if (check) {
     // Held until the check releases it, so it can rebuild the screen while the app waits.
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       await held
-      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(response))
+      const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+      const [from] = JSON.parse(Buffer.concat(chunks).toString()).locations
+      if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+        if (reroutes.fail) return res.writeHead(503).end()
+        reroutes.made = trip(
+          [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+          [
+            { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+            { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+            { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+            { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+            { type: 4, text: 'You have arrived at your destination.' },
+          ],
+        )
+        return json({ trip: reroutes.made.trip })
+      }
+      return json(response)
     }
     res.writeHead(404).end()
   })
@@ -146,6 +164,8 @@ const withText = (text) => (n) => n.text === text
 const isYes = (n) => n['resource-id'] === 'android:id/button1'
 const withBack = (n) => n['content-desc'] === 'Back'
 const containing = (text) => (n) => n.text?.includes(text)
+const dialogTitled = (text) => (n) => n['resource-id'] === 'android:id/alertTitle' && n.text === text
+const isNo = (n) => n['resource-id'] === 'android:id/button2'
 // The Then row also names the next instruction, so the panel's own text is matched from its start.
 const startsWith = (text) => (n) => n.text?.startsWith(text)
 async function tap(node) {
@@ -439,9 +459,52 @@ try {
   await waitFor(withText('Stop'), 'guidance again')
   assert.equal((await registrations()).open.length, 1, 'Following again')
   pass('paused guidance ends after a long absence, and consent is asked again')
-  for (let m = 360; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
-  for (let i = 0; i < 3; i++) await fix(bayDrives().paths[0].at(-1))
+
+  // Off route, a new route is offered and asked about every time. Refusing
+  // sends nothing; a failure keeps guidance and location running; the answer
+  // replaces the route, starting from the last position.
+  const before = calls.length
+  const [lat0, lon0] = track.pointAt(420)
+  const away = Array.from({ length: 6 }, (_, k) => [lat0, lon0 + (250 + k * 10) / 69000])
+  for (const p of away) await fix(p)
+  await waitFor(withText('Off route'), 'off route')
+  const offer = withText('New route from here')
+  await tap(await waitFor(offer, 'the new-route button'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent')
+  await tap(await waitFor(isNo, 'Not now'))
+  await sleep(1000)
+  assert.equal(calls.length, before, 'Following, going off route and refusing a new route send nothing')
+  reroutes.fail = true
+  await tap(await waitFor(offer, 'the new-route button again'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent, asked again')
+  await tap(await waitFor(isYes, 'Find new route'))
+  await waitFor(containing('No new route'), 'the failed new route')
+  await fix(away.at(-1))
+  await waitFor(containing('No new route'), 'the failure, still shown after the next position')
+  assert.equal((await registrations()).open.length, 1, 'Location keeps running after a failed new route')
+  reroutes.fail = false
+  await tap(await waitFor(offer, 'the new-route button after the failure'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent, asked every time')
+  await tap(await waitFor(isYes, 'Find new route again'))
+  await waitFor(containing('New route ready'), 'the new route')
+  await waitFor(startsWith('Head west to rejoin Bute Street'), "the new route's first instruction")
+  assert.equal(calls.length, before + 2, 'Two new-route requests, both after consent')
+  const asked = JSON.parse(calls.at(-1).body)
+  assert.equal(asked.locations.length, 2)
+  assert.deepEqual(Object.keys(asked.locations[0]).sort(), ['lat', 'lon'], 'The start carries only its two numbers')
+  assert.ok(Math.abs(asked.locations[0].lat - away.at(-1)[0]) < 1e-5 && Math.abs(asked.locations[0].lon - away.at(-1)[1]) < 1e-5, 'The new route starts from the last position')
+  const end = bayDrives().paths[0].at(-1)
+  assert.ok(Math.abs(asked.locations[1].lat - end[0]) < 1e-6 && Math.abs(asked.locations[1].lon - end[1]) < 1e-6, "The new route ends at the route's end")
+  assert.equal(asked.costing, 'auto', 'By the same mode')
+  assert.equal(asked.alternates, undefined, 'One new route, with no alternatives asked for')
+  assert.equal((await registrations()).open.length, 1, 'The same location request carries on')
+  pass('off route, a new route is asked about every time; refusing sends nothing, and the new route starts from the last position')
+
+  const fresh = prepareTrack(reroutes.made.path)
+  for (let m = 0; m <= fresh.lengthMetres; m += 60) await fix(fresh.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(reroutes.made.path.at(-1))
   await waitFor(withText('Arrived'), 'arrival')
+  await waitFor(withText('Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'), 'the arrival line')
   await shot('5-arrived')
   await waitFor(containing('Location stopped'), 'location stopping on arrival')
   assert.deepEqual((await registrations()).open, [], 'The location request is removed on arrival')
@@ -472,7 +535,7 @@ try {
   for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
   await waitFor(startsWith('Turn right onto Westgate Street'), 'guidance from the start again')
   await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-  const away = Date.now()
+  const leftAt = Date.now()
   await sleep(1500)
   assert.equal((await registrations()).open.length, 1, 'Location carries on out of sight')
   assert.match(await notified() ?? '', /Westgate Street/, 'The notification names the next turn')
@@ -484,7 +547,7 @@ try {
   // Guiding out of sight is not an absence: past the idle limit (8 seconds in
   // the check's build), the notification opens guidance still running, with
   // no new consent.
-  await sleep(Math.max(0, 9500 - (Date.now() - away)))
+  await sleep(Math.max(0, 9500 - (Date.now() - leftAt)))
   await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
   await shot('6-notification')
   await tap(await waitFor((n) => n.package === 'com.android.systemui' && /Bute Street/.test(n.text ?? ''), 'the notification'))
@@ -548,9 +611,9 @@ try {
   await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
   await waitFor(containing('is out of date'), 'the old start refused')
   pass('a start from the device names its time and is refused once old')
-  assert.deepEqual(service_calls().map((c) => c.path), ['/rendezvous/api/route'], 'Following sent nothing')
+  assert.deepEqual(service_calls().map((c) => c.path), Array(3).fill('/rendezvous/api/route'), 'Following sent nothing')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
-  pass('following sent nothing; one request in all')
+  pass('following sent nothing; the only requests were the routes and the two new routes asked for')
   if (gallery) await runGallery()
   console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
 } finally {
