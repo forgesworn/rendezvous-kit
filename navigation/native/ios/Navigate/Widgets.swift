@@ -33,12 +33,58 @@ enum Palette {
     static let guideDivider = hex(0x2B4560)
     static let guideText = dynamic(0x0D1B2A, 0xF1F5F9)
     static let guideSubtle = dynamic(0x41566B, 0xB6C3D1)
+    /// The Stop and Done edge: 2 wide in the outline colour at night, where the panel fill meets a near-black canvas; none by day.
+    static let guideStopEdge = UIColor { $0.userInterfaceStyle == .dark ? hex(0x6F87A0) : .clear }
     static let guideAction = dynamic(0x005A75, 0x4CC9F0)
     static let guideOnAction = dynamic(0xFFFFFF, 0x04121F)
     static let mapLand = dynamic(0xD4E2EC, 0x1D3349)
     static let mapRoute = dynamic(0xC26A00, 0xFFB627)
     static let mapRouteAlt = dynamic(0x5F7790, 0x6F87A0)
     static let ink = UIColor.label
+}
+
+// MARK: - Field
+
+/// A text field in the design's style: surface fill, a 1 pt outline edge (3:1), 2 pt accent when focused and 2 pt danger in error.
+final class FieldView: UITextField {
+    var invalid = false { didSet { restyle() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        borderStyle = .none
+        backgroundColor = Palette.surface
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        let inset = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
+        leftView = inset
+        leftViewMode = .always
+        restyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func restyle() {
+        let colour = invalid ? Palette.danger : (isFirstResponder ? Palette.accent : Palette.outline)
+        layer.borderColor = colour.resolvedColor(with: traitCollection).cgColor
+        layer.borderWidth = invalid || isFirstResponder ? 2 : 1
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        restyle()
+        return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        restyle()
+        return result
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        restyle()
+    }
 }
 
 // MARK: - Turn glyph
@@ -62,6 +108,7 @@ final class TurnView: UIView {
         layer.addSublayer(shapeLayer)
         count.textAlignment = .center
         count.adjustsFontSizeToFitWidth = true
+        count.isAccessibilityElement = false
         addSubview(count)
     }
 
@@ -121,7 +168,9 @@ final class TurnView: UIView {
         // The exit count shows only at boxes of 36 and above.
         count.isHidden = !(exit != nil && box >= 36)
         count.text = exit.map(String.init)
-        count.font = .systemFont(ofSize: 0.36 * box, weight: .bold)
+        // Sized by the glyph's box, so it does not follow Dynamic Type; scaledFont with the same maximum says so.
+        count.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 0.36 * box, weight: .bold), maximumPointSize: 0.36 * box)
+        count.adjustsFontForContentSizeCategory = true
         count.textColor = colour
         count.frame = bounds
     }
@@ -306,6 +355,7 @@ func primaryButton(_ title: String, _ action: @escaping () -> Void) -> UIButton 
     config.cornerStyle = .capsule
     config.baseBackgroundColor = Palette.accent
     config.baseForegroundColor = Palette.onAccent
+    config.titleLineBreakMode = .byWordWrapping
     let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
     button.titleLabel?.adjustsFontForContentSizeCategory = true
     button.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
@@ -319,6 +369,7 @@ func secondaryButton(_ title: String, _ action: @escaping () -> Void) -> UIButto
     config.cornerStyle = .capsule
     config.baseBackgroundColor = Palette.accent
     config.baseForegroundColor = Palette.accent
+    config.titleLineBreakMode = .byWordWrapping
     let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
     button.titleLabel?.adjustsFontForContentSizeCategory = true
     button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true

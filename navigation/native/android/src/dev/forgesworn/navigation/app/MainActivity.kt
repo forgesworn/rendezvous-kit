@@ -269,12 +269,12 @@ class MainActivity : Activity() {
 
     private fun pad(view: View, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) = view.also { it.setPadding(dp(l), dp(t), dp(r), dp(b)) }
 
-    /** A pill label: reason chips are filled, flag chips outlined. */
-    private fun chip(text: String, filled: Boolean, triangle: String? = null) = TextView(this).apply {
+    /** A pill label: reason chips are filled, flag chips outlined. On the chosen card, whose own fill is the same, a reason chip is filled with the canvas. */
+    private fun chip(text: String, filled: Boolean, triangle: String? = null, onChosen: Boolean = false) = TextView(this).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         setTextColor(col("ink"))
-        background = if (filled) shape(this@MainActivity, "accent_container") else shape(this@MainActivity, null, "outline")
+        background = if (filled) shape(this@MainActivity, if (onChosen) "canvas" else "accent_container") else shape(this@MainActivity, null, "outline")
         setPadding(dp(12), dp(4), dp(12), dp(4))
     }
 
@@ -481,7 +481,8 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(col("canvas"))
-            setPadding(dp(margin), dp(8), dp(margin), dp(8) + if (twoPane) 0 else insets[3])
+            // Clear of the navigation bar in every shape: in two panes it sits under the list column.
+            setPadding(dp(margin), dp(8), dp(margin), dp(8) + insets[3])
             addView(View(context).apply { setBackgroundColor(col("line")) }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { bottomMargin = dp(8); setMargins(-dp(margin), 0, -dp(margin), dp(8)) })
             addView(primary("Start") { start() }, LinearLayout.LayoutParams(MATCH, dp(56)))
         }
@@ -500,9 +501,11 @@ class MainActivity : Activity() {
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(insets[0], insets[1], 0, 0)
+                // On a short screen the back control floats over the map, so the list gets the height.
+                val floating = shortHeight
                 val left = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
-                    addView(LinearLayout(context).apply {
+                    if (!floating) addView(LinearLayout(context).apply {
                         setPadding(dp(8), dp(4), dp(8), 0)
                         addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
                     })
@@ -510,7 +513,10 @@ class MainActivity : Activity() {
                     addView(bar)
                 }
                 addView(left, LinearLayout.LayoutParams(if (widthDp >= 840) dp(420) else min(dp(420), (resources.displayMetrics.widthPixels * 0.5f).toInt()), MATCH))
-                addView(routesMap, LinearLayout.LayoutParams(0, MATCH, 1f))
+                addView(FrameLayout(context).apply {
+                    addView(routesMap, FrameLayout.LayoutParams(MATCH, MATCH))
+                    if (floating) addView(back, FrameLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(8), dp(8) + insets[1], 0, 0) })
+                }, LinearLayout.LayoutParams(0, MATCH, 1f))
             }
         } else {
             val band = (heightDp * if (widthDp >= 600) 0.35f else 0.30f).toInt().coerceIn(if (widthDp >= 600) 200 else 160, if (widthDp >= 600) 400 else 320)
@@ -586,7 +592,7 @@ class MainActivity : Activity() {
                 if (reasons.isNotEmpty() || flags.isNotEmpty()) {
                     val chipsRow = HorizontalChips(context)
                     val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-                    for (r in reasons) row.addView(chip(r, true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                    for (r in reasons) row.addView(chip(r, true, onChosen = chosen), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
                     for (f in flags) row.addView(chip(f, false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
                     chipsRow.addView(row)
                     body.addView(chipsRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -704,7 +710,9 @@ class MainActivity : Activity() {
             }
             clipToOutline = true
             addView(inner)
-            addView(caution, LinearLayout.LayoutParams(MATCH, dp(6)))
+            // Beside a cutout the band still runs to the screen edge, through the panel's inset.
+            clipToPadding = false
+            addView(caution, LinearLayout.LayoutParams(MATCH, dp(6)).apply { if (sideBySide) marginStart = -insets[0] })
             accessibilityPaneTitle = "Next turn"
         }
         guideStatus = live(TextView(this).apply {
@@ -743,12 +751,19 @@ class MainActivity : Activity() {
             addView(voiceSwitch, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(stopButton, LinearLayout.LayoutParams(dp(132), dp(56)))
         }
+        // At large text the controls are pinned under the scrolling content, so Stop is always in view.
+        val side = dp(if (widthDp >= 600) 24 else 20)
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val side = dp(if (widthDp >= 600) 24 else 20)
-            setPadding(side, dp(12), side, dp(16))
+            setPadding(side, dp(12), side, if (bigText) 0 else dp(16))
             addView(tripBox)
-            addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            if (!bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        val pinnedControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col("guide_canvas"))
+            setPadding(side, dp(8), side, dp(16))
+            if (bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val mapBox = FrameLayout(this).apply {
             addView(guideMap, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -756,25 +771,53 @@ class MainActivity : Activity() {
         }
         val canvas = col("guide_canvas")
         return when {
-            bigText -> ScrollView(this).apply {
+            // Large text in two panes: the panel scrolls on the left, the trip and Stop scroll on the right.
+            bigText && sideBySide -> LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 setBackgroundColor(canvas)
-                // The map repeats nothing essential, so it goes first at large sizes.
+                addView(ScrollView(context).apply {
+                    isFillViewport = true
+                    addView(panel.also { it.setPadding(insets[0], insets[1], 0, 0) }, FrameLayout.LayoutParams(MATCH, MATCH))
+                }, LinearLayout.LayoutParams(0, MATCH, 55f))
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(insets[0], 0, insets[2], insets[3])
-                    addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-                    addView(guideStatus.also { (it.parent as? ViewGroup)?.removeView(it) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(16), dp(12), dp(16), 0) })
-                    addView(bar)
-                })
+                    setPadding(0, insets[1], insets[2], insets[3])
+                    addView(ScrollView(context).apply {
+                        addView(LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(guideStatus.also { (it.parent as? ViewGroup)?.removeView(it) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+                            addView(bar)
+                        })
+                    }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(pinnedControls)
+                }, LinearLayout.LayoutParams(0, MATCH, 45f))
+                guideMap.visibility = View.GONE
+            }
+            // Large text, portrait: the panel, banner and trip scroll together; Voice and Stop stay pinned below.
+            bigText -> LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(canvas)
+                setPadding(insets[0], 0, insets[2], insets[3])
+                // The map repeats nothing essential, so it goes first at large sizes.
+                addView(ScrollView(context).apply {
+                    addView(LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        addView(guideStatus.also { (it.parent as? ViewGroup)?.removeView(it) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+                        addView(bar)
+                    })
+                }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(pinnedControls)
                 guideMap.visibility = View.GONE
             }
             sideBySide -> LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setBackgroundColor(canvas)
-                setPadding(insets[0], 0, insets[2], 0)
+                // The panel runs to the screen edge, and its content sits inside the cutout.
+                setPadding(0, 0, insets[2], 0)
                 addView(ScrollView(context).apply {
                     isFillViewport = true
-                    addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, FrameLayout.LayoutParams(MATCH, MATCH))
+                    addView(panel.also { it.setPadding(insets[0], insets[1], 0, 0) }, FrameLayout.LayoutParams(MATCH, MATCH))
                 }, LinearLayout.LayoutParams(0, MATCH, 55f))
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL

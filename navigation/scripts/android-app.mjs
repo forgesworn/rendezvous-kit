@@ -215,9 +215,27 @@ async function runGallery() {
   const was = { scale: await setting('system', 'font_scale'), accel: await setting('system', 'accelerometer_rotation'), rotation: await setting('system', 'user_rotation') }
   const density = Number((await adb('shell', 'wm', 'density')).match(/(?:Override|Physical) density: (\d+)/g).at(-1).match(/\d+/)[0])
   const targets = []
+  const covered = []
+  const clipped = []
+  let shape = [0, 0]
   const written = []
+  // The navigation bar's frame in pixels, read once per shape from the window manager.
+  const bars = new Map()
+  const barFrame = async (key) => {
+    if (!bars.has(key)) {
+      const text = await adb('shell', 'dumpsys', 'window')
+      const m = text.match(/type=(?:ITYPE_)?navigationBars[^\n]*?frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/)
+      bars.set(key, m ? m.slice(1).map(Number) : null)
+    }
+    return bars.get(key)
+  }
   const png = async (name) => {
     const bytes = (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout
+    // The shot must be the shape its name says: a tall "landscape" shot is a fault in the walk.
+    const wide = bytes.readUInt32BE(16) > bytes.readUInt32BE(20)
+    const wanted = name.includes('-landscape-')
+    if (!name.endsWith('-rtl') && wide !== wanted) throw Error(name + ' is ' + bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20) + ' but is labelled ' + (wanted ? 'landscape' : 'portrait'))
+    shape = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
     writeFileSync(join(dir, name + '.png'), bytes)
     written.push(name + '.png')
   }
@@ -230,7 +248,8 @@ async function runGallery() {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
     for (const device of devices) {
       if (device === 'tablet') {
-        await adb('shell', 'wm', 'size', '2560x1600')
+        // The display's natural orientation is portrait, so rotation 1 is the wide one.
+        await adb('shell', 'wm', 'size', '1600x2560')
         await adb('shell', 'wm', 'density', '320')
       }
       for (const orient of orients) {
@@ -242,15 +261,30 @@ async function runGallery() {
             for (const state of states) {
               await open(state)
               await png(`${state}-${orient}-${mode}-${scale}-${device}`)
-              // Targets: no clickable node under 48 dp, in any state (measured once per shape).
-              if (scale === '1.0' && mode === 'light') {
+              // Targets: no clickable node under 48 dp, in any state (measured once per shape),
+              // and none under the navigation bar. Guidance nodes are also kept for the contrast script.
+              const keep = device === 'phone' && scale === '1.0' && state.startsWith('guide-')
+              if (mode === 'light' || keep) {
                 const dpi = device === 'tablet' ? 320 : density
-                for (const n of await screen()) {
-                  if (n.clickable !== 'true' || (n.package && n.package !== PACKAGE)) continue
+                const all = await screen()
+                const nodes = all.filter((n) => !n.package || n.package === PACKAGE)
+                // The keyboard's top edge, when one is up: a control it cuts is scrolled, not undersized.
+                const imeTop = Math.min(Infinity, ...all.filter((n) => /inputmethod|latin/i.test(n.package ?? '') && n.bounds).map((n) => Number(n.bounds.match(/\d+/g)[1])))
+                const frame = await barFrame(device + orient)
+                if (keep) writeFileSync(join(dir, `${state}-${orient}-${mode}-${scale}-${device}.nodes.json`), JSON.stringify(nodes))
+                for (const n of nodes) {
+                  if (n.clickable !== 'true' || !n.bounds) continue
                   const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number)
                   const w = ((x2 - x1) * 160) / dpi
                   const h = ((y2 - y1) * 160) / dpi
-                  if (w < 47.5 || h < 47.5) targets.push(`${state} ${orient} ${device}: ${n.class} "${n.text || n['content-desc']}" ${w.toFixed(0)}x${h.toFixed(0)} dp`)
+                  const what = `${state} ${orient} ${device}: ${n.class} "${n.text || n['content-desc']}"`
+                  // Cut by the screen's edge or the keyboard: a scrolling list showing part of a control.
+                  const cut = y1 <= 0 || x1 <= 0 || y2 >= shape[1] || x2 >= shape[0] || Math.abs(y2 - imeTop) <= 2
+                  if (scale === '1.0' && (w < 47.5 || h < 47.5)) (cut ? clipped : targets).push(`${what} ${w.toFixed(0)}x${h.toFixed(0)} dp`)
+                  // Only controls pinned in place must clear the navigation bar; a list scrolls clear of it.
+                  const pinned = /^(Start|Stop|Done)$/.test(n.text ?? '') || n['content-desc'] === 'Back' || /android:id\/button\d/.test(n['resource-id'] ?? '')
+                  if (pinned && frame && Math.min(x2, frame[2]) > Math.max(x1, frame[0]) && Math.min(y2, frame[3]) > Math.max(y1, frame[1]))
+                    covered.push(`${state} ${orient} ${mode} ${scale} ${device}: ${n.class} "${n.text || n['content-desc']}" ${n.bounds} meets the navigation bar [${frame}]`)
                 }
               }
             }
@@ -277,8 +311,9 @@ async function runGallery() {
     await adb('shell', 'settings', 'put', 'system', 'user_rotation', was.rotation === 'null' ? '0' : was.rotation).catch(() => {})
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', was.accel === 'null' ? '1' : was.accel).catch(() => {})
   }
-  writeFileSync(join(dir, 'targets.txt'), targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n')
-  console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more'))
+  writeFileSync(join(dir, 'navbar.txt'), covered.length ? covered.join('\n') + '\n' : 'No clickable node meets the navigation bar in any shot checked (' + [...bars].map(([k, f]) => k + ' ' + (f ? '[' + f + ']' : 'no frame found')).join(', ') + ').\n')
+  writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge or the keyboard while a list scrolls (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
+  console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more') + '; ' + (covered.length ? covered.length + ' controls meet the navigation bar (see navbar.txt)' : 'no control meets the navigation bar'))
   for (const file of written) console.log('  ' + file)
 }
 
