@@ -100,24 +100,53 @@ final class Trip {
         work.async { plan?.close() }
     }
 
-    /// The route being followed, the last fresh position while following, and
-    /// whether this guidance has taken a new route.
+    /// The route being followed; the last position the core took while
+    /// following, with its time; and whether this guidance has sent a
+    /// position for a new route.
     var journey: String?
-    var lastFix: (lat: Double, lon: Double)?
+    var lastFix: (lat: Double, lon: Double, at: Date)?
     var rerouted = false
+    var rerouting = false
 
     /// The request for a new route from the last position to this route's end,
     /// by the same mode and avoiding the same roads; nil without a position to
     /// start from. Asked for every time, and never sent unasked.
     func rerouteRequest() -> String? {
-        guard following, let here = lastFix, let journey,
-              let made = try? JSONSerialization.jsonObject(with: Data(journey.utf8)) as? [String: Any],
+        // Only a current position is sent: not one from before a pause.
+        guard following, !rerouting, let here = lastFix, abs(here.at.timeIntervalSinceNow) <= 20, let journey,
+              let made = try? parsed(journey) as? [String: Any],
               let path = made["path"] as? [[Double]], let end = path.last, end.count >= 2,
-              let mode = made["mode"] as? String else { return nil }
-        var request: [String: Any] = ["from": ["lat": here.lat, "lon": here.lon], "to": ["lat": end[0], "lon": end[1]], "mode": mode]
-        if let avoid = made["avoid"] as? [String], !avoid.isEmpty { request["avoid"] = avoid }
-        guard let data = try? JSONSerialization.data(withJSONObject: request) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+              let mode = made["mode"] as? String, ["drive", "bike", "foot"].contains(mode) else { return nil }
+        var request = "{\"from\":{\"lat\":\(number(here.lat)),\"lon\":\(number(here.lon))},\"to\":{\"lat\":\(number(end[0])),\"lon\":\(number(end[1]))},\"mode\":\"\(mode)\""
+        let avoid = (made["avoid"] as? [String] ?? []).filter { ["tolls", "motorways", "ferries"].contains($0) }
+        if !avoid.isEmpty { request += ",\"avoid\":[" + avoid.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
+        return request + "}"
+    }
+
+    /// Ask for a new route and, if the guidance that asked is still
+    /// following, follow it in place of the current one with location still
+    /// running. `done` runs on the main queue with the new route's details,
+    /// or the error; it does not run for guidance that has ended.
+    func reroute(_ request: String, done: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard let asked = session, let journey, let name = (try? parsed(journey) as? [String: Any])?["name"] as? String else { return }
+        rerouting = true
+        // The position is sent from here on, whatever the answer.
+        rerouted = true
+        Task { @MainActor [self] in
+            let outcome = await Task.detached { try await Trip.newRoute(request, name: name) }.result
+            guard session === asked, following else { return }
+            rerouting = false
+            do {
+                let next = try outcome.get()
+                let made = try NavCore.guide(journey: next)
+                let details = try parsed(made.info()) as? [String: Any] ?? [:]
+                session = made
+                info = details
+                self.journey = next
+                asked.close()
+                done(.success(details))
+            } catch { done(.failure(error)) }
+        }
     }
 
     /// Ask the service for `request` and return its fastest route as a journey named `name`.
@@ -135,6 +164,7 @@ final class Trip {
         journey = nil
         lastFix = nil
         rerouted = false
+        rerouting = false
         locator.stop()
         locator.background(false)
         let session = self.session

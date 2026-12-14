@@ -99,11 +99,14 @@ object Visit {
     var voiceState = "off"
     /** When the app last went to the background, for ending a long-idle visit. */
     var leftAt = 0L
-    /** The last fresh position while following: the start of a new route asked for off route. */
-    var lastFix: Pair<Double, Double>? = null
-    /** Whether a new route is being found, and whether this guidance has taken one. */
+    /** The last position the core took while following, with its time: the start of a new route. */
+    var lastFix: Triple<Double, Double, Double>? = null
+    /** Whether a new route is being found, and whether this guidance has sent a position for one. */
     var rerouting = false
     var rerouted = false
+    /** A new route's outcome, kept on screen over the fixes that follow it until [noticeUntil]. */
+    private var notice = ""
+    private var noticeUntil = 0L
 
     private fun render() {
         screen?.render()
@@ -304,6 +307,7 @@ object Visit {
         val details = parsed(made.info()) as JSONObject
         session = made
         info = details
+        this.journey = journey
         following = true
         arrived = false
         planStatus = ""
@@ -346,6 +350,8 @@ object Visit {
     fun rerouteRequest(): JSONObject? {
         if (!following || !guide.away || rerouting) return null
         val here = lastFix ?: return null
+        // Only a current position is sent: not one from before a pause.
+        if (abs(System.currentTimeMillis() - here.third) > 20_000) return null
         val current = journey?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         val path = current.getJSONArray("path")
         val end = path.getJSONArray(path.length() - 1)
@@ -365,6 +371,9 @@ object Visit {
         val asked = session ?: return
         val name = journey?.let { runCatching { JSONObject(it).getString("name") }.getOrNull() } ?: return
         rerouting = true
+        // The position is sent from here on, whatever the answer.
+        rerouted = true
+        notice = ""
         guide.status = "Finding a new route…"
         renderGuide()
         work.execute {
@@ -378,8 +387,8 @@ object Visit {
                 rerouting = false
                 outcome.onSuccess { took(it) }
                 outcome.onFailure {
-                    guide.status = if (it is Service.Offline) "${it.message} Head back to the route; a new one needs a connection."
-                    else "No new route: ${reason(it)}"
+                    show(if (it is Service.Offline) "${it.message} Head back to the route; a new one needs a connection."
+                    else "No new route: ${reason(it)}", Long.MAX_VALUE)
                 }
                 GuidanceService.update(app)
                 renderGuide()
@@ -390,15 +399,13 @@ object Visit {
     /** Follow [next] in place of the current route; location keeps running. */
     private fun took(next: String) {
         val made = runCatching { NavCore.guide(next) }.getOrElse {
-            guide.status = "No new route: ${reason(it)}"
-            return
+            return show("No new route: ${reason(it)}", Long.MAX_VALUE)
         }
         val details = parsed(made.info()) as JSONObject
         session?.close()
         session = made
         info = details
         journey = next
-        rerouted = true
         val first = details.getJSONArray("steps").getJSONObject(0)
         guide.away = false
         guide.distance = ""
@@ -408,12 +415,20 @@ object Visit {
         setThen(0, null)
         guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
         guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
-        guide.status = "New route ready."
+        show("New route ready.", System.currentTimeMillis() + 4_000)
         say("New route ready.")
         announcer?.prompt("New route ready.", voiceState == "on")
         buzz?.invoke(Buzz.ARRIVED)
-        main.postDelayed({ if (guide.status == "New route ready.") { guide.status = ""; renderGuide() } }, 4_000)
+        main.postDelayed({ if (guide.status == "New route ready." && !noticed()) { guide.status = ""; renderGuide() } }, 4_100)
     }
+
+    private fun show(text: String, until: Long) {
+        notice = text
+        noticeUntil = until
+        guide.status = text
+    }
+
+    private fun noticed() = notice.isNotEmpty() && System.currentTimeMillis() < noticeUntil
 
     /** Follow the position; also used to resume after the app returns to the foreground. */
     fun watch() {
@@ -456,8 +471,8 @@ object Visit {
         }
         waitForFix()
         guide.waiting = false
-        lastFix = lat to lon
         val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
+        if (out != null) lastFix = Triple(lat, lon, time)
         if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
         if (following) GuidanceService.update(app)
         if (arrived) render() else renderGuide()
@@ -485,7 +500,11 @@ object Visit {
                 guide.then = ""
                 guide.thenAfter = ""
                 out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
-                guide.status = "Head back to the route, or press Stop to plan again."
+                guide.status = when {
+                    rerouting -> "Finding a new route…"
+                    noticed() -> notice
+                    else -> "Head back to the route, or press Stop to plan again."
+                }
                 if (out.optBoolean("deviation")) {
                     say("Off route. Head $direction to rejoin.")
                     announcer?.prompt("Off route. Head $direction to rejoin.", voiceState == "on")
@@ -502,7 +521,8 @@ object Visit {
                 out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
                 guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
                 guide.remaining = duration(out.getDouble("minutes")) + " · " + distance(out.getDouble("remaining")) + " left"
-                guide.status = ""
+                // Back on a route: a failure no longer applies; "New route ready." stays its 4 seconds.
+                guide.status = if (notice == "New route ready." && noticed()) notice else { notice = ""; "" }
                 val arrivedNow = out.getString("state") == "arrived"
                 if (out.has("prompt")) {
                     say(out.getString("speech"))
@@ -547,6 +567,7 @@ object Visit {
         lastFix = null
         rerouting = false
         rerouted = false
+        notice = ""
         background = false
         arrived = false
         session?.close()
