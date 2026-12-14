@@ -29,6 +29,7 @@
     <link rel="stylesheet" href="meet.css" />
     <link rel="stylesheet" href="journey.css" />
     <link rel="stylesheet" href="direct.css" />
+    <link rel="stylesheet" href="along.css" />
   </head>
   <body>
     <a class="skip" href="#planner">Skip to planner</a>
@@ -334,6 +335,7 @@
                 <p id="solo-status" role="status"></p>
                 <button id="get-routes" disabled>Compare road routes</button>
                 <button id="start-trip" hidden>Open journey</button>
+                <button id="find-stop" hidden>Find stops along route</button>
                 <div id="solo-arrival" hidden>
                   <label for="solo-time">Arrive by · local time</label>
                   <input id="solo-time" type="datetime-local" />
@@ -743,6 +745,80 @@
         External services can see your IP address.
         <a href="data.html" target="_blank">Data &amp; privacy ↗</a>
       </p>
+    </dialog>
+    <dialog id="along" aria-labelledby="along-title">
+      <header>
+        <div>
+          <small id="along-mode"></small>
+          <h2 id="along-title">Along the route</h2>
+        </div>
+        <button id="along-close" aria-label="Close stop search" autofocus>×</button>
+      </header>
+      <div class="along-view">
+        <div id="along-map" aria-label="Places along your chosen route"></div>
+        <button id="along-fit">Whole leg</button>
+        <a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
+      </div>
+      <div class="along-body">
+        <section id="along-browse">
+          <select id="along-leg" aria-label="Search along this leg"></select>
+          <div class="along-filters">
+            <select id="along-type" aria-label="Type of place">
+              <option value="cafe,bakery,ice_cream">Cafés &amp; bakeries</option>
+              <option value="restaurant,food_court,fast_food,marketplace">Food &amp; markets</option>
+              <option value="pub,bar">Pubs &amp; bars</option>
+              <option value="park,garden,picnic_site,playground">Parks &amp; play</option>
+              <option value="attraction,viewpoint,castle,museum,gallery,monument,artwork">Sights &amp; culture</option>
+              <option value="station,railway_station,train_station,bus_station,ferry_terminal">Stations</option>
+              <option value="hotel">Hotels</option>
+              <option value="">All places</option>
+            </select>
+            <select id="along-section" aria-label="Section of the leg">
+              <option value="0">Whole leg</option>
+              <option value="1">First third</option>
+              <option value="2">Middle third</option>
+              <option value="3">Last third</option>
+            </select>
+            <input id="along-query" type="search" maxlength="80" placeholder="Filter by name"
+              aria-label="Filter by name on this device" autocomplete="off" spellcheck="false" />
+            <select id="along-radius" aria-label="Distance from route">
+              <option value="100">Within 100 m</option>
+              <option value="300">Within 300 m</option>
+              <option value="750">Within 750 m</option>
+              <option value="2000">Within 2 km</option>
+            </select>
+          </div>
+          <div id="along-results" role="group" aria-label="Stops in travel order"></div>
+          <div id="along-pages">
+            <button id="along-prev" aria-label="Previous places">‹</button>
+            <span id="along-count"></span>
+            <button id="along-next" aria-label="More places">›</button>
+          </div>
+        </section>
+        <section id="along-review" hidden>
+          <small>Proposed stop</small>
+          <h3 id="along-place"></h3>
+          <p id="along-access"></p>
+          <label for="along-stay">Time at stop<select id="along-stay"></select></label>
+          <div id="along-times">
+            <div><small id="along-in-label"></small><strong id="along-in"></strong></div>
+            <div><small id="along-out-label"></small><strong id="along-out"></strong></div>
+          </div>
+          <strong id="along-change"></strong>
+          <p id="along-detail"></p>
+          <p id="along-caution"></p>
+        </section>
+      </div>
+      <footer>
+        <p id="along-info" role="status"></p>
+        <div>
+          <button id="along-compare">Compare times</button>
+          <button id="along-route">Route via 1</button>
+          <button id="along-back" hidden>Back</button>
+          <button id="along-apply" hidden>Add stop</button>
+          <button id="along-cancel" hidden>Cancel check</button>
+        </div>
+      </footer>
     </dialog>
     <dialog id="guide" aria-labelledby="guide-name">
       <div id="guide-head">

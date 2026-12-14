@@ -379,6 +379,9 @@ export async function localVenues(centre, types, metres, signal) {
   signal.throwIfAborted()
   return found
 }
+// A route can cross saved area boundaries. Use the fixed nationwide file.
+/** Find stops along a selected leg without sending its shape or filters. */
+export const placesAlong = (options) => searchDirectory(options)
 export async function localNames(query, near) {
   return namedPlaces(await cities, searchDirectory, query, near)
 }

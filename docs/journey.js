@@ -73,8 +73,9 @@ export function savedJourneys(basemap) {
 
 // Only a local archive can follow the viewport. A requested start or arrival map
 // is a fixed neighbourhood independent of panning, rerouting and GPS.
-function localMap(map, area, signal) {
-  const layer = overview(map, region, () => $('desk').classList.contains('night'), 'guide-overview')
+/** Draw from the fixed overview and any open local archive, without live tiles. */
+export function localMap(map, area, signal, id = 'guide-overview') {
+  const layer = overview(map, region, () => $('desk').classList.contains('night'), id)
   if (!area?.archive || area.header.maxZoom < 15) return layer
   let key, active
   const paint = async () => {
