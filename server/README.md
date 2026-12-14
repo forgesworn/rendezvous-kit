@@ -135,6 +135,14 @@ Install `traffic.py` in `server/` and create `traffic/` beside `site/`, writable
 
 Import the fixed path in `routes.caddy`, validate and reload Caddy. Verify the source, credit, age and coordinates in `traffic/wales-v1.json` from both planner origins. Serve this file with no-store. It is independent of the routing gateway and its rate limit. Keep the [publisher credit](https://traffic.wales/developers) and [licence](https://traffic.wales/copyright-statement) with the data. To retire, stop and disable the timer and withdraw that path.
 
+## Scottish road works
+
+`scotland.py` reads the [Scottish Road Works Register open data](https://roadworks.scot/publications/scottish-road-works-register-open-data) daily export under the Open Government Licence v3. It requests `https://downloads.srwr.scot/disruptions-export/api/v1/daily/` and follows only the publisher's redirect to its export file. No account or key is needed. Install the two `rendezvous-scotland` units, reload systemd and enable the timer. It runs twice a day because the register updates overnight. Each run downloads about 7 MB.
+
+The job keeps only structured fields: reference, phase, traffic management, status, start, end, street, town, the location wording and the point. Descriptions, promoters, bus details and geometry are dropped. Location wording that looks like contact details is dropped too. Restrictions that leave the carriageway open, works that have ended, and works starting more than 30 hours later are left out. A phase listed as closed, cleared or cancelled never appears, even if the current file still lists it. When a phase appears twice, the latest update wins. Up to 5% of damaged rows are skipped. Beyond that, or with a stale or future export, unexpected files or columns, the previous snapshot stays in place. Clients drop a snapshot 30 hours after the export, so one missed day makes it stale. Each report also carries its own end time.
+
+Import the fixed `/traffic/scotland-v1.json` path in `routes.caddy`. The December 2026 export gave about 4,400 reports in 1.1 MB, or 230 KB with gzip. This is a daily register of planned and current road works. It does not cover incidents or congestion, which need the gated Traffic Scotland DATEX II service. To retire it, stop and disable the timer and withdraw the path.
+
 For an `auto` route the optional `bypass` field accepts a single object with `lat` and `lon` values or an array of one to three distinct points. The gateway builds a 16-sided ring enclosing a 150 m radius around each centre. The planner checks every segment against all selected points before offering the first suitable route. The same rule applies to routes requested during guidance. Check the running Valhalla version supports `exclude_polygons` when upgrading. Only the client retains the centres. Each driving request for the selected leg includes its own points, subject to consent. Older installed clients still send a single object.
 
 ## Checks

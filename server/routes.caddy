@@ -53,6 +53,11 @@ handle_path /rendezvous/* {
 			root * /opt/bulk/rendezvous
 			file_server
 		}
+		handle /traffic/scotland-v1.json {
+			root * /opt/bulk/rendezvous
+			encode gzip
+			file_server
+		}
 		handle /map.json {
 			root * /opt/bulk/rendezvous
 			file_server
