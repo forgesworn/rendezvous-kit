@@ -909,6 +909,7 @@
         <a class="guide-credit" href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
       </div>
       <div class="guide-controls">
+        <div id="guide-lanes"></div>
         <select id="guide-part" aria-label="Choose a leg of this trip" hidden></select>
         <div id="guide-checks">
           <button id="guide-check-first" hidden></button>
@@ -964,6 +965,7 @@
       <div class="turns-modes" role="group" aria-label="Show directions">
         <button id="turns-all" aria-pressed="true">All steps</button>
         <button id="turns-junctions" aria-pressed="false">Signs &amp; exits</button>
+        <button id="turns-lanes" aria-pressed="false" hidden>Lanes</button>
       </div>
       <small id="turns-hint">Distances and times from the start of this stage. Select a step to view it on the map.</small>
       <div id="turns-results" role="group" aria-label="Steps in travel order" aria-describedby="turns-hint"></div>

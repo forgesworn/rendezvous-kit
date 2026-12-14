@@ -1,3 +1,4 @@
+import { isLaneGuidance } from './lib/index.js'
 import { turnDetails, checkTurn } from './turns.js'
 import { validAvoid } from './drive.js'
 import { prepareTrack } from './map/index.js'
@@ -36,6 +37,7 @@ export function journeyFor(route, name, mode) {
   const [startGap, endGap] = accessGaps(route)
   return {
     version: 1,
+    ...(mode === 'drive' && route.laneGuidance ? { laneGuidance: route.laneGuidance } : {}),
     ...(mode === 'drive' && route.avoid ? { avoid: route.avoid } : {}),
     ...(startGap ? { startGap } : {}),
     ...(endGap ? { endGap } : {}),
@@ -58,7 +60,7 @@ export function journeyFor(route, name, mode) {
 }
 
 /** Build a local turn index and consume fixes without retaining a position history. */
-export function prepareGuide({ version, name, mode, path, steps, startGap, endGap, avoid }) {
+export function prepareGuide({ version, name, mode, path, steps, startGap, endGap, avoid, laneGuidance }) {
   if (
     version !== 1 ||
     (avoid !== undefined && (mode !== 'drive' || !validAvoid(avoid))) ||
@@ -78,6 +80,8 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
     steps.at(-1).index !== path.length - 1
   )
     throw Error('Incomplete journey')
+  if (laneGuidance !== undefined && (mode !== 'drive' || !isLaneGuidance(laneGuidance, path.length)))
+    throw Error('Invalid lane markings')
   const track = prepareTrack(path)
   const starts = steps.map(({ index, text, minutes, street, speech }, i) => {
     checkTurn(steps[i])
@@ -103,11 +107,48 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
   const arrivalZone = Math.min(16, (track.lengthMetres - finalStart) / 2)
   const times = new Float64Array(starts.length)
   for (let i = last - 1; i >= 0; i--) times[i] = times[i + 1] + steps[i].minutes
+  // A marked junction can fall anywhere along a long instruction. Keep its
+  // position separate so it never advances the turn, speech or arrival clock.
+  let step = 0
+  const lanes = (laneGuidance ?? []).map((junction, order) => {
+    const { index } = junction
+    while (step < last - 1 && steps[step + 1].index <= index) step++
+    const metres = track.distanceAt(index)
+    const span = starts[step + 1] - starts[step]
+    const minutes = times[step] - (span ? (steps[step].minutes * (metres - starts[step])) / span : 0)
+    return { ...junction, order, step, atTurn: steps[step].index === index, metres, minutes }
+  })
+  function approaching(pos, accuracy) {
+    if (!lanes.length || pos !== accepted || accuracy > 20 || pos.offsetMetres > 15) return
+    let lo = 0,
+      hi = lanes.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (lanes[mid].metres <= pos.metres) lo = mid + 1
+      else hi = mid
+    }
+    const lane = lanes[lo]
+    if (!lane) return
+    const until = lane.metres - pos.metres
+    const margin = Math.max(4, accuracy, pos.offsetMetres)
+    const before = lane.atTurn ? lane.step - 1 : lane.step
+    // Avoid showing the next diagram across a turn or an ambiguous fix.
+    if (
+      until > 400 ||
+      until <= margin ||
+      pos.metres < starts[before] ||
+      (before > 0 && pos.metres - starts[before] <= margin) ||
+      (lo && pos.metres - lanes[lo - 1].metres <= margin)
+    )
+      return
+    return { ...lane, until }
+  }
   let accepted,
     pending,
     reversing = 0,
     arrival = 0
   return {
+    lanes,
     track,
     startGap,
     endGap,
@@ -234,7 +275,9 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
       const atTurn = lo > 0 && progress - starts[lo] <= Math.min(3, span / 4)
       const starting = departure || progress < Math.min(8, starts[1] / 2)
       const step = starting ? 0 : atTurn ? lo : hi
+      const lane = !arrived && !starting && !atTurn ? approaching(pos, accuracy) : undefined
       return {
+        ...(lane ? { lane } : {}),
         state: arrived ? 'arrived' : 'following',
         step,
         until: step === hi ? until : 0,

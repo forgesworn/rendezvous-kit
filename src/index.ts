@@ -15,6 +15,9 @@ export type {
   RouteMatrix,
   RouteLeg,
   RouteSign,
+  LaneDirection,
+  RouteLane,
+  LaneJunction,
   RouteGeometry,
   Venue,
   PlanningOptions,
@@ -61,3 +64,4 @@ export { GuidanceCues } from './guidance.js'
 export type { GuidanceCue, GuidanceFix } from './guidance.js'
 export { timetableQuery } from './engines/timetable.js'
 export type { TimetableLeg, TimetableJourney } from './engines/timetable.js'
+export { isLaneGuidance } from './lanes.js'

@@ -102,6 +102,15 @@ export function departureArrow(shape, guide, start, end, mode) {
   return length > 0 ? [shape[start], ...section(shape, track, start, 1, length)] : []
 }
 
+// A lane decision between instructions is its own junction on the path.
+export function laneFrame(shape, guide, index) {
+  return [
+    ...section(shape, guide.track, index, -1, reaches.drive).reverse(),
+    shape[index],
+    ...section(shape, guide.track, index, 1, reaches.drive),
+  ]
+}
+
 /** Frame the approach and departure together. Include a complete roundabout
  * for either of its paired turns when the two are within 500 metres. */
 export function junctionFrame(shape, guide, steps, index, mode) {

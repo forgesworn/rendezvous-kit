@@ -1,3 +1,4 @@
+import { decodeLanes } from '../lanes.js';
 import { decodePolyline } from './polyline.js';
 import { requestSignal, normaliseMetric, validateHttpUrl, validateTimeout, safeJson, truncateBody } from '../validate.js';
 /**
@@ -193,6 +194,7 @@ function decodeTrip(trip, origin, destination, mode) {
     }
     const tripLeg = trip.legs[0];
     const coordinates = decodePolyline(tripLeg.shape, 1e6);
+    const laneGuidance = mode === 'drive' ? decodeLanes(tripLeg.lane_guidance, coordinates) : undefined;
     const legs = tripLeg.maneuvers.map((m) => ({
         instruction: m.instruction,
         distanceKm: m.length,
@@ -225,5 +227,6 @@ function decodeTrip(trip, origin, destination, mode) {
             coordinates,
         },
         legs,
+        ...(laneGuidance ? { laneGuidance } : {}),
     };
 }

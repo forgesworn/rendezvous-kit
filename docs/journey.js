@@ -1,5 +1,6 @@
+import { laneStrip, preferred } from './lanes.js'
 import { turnBanner, turnList } from './turn-list.js'
-import { junctionFrame, departureArrow } from './turns.js'
+import { junctionFrame, departureArrow, laneFrame } from './turns.js'
 import { permission, nearby, region } from './maps.js'
 import { home } from './places.js'
 import { overview } from './overview.js'
@@ -288,12 +289,14 @@ export function openJourney(
   if (layer) backdrop.routeMap(layer)
   const canLoadDetail = () => !area && $('streets').value.trim() === home + 'map.json'
   const neighbourhoods = new Map()
+  const showLanes = laneStrip()
+  let selectedLane
   function detailChoice() {
-    const middle = step > 0 && step < last
+    const middle = !!selectedLane || (step > 0 && step < last)
     const first = !middle && journey === plan.firstWalk
     const label = middle ? 'Turn' : first ? 'Start' : 'Arrival'
     const [lat, lon] = middle
-      ? path[steps[step].index]
+      ? path[selectedLane?.index ?? steps[step].index]
       : first
         ? plan.firstWalk.path[0]
         : (plan.walk ?? plan).path.at(-1)
@@ -351,6 +354,8 @@ export function openJourney(
   function draw(next, prepared) {
     nextShape = undefined
     routeLine.getElement()?.classList.remove('guide-onward')
+    selectedLane = undefined
+    showLanes()
     guide = prepared
     guide.reset()
     cues.reset()
@@ -386,25 +391,28 @@ export function openJourney(
       ? 'Road route ends near the original stop. Check access to the pin.'
       : roadEnd(original.endGap)
   }
-  function showTurn(index, until, remaining, minutes) {
+  function showTurn(index, until, remaining, minutes, lane) {
+    const between = lane && !lane.atTurn
+    const start = between ? lane.index : steps[index].index
     const end = steps[index + 1]?.index ?? path.length - 1
-    if (index !== step || focus.isEmpty()) {
-      const part = shape.slice(steps[index].index, end + 1)
+    if (index !== step || focus.isEmpty() || selectedLane !== lane) {
+      const part = shape.slice(start, end + 1)
       focus.setLatLngs(part)
       arrows.clearLayers()
-      turnBanner(steps[index])
+      turnBanner(between ? undefined : steps[index])
       if (part.length > 1)
         directionArrow(
           map,
           arrows,
-          departureArrow(shape, guide, steps[index].index, end, mode),
+          departureArrow(shape, guide, start, end, mode),
           '#4437a6',
           'turn-arrow guide-arrow',
         )
-      turn.setLatLng(shape[steps[index].index]).addTo(map)
+      turn.setLatLng(shape[start]).addTo(map)
       if (Number.isFinite(map.getZoom())) labels.paint()
     }
     step = index
+    selectedLane = lane
     $('guide-distance').textContent =
       until == null
         ? 'Step ' + (index + 1) + ' of ' + steps.length
@@ -423,7 +431,10 @@ export function openJourney(
           : until > 4
             ? 'Arrive at ' + name
             : 'Near the end of the route'
-        : steps[index].text
+        : between
+          ? steps[index].street || 'After step ' + (index + 1)
+          : steps[index].text
+    if (between) $('guide-distance').textContent = 'Diagram ' + (lane.order + 1) + ' of ' + guide.lanes.length
     const next = until == null ? null : guide.nextTurn(index)
     const turnText = $('guide-turn')
     const followText = (turn) =>
@@ -445,7 +456,8 @@ export function openJourney(
     $('guide-time').textContent = ' · About ' + Math.ceil(minutes) + ' min'
     $('guide-progress').value = guide.track.lengthMetres - remaining
     $('guide-next').disabled = index === last
-    $('guide-prev').disabled = index === 0
+    if (between) spoken = text + '. ' + preferred(lane.lanes) + ' from the left. Check road signs.'
+    $('guide-prev').disabled = index === 0 && !between
   }
   function frame(points) {
     const height = map.getSize().y
@@ -456,8 +468,16 @@ export function openJourney(
       paddingBottomRight: [58, Math.min(94, height * 0.34)],
     })
   }
-  function preview(index, whole = false) {
-    showTurn(index, null, guide.track.lengthMetres - guide.starts[index], guide.times[index])
+  function preview(index, whole = false, lane) {
+    const marking = lane ?? guide.lanes.find((item) => item.step === index && item.atTurn)
+    showLanes(marking, 'From the left')
+    showTurn(
+      index,
+      null,
+      guide.track.lengthMetres - (lane?.metres ?? guide.starts[index]),
+      lane?.minutes ?? guide.times[index],
+      lane,
+    )
     detailButton(false)
     const gaps = accessNote(remainingGaps(plan, [plan.startGap, plan.endGap]))
     const walks = walkingNotes(plan)
@@ -465,9 +485,19 @@ export function openJourney(
       const minutes = Math.ceil(primary.times[0]) + walkingMinutes(plan)
       const check = plan.mode === 'drive' ? 'Check parking and access.' : 'Check cycle parking and access.'
       status(walks + ' · ' + minutes + ' min total. ' + (gaps || check))
-    } else status(gaps || 'Preview · Use the arrows to check each step.')
+    } else
+      status(
+        gaps ||
+          (marking ? 'Mapped lanes · Check road signs.' : 'Preview · Use the arrows to check each step.'),
+      )
     map.invalidateSize({ pan: false })
-    frame(whole ? shape : junctionFrame(shape, guide, steps, index, mode))
+    frame(
+      whole
+        ? shape
+        : lane && !lane.atTurn
+          ? laneFrame(shape, guide, lane.index)
+          : junctionFrame(shape, guide, steps, index, mode),
+    )
   }
   function controls(live) {
     $('guide-atlas').hidden = live || !!tiles || !canLoadDetail()
@@ -634,7 +664,7 @@ export function openJourney(
           layer = ready
           backdrop.routeMap(layer)
           controls(false)
-          preview(step)
+          preview(step, false, selectedLane)
           status('Route map ready. Step through the turns or save it offline.')
         }
       },
@@ -647,6 +677,7 @@ export function openJourney(
     const first = label === 'Start'
     const junction = label === 'Turn'
     const selected = step
+    const marking = selectedLane
     const current = journey
     if (
       !(await permission(
@@ -660,7 +691,7 @@ export function openJourney(
       ))
     )
       return
-    if (!canLoadDetail() || selected !== step || journey !== current) return
+    if (!canLoadDetail() || selected !== step || marking !== selectedLane || journey !== current) return
     await requestExtra(
       junction
         ? 'Loading streets around the turn…'
@@ -675,7 +706,7 @@ export function openJourney(
           neighbourhoods.set(label, detail)
           $('guide-detail').hidden = true
           backdrop.replace(Object.assign({}, ...neighbourhoods.values()))
-          if (junction) preview(selected)
+          if (junction) preview(selected, false, marking)
           else if (first) stage('firstWalk')
           else if (plan.walk) stage('walk')
           else preview(last)
@@ -752,13 +783,13 @@ export function openJourney(
     detach()
     frame(nextShape ?? (nearest && here ? [...shape, here] : shape))
   }
-  function browse(index) {
+  function browse(index, lane) {
     if (!onward.hidden) {
       if (nextShape) draw(journey, original)
       board.clear()
       controls(false)
     }
-    preview(index)
+    preview(index, false, lane)
     voice.say(spoken)
   }
   $('guide-steps').onclick = () => {
@@ -769,9 +800,18 @@ export function openJourney(
       journey === plan.firstWalk || original.endGap
         ? steps.with(last, { ...steps[last], text: endNote(false) })
         : steps
-    turnList({ steps: entries, guide, step, title: label + ' · ' + name, distance, signal, choose: browse })
+    turnList({
+      steps: entries,
+      guide,
+      step,
+      selectedLane,
+      title: label + ' · ' + name,
+      distance,
+      signal,
+      choose: browse,
+    })
   }
-  $('guide-prev').onclick = () => browse(step - 1)
+  $('guide-prev').onclick = () => browse(selectedLane && !selectedLane.atTurn ? step : step - 1)
   $('guide-next').onclick = () => browse(step + 1)
   $('guide-stop').onclick = pause
   function offerNext(label, action) {
@@ -861,6 +901,8 @@ export function openJourney(
       arrows.clearLayers()
       board.clear()
       turnBanner()
+      selectedLane = undefined
+      showLanes()
       $('guide-distance').textContent = 'Paused'
       $('guide-time').textContent = $('guide-left').textContent = $('guide-index').textContent = ''
       status(text)
@@ -931,6 +973,7 @@ export function openJourney(
       } else {
         recovery.clear()
         nearest = null
+        showLanes(update.lane, update.lane ? 'In ' + distance(update.lane.until) : '', timestamp)
         showTurn(update.step, update.until, update.remaining, update.minutes)
         const stage = journey === plan.firstWalk ? 'firstWalk' : journey === plan.walk ? 'walk' : 'road'
         board.follow(stage, update.minutes, { ferry: includesFerry, gap: !!guide.endGap && !journey.walk })
@@ -1051,6 +1094,8 @@ export function openJourney(
       cancelRequest()
       session.abort()
       turnBanner()
+      selectedLane = undefined
+      showLanes()
       stop()
       map.remove()
       $('guide-map').replaceChildren()
