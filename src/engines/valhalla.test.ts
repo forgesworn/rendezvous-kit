@@ -478,6 +478,50 @@ describe('ValhallaEngine', () => {
       expect(leg1.highway).toBeUndefined()     // false → omitted
     })
 
+    it('keeps signposted junctions separate from roundabout exit counts', async () => {
+      const step = { instruction: 'Follow the road.', length: 0.5, time: 60 }
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          trip: {
+            summary: { time: 180, length: 1.5 },
+            legs: [{
+              shape: mockShape,
+              maneuvers: [
+                { ...step, type: 26, roundabout_exit_count: 3 },
+                {
+                  ...step, type: 27,
+                  sign: {
+                    exit_number_elements: [{ text: ' 6A ', consecutive_count: 1 }],
+                    exit_branch_elements: [{ text: 'M25' }, { text: 'M25' }, { text: 'A1' }],
+                    exit_toward_elements: [{ text: 'York' }, null, { text: 'Leeds' }],
+                    exit_name_elements: [{ text: 'Museum Hill' }],
+                    other: [{ text: 'unknown' }],
+                  },
+                },
+                {
+                  ...step, type: 20, roundabout_exit_count: -1,
+                  sign: {
+                    exit_number_elements: 'not an array',
+                    exit_toward_elements: [null, { text: 1 }, { text: '  ' }, { text: 'x'.repeat(150) }],
+                  },
+                },
+              ],
+            }],
+          },
+        }),
+      })
+      const { legs } = await engine.computeRoute({ lat: 51, lon: -1 }, { lat: 52, lon: -1 }, 'drive')
+      expect(legs![0].roundaboutExit).toBe(3)
+      expect(legs![0].sign).toBeUndefined()
+      expect(legs![1].sign).toEqual({
+        exitNumbers: ['6A'], branches: ['M25', 'A1'], towards: ['York', 'Leeds'], names: ['Museum Hill'],
+      })
+      expect(legs![1].roundaboutExit).toBeUndefined()
+      expect(legs![2].sign).toBeUndefined()
+      expect(legs![2].roundaboutExit).toBeUndefined()
+    })
+
     it('omits streetNames when Valhalla returns empty array', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,

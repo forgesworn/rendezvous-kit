@@ -584,3 +584,271 @@ body:has(#guide[open]) {
     background: #fffdf5;
   }
 }
+#guide #guide-steps {
+  background: #d4fa9b;
+  color: #123728;
+  min-height: 36px;
+  margin: -5px -5px -5px 0;
+  padding: 3px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+#guide-steps span {
+  font-size: 18px;
+  vertical-align: -1px;
+}
+.turn-panel {
+  display: flow-root;
+  margin-top: 4px;
+}
+#guide-symbol {
+  float: left;
+  margin-right: 8px;
+}
+#guide-symbol:empty,
+#guide-signs:empty {
+  display: none;
+}
+.turn-symbol {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 36px;
+  height: 36px;
+  color: inherit;
+}
+.turn-symbol svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.turn-count {
+  position: absolute;
+  top: 14%;
+  font-size: 14px;
+  line-height: 1.55;
+}
+#guide-symbol {
+  color: #d4fa9b;
+}
+#guide-signs {
+  margin-top: 7px;
+}
+.turn-signs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.turn-signs > span {
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 670;
+  color: #205142;
+  border-radius: 6px;
+  padding: 3px 7px;
+  background: #e2eee7;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+#guide-signs .turn-signs > span {
+  background: #edf9eb;
+  color: #164736;
+}
+#turns-list {
+  width: min(550px, 96vw);
+  max-width: 100vw;
+  height: min(82dvh, 800px);
+  max-height: 100dvh;
+  padding: 16px 18px 10px;
+  overflow: hidden;
+}
+#turns-list[open] {
+  display: grid;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+}
+.turns-head,
+.turns-footer,
+.turns-modes,
+.turn-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+.turns-head > div {
+  min-width: 0;
+}
+#turns-name {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 13px;
+}
+#turns-list button {
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 650;
+}
+#turns-list :is(#turns-close, #turns-prev, #turns-more) {
+  width: 44px;
+  flex-shrink: 0;
+  line-height: 1;
+  background: #eceee6;
+  font-size: 25px;
+}
+#turns-list button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+#turns-list #turns-query {
+  min-width: 0;
+  margin: 13px 0 8px;
+  min-height: 44px;
+  font-size: 16px;
+}
+.turns-modes button {
+  background: #ebeee5;
+  flex: 1;
+  padding: 4px;
+}
+.turns-modes [aria-pressed='true'] {
+  background: #164736;
+  color: white;
+}
+#turns-hint {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0;
+  line-height: 1.38;
+}
+#turns-results {
+  overflow: auto;
+  overscroll-behavior: contain;
+  position: relative;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+#turns-results .turn-item {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  margin: 4px 0;
+  padding: 12px 9px;
+  align-items: start;
+  outline-offset: -3px;
+}
+.turn-item:hover,
+.turn-item[aria-current] {
+  background: #e6efe4;
+}
+.turn-item[aria-current] {
+  box-shadow: inset 0 0 0 1px #34745e;
+}
+.turn-item .turn-symbol {
+  border-radius: 12px;
+  color: #194d3e;
+  background: #edf0e8;
+  padding: 3px;
+  font-size: 12px;
+}
+.turn-item[aria-current] .turn-symbol {
+  background: #174e3b;
+  color: white;
+}
+.turn-item .turn-count {
+  font-size: 12px;
+  top: 20%;
+}
+.turn-item .turn-body {
+  overflow-wrap: anywhere;
+}
+.turn-meta {
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+  line-height: 1.2;
+  margin-bottom: 5px;
+}
+.turn-body strong {
+  font-weight: 620;
+  font-size: 15px;
+  line-height: 1.35;
+  display: block;
+}
+.turn-item .turn-signs {
+  margin-top: 7px;
+}
+.turn-item[aria-current] .turn-signs > span {
+  background: #fff;
+}
+.turns-footer {
+  margin-top: 6px;
+  text-align: center;
+}
+#turns-count {
+  flex: 1;
+  font-weight: 620;
+}
+@media (max-width: 480px), (max-height: 520px) {
+  #turns-list {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    padding: 12px;
+  }
+  .turns-head h2 {
+    font-size: 24px;
+  }
+  #guide-symbol .turn-symbol {
+    width: 30px;
+    height: 30px;
+  }
+  #guide-symbol .turn-count {
+    font-size: 12px;
+  }
+}
+@media (max-height: 520px) and (min-width: 570px) {
+  #turns-list[open] {
+    grid-template-columns: min(39%, 290px) 1fr;
+    grid-template-rows: auto auto auto 1fr auto;
+    column-gap: 12px;
+  }
+  #turns-results {
+    grid-column: 2;
+    grid-row: 1/-1;
+  }
+  #turns-list #turns-query {
+    margin-top: 6px;
+  }
+}
+
+@media (max-width: 360px), (max-height: 500px) and (orientation: landscape) {
+  #guide-banner {
+    top: 9px;
+    left: 9px;
+    right: 9px;
+    padding: 8px 10px;
+  }
+  #guide-turn {
+    font-size: 16px;
+    line-height: 1.2;
+    font-weight: 660;
+    margin-top: 1px;
+  }
+  #guide-signs {
+    margin-top: 4px;
+  }
+  #guide-signs .turn-signs > span {
+    padding: 2px 6px;
+  }
+}

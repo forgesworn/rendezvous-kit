@@ -178,6 +178,13 @@
         page stops updates and ends any automatic rerouting permission.
       </p>
       <p>
+        Before following, All steps lists the current stage in travel order. Search those steps by road,
+        place or exit and select a result to see its approach and departure. Signs &amp; exits filters the
+        list to signposts, exits and roundabouts. Times and distances run from the start of this stage.
+        Search and step selection use the directions already on your device. Closing the list clears
+        the search. Saved journeys include available turn types, sign text and roundabout exit counts.
+      </p>
+      <p>
         While you follow a route, choose Finish to see estimated arrival and departure times in your
         device’s time zone. These use your progress, the remaining directions, checked walks and planned
         stays. Live traffic and unverified access time are excluded. If access time is missing, the planner
@@ -199,10 +206,13 @@
         it unless you choose Save offline.
       </p>
       <p>
-        Start map on the first walk and Arrival map on the other stages each ask separately before
-        requesting a fixed neighbourhood around the planned start or end. With the default map and no local
-        archive open, dl.forgesworn.dev on Hetzner receives your IP and up to nine tile addresses per map. Moving the map and following your location request no
-        further tiles. This detail is discarded when you close the journey.
+        During a preview, Turn map asks before loading the area around the selected intermediate step.
+        Start map on the first walk and Arrival map on the other stages load the planned start or end
+        with separate permission. With the default map and no local archive open, dl.forgesworn.dev on
+        Hetzner receives your IP and up to nine tile addresses per map. These can reveal the selected
+        area. Moving the map, changing steps and following your location request no further tiles.
+        A new turn map replaces the previous one. Closing the journey discards these local areas.
+        Choose Route map to include a fixed map in an offline save.
       </p>
       <p>
         Position and arrival are estimates. Parallel roads, junctions or a route that doubles back can confuse

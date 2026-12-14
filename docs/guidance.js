@@ -1,3 +1,4 @@
+import { turnDetails, checkTurn } from './turns.js'
 import { validAvoid } from './drive.js'
 import { prepareTrack } from './map/index.js'
 import { distanceFromCoords, initialBearing } from './lib/geohash/geodesy.js'
@@ -43,6 +44,7 @@ export function journeyFor(route, name, mode) {
     path: route.geometry.coordinates.map(([lon, lat]) => [lat, lon]),
     steps: route.legs.map((leg) => ({
       index: leg.beginShapeIndex,
+      ...turnDetails(leg),
       ...(leg.ferry ? { ferry: true } : {}),
       street: typeof leg.streetNames?.[0] === 'string' ? leg.streetNames[0].slice(0, 100) : undefined,
       speech:
@@ -78,6 +80,7 @@ export function prepareGuide({ version, name, mode, path, steps, startGap, endGa
     throw Error('Incomplete journey')
   const track = prepareTrack(path)
   const starts = steps.map(({ index, text, minutes, street, speech }, i) => {
+    checkTurn(steps[i])
     if (speech !== undefined && (typeof speech !== 'string' || speech.length > 500))
       throw Error('Invalid spoken directions')
     if (street !== undefined && (typeof street !== 'string' || street.length > 100))

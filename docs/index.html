@@ -893,8 +893,13 @@
           <div class="guide-line">
             <span id="guide-distance"></span>
             <span id="guide-index"></span>
+            <button id="guide-steps" aria-haspopup="dialog">All steps <span aria-hidden="true">›</span></button>
           </div>
-          <strong id="guide-turn" aria-live="polite"></strong>
+          <div class="turn-panel">
+            <div id="guide-symbol"></div>
+            <strong id="guide-turn" aria-live="polite"></strong>
+          </div>
+          <div id="guide-signs"></div>
         </div>
         <div id="guide-maptools">
           <button id="guide-centre" hidden>Re-centre</button>
@@ -944,6 +949,28 @@
           <button id="guide-stop" hidden>Stop location</button>
           <button id="guide-next" aria-label="Next step">›</button>
         </div>
+      </div>
+    </dialog>
+    <dialog id="turns-list" aria-labelledby="turns-title">
+      <div class="turns-head">
+        <div>
+          <small id="turns-name"></small>
+          <h2 id="turns-title">Route steps</h2>
+        </div>
+        <button id="turns-close" aria-label="Close steps" autofocus>×</button>
+      </div>
+      <input id="turns-query" type="search" placeholder="Find a road, place or exit" maxlength="80"
+        aria-label="Search these steps" autocomplete="off" spellcheck="false" />
+      <div class="turns-modes" role="group" aria-label="Show directions">
+        <button id="turns-all" aria-pressed="true">All steps</button>
+        <button id="turns-junctions" aria-pressed="false">Signs &amp; exits</button>
+      </div>
+      <small id="turns-hint">Distances and times from the start of this stage. Select a step to view it on the map.</small>
+      <div id="turns-results" role="group" aria-label="Steps in travel order" aria-describedby="turns-hint"></div>
+      <div class="turns-footer">
+        <button id="turns-prev" aria-label="Previous page">‹</button>
+        <span id="turns-count" role="status"></span>
+        <button id="turns-more" aria-label="Next page">›</button>
       </div>
     </dialog>
     <dialog id="consent">

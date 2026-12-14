@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'9719bd7fa3ae8b348e'
+const name=prefix+'1cd71cdc23a0e6992e'
 const files=[
   "along-search.js",
   "along.css",
@@ -131,6 +131,8 @@ const files=[
   "together.js",
   "transit.js",
   "trips.js",
+  "turn-list.js",
+  "turns.js",
   "voice.js"
 ]
 const scope=self.registration.scope

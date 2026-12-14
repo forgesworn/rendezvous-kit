@@ -9,6 +9,7 @@ export type {
   MatrixEntry,
   RouteMatrix,
   RouteLeg,
+  RouteSign,
   RouteGeometry,
 } from './types.js'
 export { ManoeuvreType } from './types.js'

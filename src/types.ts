@@ -126,6 +126,18 @@ export const ManoeuvreType = {
   kMergeLeft: 38,
 } as const
 
+/** Signposted text at a junction, in router order. */
+export interface RouteSign {
+  /** Identifiers on exit signs, such as 6A. */
+  exitNumbers?: string[]
+  /** Roads reached by taking this branch. */
+  branches?: string[]
+  /** Destinations shown on the signs. */
+  towards?: string[]
+  /** Names of exits or junctions. */
+  names?: string[]
+}
+
 /** A single manoeuvre in a route. */
 export interface RouteLeg {
   instruction: string
@@ -133,6 +145,10 @@ export interface RouteLeg {
   durationMinutes: number
   /** Valhalla manoeuvre type (0-38). See ManoeuvreType const. */
   type?: number
+  /** One-based count of the exit to take at a roundabout. */
+  roundaboutExit?: number
+  /** Signposted roads, destinations and junction identifiers where available. */
+  sign?: RouteSign
   /** Street names along this manoeuvre. */
   streetNames?: string[]
   /** Street names at the transition point (if different from streetNames). */
