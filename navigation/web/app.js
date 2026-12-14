@@ -29,6 +29,7 @@ const state = {
   selected: 0,
   traffic: null,
   trafficTimer: 0,
+  trafficRound: 0,
   journey: null,
   info: null,
   session: null,
@@ -123,9 +124,13 @@ function ask(kind, ...args) {
 let directory = null
 function loadDirectory() {
   directory ??= (async () => {
-    const bytes = await gunzip(new Uint8Array(await (await fetch('./shared/cities.json.gz')).arrayBuffer()))
-    return core.towns(bytes)
-  })()
+    const res = await fetch('./shared/cities.json.gz')
+    if (!res.ok) throw Error('The town list could not be loaded.')
+    return core.towns(await gunzip(new Uint8Array(await res.arrayBuffer())))
+  })().catch((e) => {
+    directory = null // try again on the next search
+    throw e
+  })
   return directory
 }
 
@@ -340,6 +345,7 @@ const sources = [
   { name: 'scotland', file: 'traffic/scotland-v1.json', limit: 4 << 20, label: 'Scottish road works', stale: 'are out of date' },
 ]
 function clearTraffic(note = '') {
+  state.trafficRound++ // answers still on their way are ignored
   clearTimeout(state.trafficTimer)
   state.traffic = null
   $('traffic-note').textContent = note
@@ -380,13 +386,16 @@ function judgeTraffic() {
   if (next < Infinity)
     state.trafficTimer = setTimeout(() => {
       judgeTraffic()
-      renderRoutes()
+      if (!$('routes').hidden) renderRoutes() // never draw over guidance
     }, Math.min(2 ** 31 - 1, Math.max(0, next - now) + 50))
 }
 $('check-traffic').addEventListener('click', async () => {
   if (!(await ask('traffic'))) return ($('traffic-note').textContent = 'Not checked. Routes are compared without reports.')
   $('traffic-note').textContent = 'Checking…'
+  const round = ++state.trafficRound
+  const plan = state.plan
   const fetched = await Promise.allSettled(sources.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
+  if (round !== state.trafficRound || plan !== state.plan || $('routes').hidden) return
   clearTraffic()
   state.traffic = { held: {}, routes: [] }
   sources.forEach((source, i) => {
@@ -460,7 +469,8 @@ function onFix(lat, lon, accuracy, time) {
     $('then').textContent = ''
     $('reroute').hidden = false
     guideStatus('You can ask for a new route from here. That sends your position.')
-    if (out.prompt) say('Off route. Head ' + out.direction + ' to rejoin.')
+    // Speak once the core reports a sustained, confident deviation.
+    if (out.deviation) say('Off route. Head ' + out.direction + ' to rejoin.')
     return drawGuide(out)
   }
   $('banner').classList.remove('away')
@@ -517,11 +527,10 @@ $('stop').addEventListener('click', () => {
   $('routes-status').textContent = 'Guidance stopped. Location is off.'
 })
 
-$('voice').addEventListener('click', () => {
-  if (!voice?.available()) {
+$('voice').addEventListener('click', async () => {
+  if (!state.voiceOn && !(await voice?.ready())) {
     $('voice').textContent = 'No offline voice'
-    $('voice').disabled = true
-    return guideStatus('This device has no on-device voice, so directions stay on screen.')
+    return guideStatus('This device has no English on-device voice, so directions stay on screen.')
   }
   state.voiceOn = !state.voiceOn
   $('voice').textContent = state.voiceOn ? 'Voice on' : 'Voice off'
@@ -535,8 +544,12 @@ $('reroute').addEventListener('click', async () => {
   const end = state.journey.path.at(-1)
   const req = { from: here, to: { lat: end[0], lon: end[1] }, mode: state.journey.mode, ...(state.journey.avoid ? { avoid: state.journey.avoid } : {}) }
   guideStatus('Finding a new route…')
+  const session = state.session
+  // Only the guidance that asked, and is still following, takes the answer.
+  const current = () => state.session === session && state.stopWatch
   try {
     const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 16 << 20, timeout: 30000 })
+    if (!current()) return
     const plan = core.plan(req, bytes)
     const journey = plan.journey(0, state.journey.name)
     plan.free()
@@ -547,6 +560,7 @@ $('reroute').addEventListener('click', async () => {
     $('reroute').hidden = true
     guideStatus('New route ready.')
   } catch (e) {
+    if (!current()) return
     guideStatus(navigator.onLine && !e.offline ? 'No new route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.')
   }
 })

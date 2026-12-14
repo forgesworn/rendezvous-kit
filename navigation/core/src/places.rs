@@ -62,12 +62,18 @@ pub struct Towns {
 const UK_SUFFIXES: [&str; 8] =
     ["uk", "gb", "united kingdom", "great britain", "england", "scotland", "wales", "northern ireland"];
 
+/// `q` without `suffix`, compared ignoring ASCII case. Never cuts inside a character.
+fn strip_ascii_suffix<'a>(q: &'a str, suffix: &str) -> Option<&'a str> {
+    let cut = q.len().checked_sub(suffix.len())?;
+    (q.is_char_boundary(cut) && q[cut..].eq_ignore_ascii_case(suffix)).then(|| &q[..cut])
+}
+
 /// Split `Cardiff, UK` or `Cork, IE` into the place text and a country code.
+/// Every cut is made on `q` itself, so no character can be split.
 fn country_suffix(q: &str) -> (&str, Option<String>) {
-    let lower = q.to_lowercase();
-    if lower.len() == q.len() {
+    {
         for suffix in UK_SUFFIXES {
-            if let Some(head) = lower.strip_suffix(suffix) {
+            if let Some(head) = strip_ascii_suffix(q, suffix) {
                 let trimmed = head.trim_end_matches(|c: char| c.is_whitespace());
                 let separated = trimmed.len() < head.len();
                 let place = if let Some(before) = trimmed.strip_suffix(',') {
@@ -186,7 +192,7 @@ impl Towns {
             }
         }
         let strength = |hit: &Place| {
-            let name = &hit.name[..hit.name.len().saturating_sub(4)];
+            let name = hit.name.get(..hit.name.len().saturating_sub(4)).unwrap_or(&hit.name);
             if !same_town(name, text) {
                 0
             } else if hit.name.ends_with("GB") || hit.name.ends_with("IE") {
@@ -287,6 +293,19 @@ pub fn metres_between(a: &Place, lat: f64, lon: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn country_suffix_never_splits_a_character() {
+        // Lowercasing changes byte lengths here but keeps the total equal.
+        assert_eq!(country_suffix("\u{23A}\u{23A},\u{A0}u\u{212A}").1, None);
+        assert_eq!(country_suffix("Cardiff, UK"), ("Cardiff", Some("GB".into())));
+        assert_eq!(country_suffix("Cardiff wales"), ("Cardiff", Some("GB".into())));
+        assert_eq!(country_suffix("é, ie"), ("é", Some("IE".into())));
+        for q in ["\u{A0}uk", "Ⱥ,\u{A0}gb", "\u{212A}", "ẞ uk", "ǅ, wales"] {
+            let _ = country_suffix(q);
+        }
+    }
+
     use crate::json::parse;
 
     fn towns() -> Towns {

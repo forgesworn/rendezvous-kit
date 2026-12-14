@@ -130,7 +130,9 @@ impl Reader<'_> {
             }
             Some(b'{') => {
                 self.at += 1;
-                let mut fields = Vec::new();
+                let mut fields: Vec<(String, Value)> = Vec::new();
+                // Large objects get a key index so repeated-key checks stay cheap.
+                let mut index: Option<std::collections::BTreeMap<String, usize>> = None;
                 self.space();
                 if self.bytes.get(self.at) == Some(&b'}') {
                     self.at += 1;
@@ -149,10 +151,20 @@ impl Reader<'_> {
                     self.at += 1;
                     let value = self.value(depth + 1)?;
                     // Match JSON.parse: a repeated key keeps the last value.
-                    if let Some(slot) = fields.iter_mut().find(|(k, _)| *k == key) {
-                        slot.1 = value;
+                    let found = match &index {
+                        Some(map) => map.get(&key).copied(),
+                        None => fields.iter().position(|(k, _)| *k == key),
+                    };
+                    if let Some(i) = found {
+                        fields[i].1 = value;
                     } else {
+                        if let Some(map) = &mut index {
+                            map.insert(key.clone(), fields.len());
+                        }
                         fields.push((key, value));
+                        if index.is_none() && fields.len() > 16 {
+                            index = Some(fields.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect());
+                        }
                     }
                     self.space();
                     match self.bytes.get(self.at) {
@@ -206,6 +218,9 @@ impl Reader<'_> {
     }
     fn hex4(&mut self) -> Result<u32, &'static str> {
         let slice = self.bytes.get(self.at..self.at + 4).ok_or("Invalid escape")?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err("Invalid escape");
+        }
         let text = std::str::from_utf8(slice).map_err(|_| "Invalid escape")?;
         let code = u32::from_str_radix(text, 16).map_err(|_| "Invalid escape")?;
         self.at += 4;
@@ -379,6 +394,26 @@ pub fn js_trim(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_need_four_hex_digits() {
+        assert!(parse(br#""\u+041""#).is_err());
+        assert!(parse(br#""\u-041""#).is_err());
+        assert_eq!(parse(br#""\u0041""#).unwrap(), Value::Str("A".into()));
+    }
+
+    #[test]
+    fn many_keys_parse_quickly_and_keep_the_last_value() {
+        let mut text = String::from("{");
+        for i in 0..200_000 {
+            text.push_str(&format!("\"k{i}\":{i},"));
+        }
+        text.push_str("\"k7\":-1}");
+        let value = parse(text.as_bytes()).unwrap();
+        assert_eq!(field(&value, "k7").and_then(Value::num), Some(-1.));
+        assert_eq!(field(&value, "k199999").and_then(Value::num), Some(199999.));
+    }
+
 
     #[test]
     fn round_trips_nested_values() {

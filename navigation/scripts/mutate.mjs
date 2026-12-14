@@ -20,6 +20,10 @@ const odd = [
   '', 'x', '\u0000', '\ud800', '\udfff\ud800', 'é'.repeat(300), '9'.repeat(400), null, true, false,
   [], {}, [[]], [[1]], [[NaN, NaN]], { version: 1 }, Array.from({ length: 70 }, () => 0),
 ]
+// Characters whose byte length changes when lowercased, spaces of other
+// widths and combining marks: the shapes that split strings badly.
+const tricky = ['Ⱥ', 'Ⱦ', '\u212A', '\u2126', 'ẞ', 'ǅ', 'İ', 'ı', 'ſ', '\u00A0', '\u2009', '\u3000', 'é', 'e\u0301', ',', ' ', 'u', 'k', 'g', 'b', 'U', 'K', 'wales', 'Scotland', 'St', '.', '9', 'CF', '\ud83d\ude97']
+const trickyText = () => Array.from({ length: 1 + Math.floor(rand() * 9) }, () => pick(tricky)).join('')
 const hostileText = ['{', '[', '"', '[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[', '1e999', '-', '{"a":1,"a":2}', '"\\ud800"', '"\\u12"', '﻿{}', '{"a":1}x']
 
 function walk(value, visit) {
@@ -67,6 +71,7 @@ function attempt(label, fn) {
   } catch (e) {
     if (e instanceof WebAssembly.RuntimeError || !(e instanceof Error) || /^(?:Released)$/.test(e.message)) {
       traps.push(label + ': ' + e)
+      directory = null
       return loadCore(wasm).then((fresh) => (core = fresh))
     }
     assert.ok(typeof e.message === 'string' && e.message.length > 0 && e.message.length < 300, label + ' error text: ' + e.message)
@@ -82,6 +87,7 @@ const journey = plan.journey(0, 'Senedd')
 plan.free()
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
 const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows
+let directory = null
 const pack = [['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]
 
 for (let i = 0; i < rounds; i++) {
@@ -108,12 +114,18 @@ for (let i = 0; i < rounds; i++) {
   if (i % 5 === 0) await attempt('towns', () => {
     const t = core.towns(variant(towns))
     try {
-      t.search(pick(['Cardiff', '', 'St ', 'é'.repeat(200), '\ud800', '51.4, -3.1', 'NaN, NaN', '9'.repeat(400)]))
+      t.search(pick(['Cardiff', '', 'St ', 'é'.repeat(200), '\ud800', '51.4, -3.1', 'NaN, NaN', '9'.repeat(400), 'ȺȺ,\u00A0u\u212A']))
     } finally {
       t.free()
     }
   })
+  await attempt('town text', () => {
+    directory ??= core.towns(towns)
+    directory.search(trickyText())
+    directory.search(trickyText() + pick([', uk', ' wales', ',\u00A0u\u212A', ', IE', ',gb']))
+  })
   await attempt('postcode', () => {
+    core.postcodeArea(trickyText())
     core.postcodeArea(pick(['CF99 1SN', '', 'ZZ', '\ud800', '9'.repeat(300)]))
     core.postcodeMatch(variant(pack), pick(['CF99 1SN', 'CF10', '', 'é']))
   })

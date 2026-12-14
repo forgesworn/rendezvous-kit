@@ -49,6 +49,9 @@ async function answer(req, res, path) {
   entry.unknown = true
   return res.writeHead(404).end()
 }
+// Requests to any other origin, from every browser context in this check.
+const unexpected = []
+const watch = (ctx) => ctx.on('request', (r) => !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
 let unreachable = false
 const server = await startServer({ service: answer, unreachable: () => unreachable })
 
@@ -122,8 +125,9 @@ try {
   await context.addInitScript(devices)
   // Anything outside this origin is a failure; the page's policy should
   // also refuse it, which the init script records.
-  const unexpected = []
-  context.on('request', (r) => !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
+  watch(context)
+  // A cookie for this origin must never be sent with a service request.
+  await context.addCookies([{ name: 'tracker', value: 'should-not-leave', url: server.site }])
   const page = await context.newPage()
   lastPage = page
   page.setDefaultTimeout(15000)
@@ -169,7 +173,8 @@ try {
   assert.equal(count('api/route'), 1)
   const sent = calls.find((c) => c.url === 'api/route')
   const body = JSON.parse(sent.body)
-  assert.ok(!sent.referer && !sent.cookie, 'No referrer or cookie')
+  assert.ok(!sent.referer, 'No referrer')
+  assert.equal(sent.cookie, undefined, 'The origin cookie was not sent')
   assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
   assert.equal(body.costing, 'auto')
   assert.equal(body.alternates, 2)
@@ -232,7 +237,8 @@ try {
   // Voice: a cloud voice is never used.
   await $('voice').click()
   assert.equal(await $('voice').textContent(), 'No offline voice')
-  // A missed turn: off the route long enough to report it.
+  // A missed turn: the banner changes at once; a spoken warning waits for a
+  // sustained deviation (checked with the on-device voice below).
   const [lat, lon] = along(route, 300, 300)[0]
   const away = Array.from({ length: 6 }, (_, k) => [lat, lon + (250 + k * 10) / 69000])
   for (let k = 0; k < away.length; k++) await page.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[away[k]], k * 1000])
@@ -267,7 +273,7 @@ try {
   const end = mock.rerouted.path.at(-1)
   await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
   await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
-  assert.deepEqual(await page.evaluate(() => window.__spoken), [], 'A remote voice is never used')
+  assert.deepEqual(await page.evaluate(() => window.__spoken), [], 'Nothing is spoken through a remote voice')
   const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
   assert.deepEqual(geo, { live: 0, cleared: 1 }, 'Arrival stops location')
   assert.equal(calls.length, before + 1)
@@ -334,6 +340,7 @@ try {
   // Layout in other shapes: no sideways scrolling and large touch targets.
   for (const [width, height] of [[320, 640], [844, 390], [1280, 800]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+    watch(ctx)
     await ctx.addInitScript(devices)
     const p = await ctx.newPage()
     await p.goto(server.site)
@@ -362,6 +369,7 @@ try {
 
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(spoken)
   await spoken.addInitScript(devices, { localVoice: true })
   const v = await spoken.newPage()
   v.setDefaultTimeout(15000)
@@ -383,6 +391,13 @@ try {
   const said = await v.evaluate(() => window.__spoken)
   assert.ok(said.length > 0, 'Prompts are spoken')
   assert.ok(said.every((s) => s.startsWith('Device voice: ')), 'Only the on-device voice speaks: ' + said.join(' | '))
+  // Leaving the route is spoken only once it is sustained.
+  const [vlat, vlon] = along(paths[0], 600, 600)[0]
+  await v.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[[vlat, vlon + 300 / 69000]], 1000])
+  await v.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  assert.ok(!(await v.evaluate(() => window.__spoken)).some((t) => /Off route/.test(t)), 'One stray fix is not announced')
+  for (let k = 1; k <= 6; k++) await v.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[[vlat, vlon + (300 + k * 10) / 69000]], 1000 + k * 1000])
+  assert.ok((await v.evaluate(() => window.__spoken)).some((t) => /Device voice: Off route\. Head \w/.test(t)), 'A sustained deviation is announced')
   await spoken.close()
   console.log('On-device voice passed:', said[0])
 
@@ -396,6 +411,7 @@ try {
     ])
   mock.traffic = () => bulletin(Date.now() - 60000)
   const scot = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(scot)
   await scot.addInitScript(devices)
   const e = await scot.newPage()
   e.setDefaultTimeout(15000)
@@ -427,6 +443,7 @@ try {
   assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/)
   await scot.close()
   console.log('Scottish closure ended on the device and a stale Scottish file was refused, with Welsh reports current')
+  assert.deepEqual(unexpected, [], 'No context requested anything outside the app origin')
 } catch (e) {
   failures++
   console.error(e)

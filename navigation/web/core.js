@@ -14,6 +14,7 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
   const put = (value) => {
     const data = value instanceof Uint8Array ? value : encoder.encode(typeof value === 'string' ? value : JSON.stringify(value))
     const ptr = x.nav_alloc(data.length)
+    if (!ptr && data.length) throw Error('Not enough memory')
     new Uint8Array(x.memory.buffer, ptr, data.length).set(data)
     return [ptr, data.length]
   }

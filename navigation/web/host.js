@@ -52,11 +52,29 @@ export async function request(url, { body, limit = 4 << 20, timeout = 20000, sig
   return out
 }
 
-/** Undo gzip when a static host serves the stored file as-is. */
-export async function gunzip(bytes) {
+/** Undo gzip when a static host serves the stored file as-is, within `limit` bytes. */
+export async function gunzip(bytes, limit = 32 << 20) {
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes
-  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream('gzip'))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+  const reader = new Response(bytes).body.pipeThrough(new DecompressionStream('gzip')).getReader()
+  const parts = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > limit) {
+      await reader.cancel()
+      throw Error('Unpacked data too large')
+    }
+    parts.push(value)
+  }
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
 }
 
 /**
@@ -98,13 +116,22 @@ export function currentLocation() {
 export function localVoice() {
   const synth = globalThis.speechSynthesis
   if (!synth) return null
+  // English voices installed on this device only; prompts are English.
   const pick = () =>
     synth
       .getVoices()
-      .filter((v) => v.localService)
-      .sort((a, b) => Number(b.lang === 'en-GB') - Number(a.lang === 'en-GB') || Number(b.lang.startsWith('en')) - Number(a.lang.startsWith('en')))[0]
+      .filter((v) => v.localService && /^en\b/i.test(v.lang))
+      .sort((a, b) => Number(b.lang === 'en-GB') - Number(a.lang === 'en-GB'))[0]
   return {
-    available: () => !!pick(),
+    /** Some browsers list voices only after a moment; wait briefly for them. */
+    async ready() {
+      if (pick() || synth.getVoices().length) return !!pick()
+      await new Promise((done) => {
+        const timer = setTimeout(done, 1500)
+        synth.addEventListener?.('voiceschanged', () => (clearTimeout(timer), done()), { once: true })
+      })
+      return !!pick()
+    },
     say(text) {
       const voice = pick()
       if (!voice) return false

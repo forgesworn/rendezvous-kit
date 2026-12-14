@@ -51,13 +51,17 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, &'static str> 
     std::str::from_utf8(input(ptr, len)).map_err(|_| "Invalid UTF-8")
 }
 
-/// Reserve `len` bytes for an input slice.
+/// Reserve `len` bytes for an input slice. Returns null when memory runs out.
 #[no_mangle]
 pub extern "C" fn nav_alloc(len: usize) -> *mut u8 {
-    let mut v = Vec::<u8>::with_capacity(len);
-    let ptr = v.as_mut_ptr();
-    std::mem::forget(v);
-    ptr
+    if len == 0 {
+        return std::ptr::NonNull::<u8>::dangling().as_ptr();
+    }
+    match std::alloc::Layout::array::<u8>(len) {
+        // SAFETY: the layout has a non-zero size.
+        Ok(layout) => unsafe { std::alloc::alloc(layout) },
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// Release memory from `nav_alloc`.
@@ -66,8 +70,11 @@ pub extern "C" fn nav_alloc(len: usize) -> *mut u8 {
 /// `ptr` and `len` must come from one `nav_alloc` call.
 #[no_mangle]
 pub unsafe extern "C" fn nav_dealloc(ptr: *mut u8, len: usize) {
-    if !ptr.is_null() {
-        drop(Vec::from_raw_parts(ptr, 0, len));
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    if let Ok(layout) = std::alloc::Layout::array::<u8>(len) {
+        std::alloc::dealloc(ptr, layout);
     }
 }
 
@@ -124,6 +131,7 @@ pub unsafe extern "C" fn nav_plan_new(
     let result = (|| {
         let request = Request::read(&parse(input(request_ptr, request_len))?)?;
         let routes = decode_routes(&parse(input(response_ptr, response_len))?, &request)?;
+        let far = !routes.is_empty() && routes.iter().all(|r| r.start_gap > 500 || r.end_gap > 500);
         let usable: Vec<(Route, Track)> = routes
             .into_iter()
             .filter_map(|route| {
@@ -133,7 +141,11 @@ pub unsafe extern "C" fn nav_plan_new(
             })
             .collect();
         if usable.is_empty() {
-            return Err("No usable route");
+            return Err(if far {
+                "The start or destination is more than 500 m from a road. Choose a point nearer a road."
+            } else {
+                "No usable route"
+            });
         }
         let (routes, tracks) = usable.into_iter().unzip();
         Ok(Plan { request, routes, tracks })
