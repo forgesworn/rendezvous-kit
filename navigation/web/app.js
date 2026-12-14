@@ -154,7 +154,7 @@ const disclosures = {
     title: 'Follow with your location',
     lede: 'Your position guides you turn by turn.',
     facts: [
-      ['On this device', 'Your position is used here and is not sent while you follow the route. Asking for a new route sends it, and you are asked first.'],
+      ['On this device', 'This app does not send your position while you follow the route. Asking for a new route sends it, and you are asked first.'],
       ['Positioning', browserPositioning],
       ['In the background', 'Guidance pauses if you leave this page, and resumes when you return.'],
       ['Stops', 'When you arrive or press Stop.'],
@@ -804,7 +804,7 @@ function arrive() {
   $('then').replaceChildren()
   document.querySelector('.guide-bar .trip').hidden = true
   $('arrival').hidden = false
-  $('arrival').textContent = 'Location stopped. Your position was not sent while you followed the route, except with a new route you asked for.'
+  $('arrival').textContent = 'Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'
   $('reroute').hidden = true
   $('stop').textContent = 'Done'
   guideStatus('')

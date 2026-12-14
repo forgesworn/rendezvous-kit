@@ -353,7 +353,7 @@ try {
   await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
   await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
   assert.equal(await $('stop').textContent(), 'Done', 'After arrival the button reads Done')
-  assert.match(await $('arrival').textContent(), /^Location stopped\. Your position was not sent while you followed the route, except with a new route you asked for\.$/)
+  assert.match(await $('arrival').textContent(), /^Location stopped\. This app did not send your position while you followed the route, except with a new route you asked for\.$/)
   assert.doesNotMatch(await $('guide').innerText(), /Arrive about|left/, 'No ETA after arrival')
   assert.equal(await page.evaluate(() => window.__wake.released), 1, 'Arrival releases the wake lock')
   await shot(page, 'guide-arrived')
