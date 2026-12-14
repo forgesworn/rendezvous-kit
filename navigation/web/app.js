@@ -195,8 +195,10 @@ $('here').addEventListener('click', async () => {
   status('Finding your position…')
   try {
     const { lat, lon } = await currentLocation()
-    choose('from', { name: 'Current location', lat, lon })
-    status('Start set to your current location.')
+    // Named with its time, so a position left from much earlier is recognisable.
+    const at = Date.now()
+    choose('from', { name: 'Your location at ' + clock(at), lat, lon, at })
+    status('Start set to your location.')
   } catch (e) {
     status(e.message + ' Search for a start instead.')
   }
@@ -217,6 +219,12 @@ $('search').addEventListener('submit', async (event) => {
   event.preventDefault()
   if (!state.to) return status('Choose a destination from the matches first.')
   if (!state.from) return status('Choose a start, or use your location.')
+  if (state.from.at && Date.now() - state.from.at > 5 * 60_000) {
+    const at = state.from.at
+    state.from = null
+    $('from').value = ''
+    return status('Your location from ' + clock(at) + ' is out of date. Use your location again, or search for a start.')
+  }
   if (!(await ask('route'))) return status('No request sent. Routes need a connection to ' + service.host + '.')
   const req = {
     from: { lat: state.from.lat, lon: state.from.lon },

@@ -7,6 +7,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let trip = Trip()
 
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        trip.leftAt = Date()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        // After a long absence, a new visit: consent is asked again and a location start is dropped.
+        if let left = trip.leftAt, Date().timeIntervalSince(left) > 30 * 60 { trip.expire() }
+        trip.leftAt = nil
+    }
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
@@ -18,11 +28,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-/** A chosen start or destination. */
+/** A chosen start or destination; `at` is when a location fix gave it. */
 struct Place {
     let name: String
     let lat: Double
     let lon: Double
+    var at: Date? = nil
 }
 
 /**
@@ -46,6 +57,15 @@ final class Trip {
     lazy var voice = Voice()
     var voiceOn = false
     var allowed = Set<String>()
+    var leftAt: Date?
+    /// Called when a long absence ends the visit, for the screens to redraw.
+    var onExpire: (() -> Void)?
+
+    func expire() {
+        allowed.removeAll()
+        if from?.at != nil { from = nil }
+        onExpire?()
+    }
 
     /// The town directory shipped with the app, indexed on first use. Called on `work`.
     func directory() throws -> NavCore.Towns {
@@ -178,11 +198,11 @@ extension UIViewController {
         case "postcode": ("Look up a postcode", "Download the postcode list for area \(arg ?? "") from \(Service.host). Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address.")
         case "location": ("Use your location", "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point.")
         case "route": ("Find routes online", "Send the start and destination to \(Service.host) to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device.")
-        default: ("Follow with your location", "Use this device’s position to guide you. Positions are processed on this device and never uploaded by this app. Location stops when you press Stop or arrive.")
+        default: ("Follow with your location", "Use this device’s position to guide you. Positions are processed on this device and never uploaded by this app. Location stops when you press Stop, arrive or leave the app.")
         }
         let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in refused() })
-        alert.addAction(UIAlertAction(title: "Allow", style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in
             trip.allowed.insert(key)
             then()
         })

@@ -85,7 +85,7 @@ final class FlowTests: XCTestCase {
         wait(app.alerts["Find routes online"], "the route consent")
         try shot("2-consent")
         XCTAssertEqual(try received().count, 0, "Nothing is sent before consent")
-        app.alerts["Find routes online"].buttons["Allow"].tap()
+        app.alerts["Find routes online"].buttons["Continue"].tap()
         wait(text("Routes to "), "the routes screen")
         XCTAssertEqual(try received().count, 1, "One route request")
         let options = app.buttons.matching(NSPredicate(format: "label MATCHES '^[0-9]+ min · .*'"))
@@ -104,7 +104,7 @@ final class FlowTests: XCTestCase {
         app.buttons["Start"].tap()
         wait(app.alerts["Follow with your location"], "the guidance consent")
         XCTAssertFalse(springboard.alerts.firstMatch.exists, "No system prompt before the app's consent")
-        app.alerts["Follow with your location"].buttons["Allow"].tap()
+        app.alerts["Follow with your location"].buttons["Continue"].tap()
         let allow = springboard.alerts.buttons["Allow While Using App"]
         wait(allow, "the location permission prompt")
         allow.tap()
@@ -117,6 +117,12 @@ final class FlowTests: XCTestCase {
         for point in track["second"] ?? [] { fix(point) }
         wait(text("take the 2nd exit onto Bute Street"), "the roundabout")
         pass("guidance follows positions and names the next turn")
+        // Leaving the app pauses location; returning resumes guidance.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1.5)
+        app.activate()
+        wait(app.buttons["Stop"], "the guidance on returning")
+        pass("returning to the app resumes guidance")
         for point in track["rest"] ?? [] { fix(point) }
         wait(app.staticTexts["Arrived"], "arrival")
         wait(text("Location stopped"), "location stopping on arrival")

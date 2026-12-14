@@ -52,13 +52,25 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         find = button("Find routes", prominent: true) { [unowned self] in findRoutes() }
         let note = label("Positions stay on this device. Postcodes and routes are requested from \(Service.host) only after you agree, and each request reveals your IP address. No account, advertising, analytics or tracking.", style: .footnote, quiet: true)
         note.accessibilityIdentifier = "privacy"
+        let credits = label("Town names and postcodes from GeoNames (CC BY 4.0); contains Royal Mail data © Royal Mail copyright and database right 2022. Road routes are calculated by Valhalla from © OpenStreetMap contributors data (ODbL 1.0). App code is MIT licensed.", style: .caption2, quiet: true)
         _ = column(stack([
             label("Where to?", style: .headline), toField, toResults,
             label("From", style: .headline), fromField,
             button("Use my location") { [unowned self] in useLocation() }, fromResults,
             label("Travel by", style: .headline), modes, driveOptions,
-            find, statusLine, note,
+            find, statusLine, note, credits,
         ]))
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            // No location in the background: a pending "Use my location" ends.
+            guard let self, trip.session == nil, trip.locator.watching else { return }
+            trip.locator.stop()
+            statusLine.text = ""
+        }
+        // A long absence may have dropped a location start.
+        trip.onExpire = { [weak self] in
+            guard let self, trip.from == nil, fromField.text?.hasPrefix("Your location at ") == true else { return }
+            fromField.text = ""
+        }
     }
 
     private func configure(_ field: UITextField, _ which: String, _ name: String) {
@@ -167,8 +179,9 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                 trip.locator.once { [weak self] point in
                     guard let self else { return }
                     guard let point else { return statusLine.text = "No position available. Search for a start instead." }
-                    choose(fromField, Place(name: "Current location", lat: point.latitude, lon: point.longitude))
-                    statusLine.text = "Start set to your current location."
+                    let now = Date()
+                    choose(fromField, Place(name: "Your location at \(clock(now))", lat: point.latitude, lon: point.longitude, at: now))
+                    statusLine.text = "Start set to your location."
                 }
             }
         }
@@ -177,6 +190,11 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private func findRoutes() {
         guard let to = trip.to else { return statusLine.text = "Choose a destination from the matches first." }
         guard let from = trip.from else { return statusLine.text = "Choose a start, or use your location." }
+        if let at = from.at, Date().timeIntervalSince(at) > 5 * 60 {
+            trip.from = nil
+            fromField.text = ""
+            return statusLine.text = "Your location from \(clock(at)) is out of date. Use your location again, or search for a start."
+        }
         ask(trip, "route", refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.host)." }) { [unowned self] in
             var request = "{\"from\":{\"lat\":\(number(from.lat)),\"lon\":\(number(from.lon))},\"to\":{\"lat\":\(number(to.lat)),\"lon\":\(number(to.lon))},\"mode\":\"\(trip.mode)\",\"alternates\":true"
             if trip.mode == "drive", !trip.avoid.isEmpty { request += ",\"avoid\":[" + trip.avoid.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
@@ -329,6 +347,8 @@ final class GuideController: UIViewController {
     private let statusLine = status()
     private var voiceButton: UIButton!
     private var noFix: DispatchWorkItem?
+    /// Following until arrival or Stop; location pauses while the app is in the background.
+    private var following = true
 
     init(_ trip: Trip, routes: RoutesController) {
         self.trip = trip
@@ -354,6 +374,21 @@ final class GuideController: UIViewController {
         eta.text = "Arrive about " + clock(Date().addingTimeInterval((trip.info["minutes"] as? Double ?? 0) * 60))
         remaining.text = distance(trip.info["metres"] as? Double ?? 0)
         statusLine.text = "Waiting for your position…"
+        watch()
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, following else { return }
+            trip.locator.stop()
+            noFix?.cancel()
+            statusLine.text = "Paused while the app was in the background."
+        }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, following, trip.session != nil else { return }
+            watch()
+        }
+    }
+
+    private func watch() {
         trip.locator.watch { [weak self] lat, lon, accuracy, time in self?.onFix(lat, lon, accuracy, time) }
         waitForFix()
     }
@@ -413,6 +448,7 @@ final class GuideController: UIViewController {
     }
 
     private func arrive() {
+        following = false
         trip.locator.stop()
         noFix?.cancel()
         let gap = trip.info["endGap"] as? Double ?? 0
@@ -424,6 +460,7 @@ final class GuideController: UIViewController {
     }
 
     private func stop() {
+        following = false
         noFix?.cancel()
         trip.stopGuidance()
         routes?.stopped()

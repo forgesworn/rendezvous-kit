@@ -47,26 +47,28 @@ The device step needs `ANDROID_SERIAL` and touches only that device. It runs und
 
 ## Android app
 
-`android/` holds the Android host: a manifest, a few resources and two Kotlin files over `kotlin/NavCore.kt`. Like the web host, it makes no routing or guidance decisions.
+`android/` holds the Android host: a manifest, a few resources and two Kotlin files over `kotlin/NavCore.kt`. Like the web host, it makes no routing or guidance decisions. The visit's state and the guidance itself live in one object, so the screen can be rebuilt at any time (a theme, language or text size change) without losing a route or leaving location running.
 
 - **Screens:** search (towns from the directory shipped in the app, postcodes and typed coordinates), compare up to three routes with their directions, and guidance with the next turn, arrival time and distance left.
-- **Consent:** each request is explained first, in the web host's words, and a refusal sends nothing. Android's location permission is asked for only when guidance or "Use my location" first needs it, never at launch.
-- **Location:** satellite positioning only. Network location would send nearby Wi-Fi and cell details to a location service, so it is never used. Location stops on arrival, Stop or leaving the app.
-- **Voice:** on-device English voices only; without one, directions stay on screen.
-- **Storage and requests:** nothing is stored, backed up or transferred. Requests carry no cookie or referrer, and a User-Agent that names no device.
+- **Consent:** each request is explained first, in the web host's words, and a refusal sends nothing. Android's location permission is asked for only when guidance or "Use my location" first needs it, never at launch. After 30 minutes away the next visit asks again.
+- **Location:** the satellite (GPS) provider only. Network location would send nearby Wi-Fi and cell details to a location service, so it is never used; the system's own assisted GNSS may still fetch satellite data, outside the app's control. Location stops on arrival or Stop and pauses while the app is in the background; there is no background guidance yet. A start set from the device's position names its time and is refused after five minutes.
+- **Voice:** on-device English voices only, and nothing is spoken if the engine will not keep the chosen voice. Other audio is lowered only while a direction is spoken. Without such a voice, directions stay on screen.
+- **Storage and requests:** nothing is stored, backed up or transferred. Every request header is a fixed value: no cookie, referrer, language or device name. A request is abandoned after its whole deadline, not only a silent read.
+- **Credits:** the plan screen credits GeoNames, Royal Mail and OpenStreetMap data, as the web host does.
 - **Build:** Android 8.0 (API 26) and later, targeting API 35, light and dark. The application id `dev.forgesworn.navigation.placeholder` waits for the product name.
 
-`node navigation/scripts/android-app.mjs [--service URL]` builds a debug APK with the SDK's own tools (aapt2, d8, zipalign and apksigner) and `kotlinc`: no Gradle and no third-party plugin. It is signed with a throwaway key generated in `build/`, never a release key, and holds both ABIs in about 3.9 MB. With `--check` and `ANDROID_SERIAL` naming an emulator, it installs the app, drives it with adb against a mocked service on this machine, saves a screenshot of each stage in `build/android-app/screens`, and uninstalls it. The check covers:
+`node navigation/scripts/android-app.mjs [--service URL]` builds a debug APK with the SDK's own tools (aapt2, d8, zipalign and apksigner) and `kotlinc`: no Gradle and no third-party plugin. It is signed with a throwaway key generated in `build/`, never a release key, and holds both ABIs in about 3.9 MB. With `--check` and `ANDROID_SERIAL` naming an emulator (it refuses a phone), it builds a separate APK for a mocked service on this machine, installs it, drives it with adb, saves a screenshot of each stage in `build/android-app/screens`, and uninstalls it, restoring the emulator's dark-mode and location settings. The check covers:
 
 1. Launch makes no request, shows no location prompt and holds no location permission.
 2. Typed coordinates are matched on the device.
-3. The routes survive the screen being recreated, in light and dark mode.
-4. One route request, only after consent, carries only the two points, with no cookie, referrer or device name.
-5. Guidance asks for consent and then permission, and follows positions through the turns.
-6. Location is requested while following and removed on arrival, as the system's location log shows.
-7. Following sends nothing.
+3. The routes survive the screen being rebuilt, in light and dark mode.
+4. One route request, only after consent, carries only the two points, and every header is pinned to a fixed value.
+5. Guidance asks for consent and then permission, and follows positions through the turns while the screen is rebuilt twice, with one location request from the satellite provider throughout.
+6. Leaving the app removes the location request, and returning resumes guidance.
+7. Arrival removes the location request, and rebuilding the screen afterwards does not start it again. Steps 5 to 7 read the system's location log, counting every request this install opened and closed.
+8. Following sends nothing to the service.
 
-It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
+The check sees what reaches the mocked service and what the system's location log records; it does not watch the emulator's other network traffic. Removing the stop on arrival, or letting a rebuild restart location after arrival, makes it fail. It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
 
 Not yet: the map, traffic reports, saving a route for offline use, a new route from the current position, guidance with the screen locked (a foreground service), checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
 
@@ -74,7 +76,7 @@ Not yet: the map, traffic reports, saving a route for offline use, a new route f
 
 `ios/` holds the iOS host in UIKit: `App.swift` (the visit's state and shared views), `Screens.swift` (plan, routes and guidance) and `Host.swift` (requests, Core Location and speech). The app compiles the Swift binding from `apple/` and links the core's static library; it uses Apple frameworks only. It follows the Android app's screens, consent wording and rules, with three differences:
 
-- **Location:** Core Location cannot be limited to satellites, so iOS may use Apple's Wi-Fi positioning. The app itself sends no position anywhere, and asks for location only when guidance or "Use my location" first needs it.
+- **Location:** Core Location cannot be limited to satellites, so iOS may use Apple's Wi-Fi positioning. The app itself sends no position anywhere, and asks for location only when guidance or "Use my location" first needs it. Location pauses while the app is in the background, as on Android.
 - **Requests:** URLSession with no cookies, cache or redirects. Every header is a fixed value, with the language pinned to `en` instead of the device's list.
 - **Screen:** dynamic type, light and dark, iPhone and iPad.
 
@@ -86,8 +88,9 @@ Not yet: the map, traffic reports, saving a route for offline use, a new route f
 2. Typed coordinates are matched on the device.
 3. One route request, only after consent, offering both routes, in light and dark.
 4. Guidance asks for consent and then permission, and follows simulated positions through the turns.
-5. Arrival shows that location has stopped. This is the app's own state: unlike Android, the check has no system record of location requests to read.
-6. Following sends nothing.
-7. The request carries only the two points, and every header is pinned to a fixed value.
+5. Leaving the app and returning resumes guidance.
+6. Arrival shows that location has stopped. This is the app's own state: unlike Android, the check has no system record of location requests to read.
+7. Following sends nothing.
+8. The request carries only the two points, and every header is pinned to a fixed value.
 
 It passes on an iOS 26.5 simulator (iPhone 17). Not yet: a device, VoiceOver, guidance with the screen locked, the map and the other features missing from Android.
