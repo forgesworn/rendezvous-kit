@@ -34,7 +34,8 @@
         android:dataExtractionRules="@xml/no_backup"
         android:networkSecurityConfig="@xml/network"
         android:extractNativeLibs="false"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name="dev.forgesworn.navigation.app.MainActivity"
             android:exported="true"

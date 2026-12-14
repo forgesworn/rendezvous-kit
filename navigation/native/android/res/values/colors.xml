@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Design tokens. The night values are in values-night/colors.xml. -->
+<resources>
+    <color name="canvas">#FFFFFF</color>
+    <color name="surface">#E9F1F7</color>
+    <color name="ink">#0D1B2A</color>
+    <color name="muted">#41566B</color>
+    <color name="outline">#5F7790</color>
+    <color name="line">#C9D6E2</color>
+    <color name="accent">#006D8F</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="accent_container">#D7ECF4</color>
+    <color name="danger">#B3261E</color>
+    <color name="guide_panel">#0D1B2A</color>
+    <color name="guide_canvas">#FFFFFF</color>
+    <color name="guide_ink">#F1F5F9</color>
+    <color name="guide_muted">#B6C3D1</color>
+    <color name="guide_arrow">#FFB627</color>
+    <color name="guide_caution">#FF8A80</color>
+    <color name="guide_divider">#2B4560</color>
+    <color name="guide_text">#0D1B2A</color>
+    <color name="guide_subtle">#41566B</color>
+    <color name="guide_action">#005A75</color>
+    <color name="guide_on_action">#FFFFFF</color>
+    <color name="map_land">#D4E2EC</color>
+    <color name="map_route">#C26A00</color>
+    <color name="map_route_alt">#5F7790</color>
+    <color name="map_works">#9A6A00</color>
+    <color name="map_event">#B3261E</color>
+</resources>

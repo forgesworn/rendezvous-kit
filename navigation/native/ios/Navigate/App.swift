@@ -1,3 +1,4 @@
+import CoreLocation
 import UIKit
 
 @main
@@ -26,24 +27,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-// MARK: - Formatting
-
-func distance(_ m: Double) -> String {
-    if m < 1000 { return "\(max(10, Int((m / 10).rounded()) * 10)) m" }
-    return String(format: m < 10_000 ? "%.1f km" : "%.0f km", m / 1000)
-}
-
-func duration(_ minutes: Double) -> String {
-    let total = max(1, Int(minutes.rounded()))
-    return total >= 60 ? "\(total / 60) h \(total % 60) min" : "\(total) min"
-}
-
-func clock(_ date: Date) -> String {
-    let format = DateFormatter()
-    format.locale = Locale(identifier: "en_GB")
-    format.dateFormat = "HH:mm"
-    return format.string(from: date)
-}
+// Formatting helpers (distance, duration, clock) live in Glyphs.swift.
 
 /// A number for JSON, in Swift's shortest form.
 func number(_ value: Double) -> String { value.isFinite ? "\(value)" : "null" }
@@ -123,22 +107,117 @@ extension UIViewController {
         return scroll
     }
 
-    /// Explain each kind of disclosure before its first use in this visit.
+    /// Explain each kind of disclosure before its first use in this visit, in a sheet:
+    /// title, lede, labelled facts, then a verb.
     func ask(_ trip: Trip, _ kind: String, _ arg: String? = nil, refused: @escaping () -> Void, then: @escaping () -> Void) {
         let key = kind == "postcode" ? "\(kind):\(arg ?? "")" : kind
         if trip.allowed.contains(key) { return then() }
-        let (title, text): (String, String) = switch kind {
-        case "postcode": ("Look up a postcode", "Download the postcode list for area \(arg ?? "") from \(Service.host). Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address.")
-        case "location": ("Use your location", "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point. iOS may also use nearby Wi-Fi to find it.")
-        case "route": ("Find routes online", "Send the start and destination to \(Service.host) to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device.")
-        default: ("Follow with your location", "Your position guides you turn by turn.\n\nOn this device: your position is used here and is not sent while you follow the route.\n\nPositioning: iOS may also use nearby Wi-Fi to find it.\n\nIn the background: guidance continues if you switch apps or lock the screen. iOS shows a blue location indicator while it does.\n\nStops: when you arrive or press Stop.")
+        present(ConsentSheet(disclosure(kind, arg), yes: { trip.allowed.insert(key); then() }, no: refused), animated: true)
+    }
+}
+
+/// What each consent says: title, lede, labelled facts and the verb.
+struct Disclosure {
+    let title: String
+    let lede: String
+    let facts: [(String, String)]
+    let verb: String
+}
+
+func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
+    let permission: [(String, String)] = CLLocationManager().authorizationStatus == .notDetermined ? [("Permission", "Your device asks for permission next.")] : []
+    switch kind {
+    case "postcode":
+        return Disclosure(title: "Look up postcode area \(arg ?? "")", lede: "Your full postcode is matched on this device, from a list for its area.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Only the area letters, \(arg ?? "")."), ("The server sees", "Your IP address and the area.")], verb: "Look up")
+    case "location":
+        return Disclosure(title: "Use your location", lede: "Your position is read once, to set the start.",
+                          facts: [("Sent to", "Nowhere now."), ("Later", "If you find routes from it, your position is sent as the start of that request."), ("Positioning", "iOS may also use nearby Wi-Fi to find it.")] + permission, verb: "Use location")
+    case "route":
+        return Disclosure(title: "Find routes online", lede: "Routes are calculated on a server.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, nothing else."),
+                                  ("The server sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
+    default:
+        return Disclosure(title: "Follow with your location", lede: "Your position guides you turn by turn.",
+                          facts: [("On this device", "This app does not send your position while you follow the route."), ("Positioning", "iOS may also use nearby Wi-Fi to find it."),
+                                  ("In the background", "Guidance continues if you switch apps or lock the screen. iOS shows a blue location indicator while it does."),
+                                  ("Stops", "When you arrive or press Stop.")] + permission, verb: "Start guidance")
+    }
+}
+
+/// The consent sheet: medium and large detents with a grabber; a form sheet on iPad.
+final class ConsentSheet: UIViewController {
+    private let content: Disclosure
+    private let yes: () -> Void
+    private let no: () -> Void
+    private var answered = false
+
+    init(_ content: Disclosure, yes: @escaping () -> Void, no: @escaping () -> Void) {
+        self.content = content
+        self.yes = yes
+        self.no = no
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
-        let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in refused() })
-        alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in
-            trip.allowed.insert(key)
-            then()
-        })
-        present(alert, animated: true)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let title = label(content.title, style: .title2, bold: true)
+        title.accessibilityIdentifier = "consent-title"
+        title.accessibilityTraits = .header
+        var rows: [UIView] = [title, label(content.lede)]
+        for (name, value) in content.facts {
+            let fact = stack([label(name, style: .subheadline, bold: true, quiet: true), label(value)], spacing: 2)
+            fact.isAccessibilityElement = true
+            fact.accessibilityLabel = "\(name): \(value)"
+            rows.append(fact)
+        }
+        let body = stack(rows, spacing: 14)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        let notNow = secondaryButton("Not now") { [unowned self] in answer(false) }
+        notNow.accessibilityIdentifier = "consent-no"
+        let verb = primaryButton(content.verb) { [unowned self] in answer(true) }
+        verb.accessibilityIdentifier = "consent-yes"
+        let buttons = UIStackView(arrangedSubviews: [notNow, verb])
+        buttons.spacing = 12
+        buttons.distribution = .fillEqually
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        view.addSubview(buttons)
+        scroll.addSubview(body)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor, constant: 28),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -12),
+            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+            buttons.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            buttons.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            buttons.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+        ])
+    }
+
+    private func answer(_ value: Bool) {
+        answered = true
+        dismiss(animated: true) { value ? self.yes() : self.no() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // Swiping the sheet away is a refusal.
+        if !answered { answered = true; no() }
     }
 }

@@ -123,8 +123,8 @@ class GuidanceService : Service() {
         }
 
         private fun title(g: GuideText) = when {
-            g.status.startsWith("Low accuracy") -> "Position unclear"
-            g.status.startsWith("Waiting") || g.distance.isEmpty() -> "Waiting for your position"
+            g.status.startsWith("Position unclear") -> "Position unclear"
+            g.status.startsWith("Waiting") || g.status.startsWith("Still waiting") || g.distance.isEmpty() -> "Waiting for your position"
             else -> g.distance
         }
 

@@ -1,0 +1,57 @@
+// Fixture data for the native state galleries: real router responses and the
+// positions to feed the core for each guidance state. The gallery builds
+// every state by giving these to the core, never by setting text on a view.
+import { bayDrives, castle, senedd, trip, metres } from './fixtures.mjs'
+import { prepareTrack } from '../../map-kit/index.js'
+
+const along = (path, from, to, step = 30) => {
+  const track = prepareTrack(path)
+  const out = []
+  for (let m = from; m <= Math.min(to, track.lengthMetres); m += step) out.push(track.pointAt(m))
+  return out
+}
+
+export function galleryFixtures() {
+  const { paths, response } = bayDrives()
+  const request = (to = senedd) => ({ from: { lat: castle.lat, lon: castle.lon }, to: { lat: to.lat, lon: to.lon }, mode: 'drive', alternates: true })
+  // A third option, with long street names, for the pinned bar.
+  const third = trip(
+    [[51.4821, -3.1811], [51.4801, -3.1789], [51.4835, -3.176], [51.478, -3.169], [51.4651, -3.1641], [51.4643, -3.1632]],
+    [
+      { type: 2, text: 'Drive south-east on Castle Street.', street: 'Castle Street' },
+      { type: 10, text: 'Turn right onto Charles Street.', street: 'Charles Street' },
+      { type: 15, text: 'Turn left onto Llantrisant Road Dual Carriageway Link.', street: 'Llantrisant Road Dual Carriageway Link' },
+      { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+      { type: 10, text: 'Turn right onto Bute Place.', street: 'Bute Place' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+    { speed: 6.5 },
+  )
+  const end = paths[0].at(-1)
+  // About 120 m beyond where the road ends.
+  const beyond = { lat: end[0] - 120 / 111_000, lon: end[1] }
+  const one = { trip: response.trip }
+  const slide = (n) => along(paths[0], 0, n)
+  const stray = Array.from({ length: 6 }, (_, k) => ({ lat: slide(300).at(-1)[0], lon: slide(300).at(-1)[1] + (250 + k * 10) / 69000, accuracy: 8 }))
+  const track = (points, accuracy = 5) => points.map(([lat, lon]) => ({ lat, lon, accuracy }))
+  return {
+    names: { to: 'Senedd, Cardiff Bay', toLong: 'Senedd, Pierhead Street, Cardiff Bay, Cardiff, Wales', from: 'Cardiff Castle' },
+    places: { castle, senedd },
+    routes: {
+      'routes-1': { request: { ...request(), alternates: false }, response: one },
+      'routes-2': { request: request(), response },
+      'routes-3': { request: request(), response: { ...response, alternates: [...response.alternates, { trip: third.trip }] } },
+      gap: { request: request(beyond), response: one },
+    },
+    fixes: {
+      waiting: [],
+      following: track(slide(150)),
+      then: track(slide(250)),
+      roundabout: track(slide(330)),
+      uncertain: [...track(slide(150)), { lat: slide(150).at(-1)[0], lon: slide(150).at(-1)[1], accuracy: 400 }],
+      away: [...track(slide(300)), ...stray],
+      arrived: [...track(along(paths[0], 0, Infinity, 60)), ...track([end, end, end], 4)],
+    },
+    metres,
+  }
+}

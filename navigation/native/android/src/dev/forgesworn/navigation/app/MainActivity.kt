@@ -3,34 +3,46 @@ package dev.forgesworn.navigation.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import dev.forgesworn.navigation.NavCore
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -46,57 +58,115 @@ class MainActivity : Activity() {
     private lateinit var fromField: EditText
     private lateinit var toResults: LinearLayout
     private lateinit var fromResults: LinearLayout
-    private lateinit var driveOptions: LinearLayout
+    private lateinit var toError: TextView
+    private lateinit var fromError: TextView
+    private lateinit var driveOptions: View
     private lateinit var find: Button
     private lateinit var status: TextView
+    private lateinit var planMap: RouteMapView
 
     // Routes
     private lateinit var routesTo: TextView
+    private lateinit var routesFrom: TextView
     private lateinit var routeList: LinearLayout
     private lateinit var stepList: LinearLayout
     private lateinit var routesStatus: TextView
+    private lateinit var routesMap: RouteMapView
 
     // Guidance
+    private lateinit var panel: LinearLayout
+    private lateinit var turn: TurnView
     private lateinit var turnDistance: TextView
     private lateinit var turnText: TextView
+    private lateinit var thenRow: LinearLayout
+    private lateinit var thenGlyph: TurnView
     private lateinit var then: TextView
+    private lateinit var caution: View
     private lateinit var eta: TextView
     private lateinit var remaining: TextView
+    private lateinit var arrival: TextView
     private lateinit var guideStatus: TextView
-    private lateinit var voiceButton: Button
+    private lateinit var voiceSwitch: Switch
+    private lateinit var stopButton: Button
+    private lateinit var guideMap: RouteMapView
+    private lateinit var tripBox: View
 
     private lateinit var planView: View
     private lateinit var routesView: View
     private lateinit var guideView: View
+    private lateinit var privacyView: View
     private var quiet = false
     private var dialog: AlertDialog? = null
     /** The plan and selection the routes screen last drew, to redraw only on change. */
     private var drawn: Pair<NavCore.Plan?, Int>? = null
+    private var insets = intArrayOf(0, 0, 0, 0)
+    private var root: FrameLayout? = null
+    private var shownScreen = ""
+    private var imeBottom = 0
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         v.attach(this)
-        val root = FrameLayout(this)
-        planView = scroll(buildPlan())
-        routesView = scroll(buildRoutes())
-        guideView = buildGuide()
-        for (screen in listOf(planView, routesView, guideView)) root.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-            }
-            insets
-        }
-        setContentView(root)
         v.screen = this
-        render()
+        buildAll()
         // Matches are not kept; look again for a field still being typed.
         if (v.to == null && v.toText.trim().length >= 2) search("to")
         if (v.from == null && v.fromText.trim().length >= 2) search("from")
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { if (!handleBack()) finish() }
+        }
+        if (Config.GALLERY) intent.getStringExtra("gallery")?.let { Gallery.apply(this, it) }
+    }
+
+    /** Build every screen for the current size, insets and font; the visit's state is drawn into them afterwards. */
+    private fun buildAll() {
+        val frame = FrameLayout(this).apply { setBackgroundColor(col("canvas")) }
+        root = frame
+        planView = buildPlan()
+        routesView = buildRoutes()
+        guideView = buildGuide()
+        privacyView = buildPrivacy()
+        for (screen in listOf(planView, routesView, guideView, privacyView)) frame.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.setOnApplyWindowInsetsListener { _, given ->
+            val next: IntArray
+            val keyboard: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = given.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                next = intArrayOf(bars.left, bars.top, bars.right, bars.bottom)
+                keyboard = given.getInsets(WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                next = intArrayOf(given.systemWindowInsetLeft, given.systemWindowInsetTop, given.systemWindowInsetRight, given.systemWindowInsetBottom)
+                keyboard = 0
+            }
+            imeBottom = keyboard
+            // The keyboard moves often and only lifts the plan; the bars rebuild the screens once.
+            if (!next.contentEquals(insets)) {
+                insets = next
+                rebuild()
+            } else applyBottom()
+            given
+        }
+        setContentView(frame)
+        v.announcer = Announcer { frame.announceForAccessibility(it) }
+        v.buzz = ::buzz
+        render()
+    }
+
+    private fun rebuild() {
+        buildAll()
+        if (v.to == null && v.toText.trim().length >= 2) search("to")
+        if (v.from == null && v.fromText.trim().length >= 2) search("from")
+    }
+
+    /** The keyboard lifts the plan's bottom edge; the other screens ignore it. */
+    private fun applyBottom() {
+        planView.setPadding(0, 0, 0, maxOf(0, imeBottom - insets[3]))
+    }
+
+    override fun onConfigurationChanged(config: Configuration) {
+        super.onConfigurationChanged(config)
+        rebuild()
     }
 
     override fun onStart() {
@@ -114,6 +184,8 @@ class MainActivity : Activity() {
         dialog?.dismiss()
         dialog = null
         if (v.screen === this) v.screen = null
+        v.announcer = null
+        v.buzz = null
         if (isFinishing && !isChangingConfigurations) {
             // Leaving the app ends guidance and releases the voice.
             v.stopGuidance()
@@ -125,61 +197,104 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    // ---------- Views ----------
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
+    // ---------- Size classes ----------
+    private val widthDp get() = resources.configuration.screenWidthDp
+    private val heightDp get() = resources.configuration.screenHeightDp
+    private val landscape get() = widthDp > heightDp
+    private val shortHeight get() = heightDp < 480
+    private val fontScale get() = resources.configuration.fontScale
+    private val bigText get() = fontScale >= 1.5f
+    /** Two panes: the list on one side and the map on the other. */
+    private val twoPane get() = widthDp >= 840 || landscape
+    private val margin get() = if (widthDp >= 600) 24 else 16
 
-    private fun label(text: String = "", size: Float = 16f, bold: Boolean = false, quiet: Boolean = false) = TextView(this).apply {
+    // ---------- Building blocks ----------
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
+    private fun col(name: String) = Pal.of(this, name)
+
+    private fun label(text: CharSequence = "", size: Float = 16f, bold: Boolean = false, colour: String = "ink") = TextView(this).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-        setTextColor(colour(if (quiet) android.R.attr.textColorSecondary else android.R.attr.textColorPrimary))
+        setTextColor(col(colour))
         if (bold) setTypeface(typeface, Typeface.BOLD)
         setPadding(0, dp(4), 0, dp(4))
     }
 
-    private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
+    private fun heading(text: String) = label(text, 28f, bold = true).apply { isAccessibilityHeading = true }
+
+    private fun section(text: String) = label(text, 16f, bold = true).apply {
+        isAccessibilityHeading = true
+        setPadding(0, dp(24), 0, dp(8))
+    }
+
+    private fun styled(b: Button, fill: String?, edge: String?, text: String, high: Int) = b.apply {
         isAllCaps = false
-        minHeight = dp(48)
+        stateListAnimator = null
+        minHeight = dp(high)
+        minimumHeight = dp(high)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(col(text))
+        background = withFocus(this@MainActivity, shape(this@MainActivity, fill, edge))
+        setPadding(dp(20), dp(8), dp(20), dp(8))
+    }
+
+    private fun primary(text: String, onClick: () -> Unit) = styled(Button(this).also { it.text = text }, "accent", null, "on_accent", 56).apply { setOnClickListener { onClick() } }
+    private fun secondary(text: String, onClick: () -> Unit) = styled(Button(this).also { it.text = text }, "surface", "outline", "accent", 48).apply { setOnClickListener { onClick() } }
+    private fun plain(text: String, colour: String = "accent", onClick: () -> Unit) = styled(Button(this).also { it.text = text }, null, null, colour, 48).apply {
         setOnClickListener { onClick() }
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
     }
 
-    private fun column() = LinearLayout(this).apply {
+    private fun column(pad: Int = margin) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(16), dp(16), dp(16))
+        setPadding(dp(pad), dp(16), dp(pad), dp(24))
     }
 
-    private fun scroll(content: View) = ScrollView(this).apply {
+    /** A screen's scrolling content, centred and no wider than [maxDp] on big screens. */
+    private fun scroll(content: View, maxDp: Int = 640) = ScrollView(this).apply {
         isFillViewport = true
-        addView(content)
+        val holder = FrameLayout(context)
+        val widest = dp(maxDp)
+        holder.addView(content, FrameLayout.LayoutParams(if (resources.displayMetrics.widthPixels > widest) widest else MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        addView(holder)
     }
 
     private fun live(view: TextView) = view.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
 
     /** Set text only when it changes, so a live region is not announced again. */
-    private fun TextView.update(value: String) {
-        if (text.toString() != value) text = value
+    private fun TextView.update(value: CharSequence) {
+        if (text.toString() != value.toString()) text = value
     }
 
-    /** A colour from the theme, light or dark. */
-    private fun colour(attr: Int): Int {
-        val value = TypedValue()
-        theme.resolveAttribute(attr, value, true)
-        return if (value.resourceId != 0) getColorStateList(value.resourceId).defaultColor else value.data
-    }
+    private fun pad(view: View, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) = view.also { it.setPadding(dp(l), dp(t), dp(r), dp(b)) }
 
-    /** A route option's outline: thick in the accent colour when chosen. */
-    private fun outline(chosen: Boolean) = GradientDrawable().apply {
-        cornerRadius = dp(8).toFloat()
-        setStroke(dp(if (chosen) 3 else 1), colour(if (chosen) android.R.attr.colorAccent else android.R.attr.textColorSecondary))
-        setColor(colour(android.R.attr.colorBackground))
+    /** A pill label: reason chips are filled, flag chips outlined. */
+    private fun chip(text: String, filled: Boolean, triangle: String? = null) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextColor(col("ink"))
+        background = if (filled) shape(this@MainActivity, "accent_container") else shape(this@MainActivity, null, "outline")
+        setPadding(dp(12), dp(4), dp(12), dp(4))
     }
 
     private fun field(hint: String, which: String) = EditText(this).apply {
         this.hint = hint
+        setHintTextColor(col("muted"))
+        setTextColor(col("ink"))
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        minHeight = dp(48)
+        imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        minHeight = dp(52)
         isSaveEnabled = false
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        decorate(this, false)
+        setOnFocusChangeListener { _, _ -> decorate(this, (if (which == "to") v.toError else v.fromError).isNotEmpty()) }
+        setOnEditorActionListener { _, _, _ ->
+            // Return in the destination moves to the start; in the start it runs Find routes.
+            if (which == "to") fromField.requestFocus() else findRoutes()
+            true
+        }
         val pending = Runnable { search(which) }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -189,154 +304,558 @@ class MainActivity : Activity() {
                 if (which == "to") {
                     v.toText = s.toString()
                     v.to = null
+                    v.toError = ""
                 } else {
                     v.fromText = s.toString()
                     v.from = null
+                    v.fromError = ""
                 }
+                decorate(this@apply, false)
                 v.main.removeCallbacks(pending)
                 v.main.postDelayed(pending, 120)
             }
         })
     }
 
-    private fun buildPlan(): View = column().apply {
-        addView(label("Navigate", 24f, bold = true))
-        addView(label("Where to?").also { it.labelFor = View.generateViewId() })
-        toField = field("Town, postcode or coordinates", "to").also { it.id = (getChildAt(childCount - 1) as TextView).labelFor }
-        addView(toField)
-        toResults = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        addView(toResults)
-        addView(label("From").also { it.labelFor = View.generateViewId() })
-        fromField = field("Town, postcode or coordinates", "from").also { it.id = (getChildAt(childCount - 1) as TextView).labelFor }
-        addView(fromField)
-        addView(button("Use my location") { useLocation() })
-        fromResults = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        addView(fromResults)
-        val modes = RadioGroup(context).apply {
+    /** A field's edge: 1 dp outline, 2 dp accent in focus, 2 dp danger in error. */
+    private fun decorate(field: EditText, error: Boolean) {
+        val name = if (error) "danger" else if (field.hasFocus()) "accent" else "outline"
+        field.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(col("surface"))
+            setStroke(dp(if (error || field.hasFocus()) 2 else 1), col(name))
+        }
+    }
+
+    private fun matchRow(name: String, hint: String, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        isClickable = true
+        isFocusable = true
+        minimumHeight = dp(56)
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(4), dp(8), dp(4), dp(8))
+        background = withFocus(this@MainActivity, shape(this@MainActivity, null, radiusDp = 8))
+        addView(label(name, bold = true).also { it.setPadding(0, 0, 0, 0) })
+        if (hint.isNotEmpty()) addView(label(hint, 14f, colour = "muted").also { it.setPadding(0, 0, 0, 0) })
+        contentDescription = if (hint.isEmpty()) name else "$name, $hint"
+        setOnClickListener { onClick() }
+    }
+
+    // ---------- Plan ----------
+    private fun buildPlan(): View {
+        val a = column()
+        val b = column()
+        val heading = heading("Where to?")
+        a.addView(heading)
+        toField = field("Town, postcode or coordinates", "to").also { it.contentDescription = "Destination" }
+        a.addView(toField, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        toError = label("", 14f, colour = "danger")
+        a.addView(toError)
+        toResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        a.addView(toResults)
+        val fromLabel = label("From", bold = true).apply { setPadding(0, dp(20), 0, dp(4)) }
+        a.addView(fromLabel)
+        fromField = field("Town, postcode or coordinates", "from")
+        fromLabel.labelFor = View.generateViewId().also { fromField.id = it }
+        a.addView(fromField)
+        fromError = label("", 14f, colour = "danger")
+        a.addView(fromError)
+        fromResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        a.addView(fromResults)
+        a.addView(secondary("Use my location") { useLocation() }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+
+        val modes = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             id = View.generateViewId()
         }
-        addView(label("Travel by", bold = true).also { it.labelFor = modes.id })
+        b.addView(label("Travel by", bold = true).apply { isAccessibilityHeading = true; labelFor = modes.id })
         for ((value, text) in listOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")) {
-            modes.addView(RadioButton(context).apply {
+            modes.addView(RadioButton(this).apply {
                 id = View.generateViewId()
                 this.text = text
+                buttonDrawable = null
+                gravity = Gravity.CENTER
                 minHeight = dp(48)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(col("ink"))
                 isChecked = v.mode == value
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                fun paint() {
+                    background = if (isChecked) shape(this@MainActivity, "accent_container", "accent", 2) else shape(this@MainActivity, null, "outline")
+                    this.text = if (isChecked) "✓ $text" else text
+                }
+                paint()
                 setOnCheckedChangeListener { _, on ->
                     if (on) {
                         v.mode = value
                         driveOptions.visibility = if (value == "drive") View.VISIBLE else View.GONE
                     }
+                    paint()
                 }
-            })
+            }, RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         }
-        addView(modes)
-        driveOptions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        for ((value, text) in listOf("tolls" to "Avoid tolls", "motorways" to "Avoid motorways", "ferries" to "Avoid ferries")) {
-            driveOptions.addView(CheckBox(context).apply {
+        b.addView(modes)
+        val avoid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        avoid.addView(label("Avoid", bold = true).apply { isAccessibilityHeading = true; setPadding(0, dp(20), 0, dp(8)) })
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((value, text) in listOf("tolls" to "Tolls", "motorways" to "Motorways", "ferries" to "Ferries")) {
+            chips.addView(CheckBox(this).apply {
                 this.text = text
+                buttonDrawable = null
+                gravity = Gravity.CENTER
                 minHeight = dp(48)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(col("ink"))
                 isChecked = value in v.avoid
-                setOnCheckedChangeListener { _, on -> if (on) v.avoid.add(value) else v.avoid.remove(value) }
-            })
+                contentDescription = "Avoid $text"
+                setPadding(dp(14), dp(4), dp(14), dp(4))
+                fun paint() {
+                    background = if (isChecked) shape(this@MainActivity, "accent_container", "accent", 2) else shape(this@MainActivity, null, "outline")
+                    this.text = if (isChecked) "✓ $text" else text
+                }
+                paint()
+                setOnCheckedChangeListener { _, on ->
+                    if (on) v.avoid.add(value) else v.avoid.remove(value)
+                    paint()
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
         }
-        addView(driveOptions)
-        find = button("Find routes") { findRoutes() }
-        addView(find)
-        status = live(label())
-        addView(status)
-        addView(label(
-            "Guidance positions stay on this device. Postcodes and routes are requested from ${Service.host} only after you agree: " +
-                "a route request carries its start and destination, which may be your location, and every request reveals your IP address. " +
-                "No account, advertising, analytics or tracking.",
-            13f,
-            quiet = true,
-        ))
-        addView(label(
-            "Town names and postcodes from GeoNames (CC BY 4.0); contains Royal Mail data © Royal Mail copyright and database right 2022. " +
-                "Road routes are calculated by Valhalla from © OpenStreetMap contributors data (ODbL 1.0). App code is MIT licensed.",
-            12f,
-            quiet = true,
-        ))
-    }
+        avoid.addView(HorizontalChips(this).also { it.addView(chips) })
+        driveOptions = avoid
+        b.addView(avoid)
+        find = primary("Find routes") { findRoutes() }
+        b.addView(find, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) })
+        status = live(label("", 16f, colour = "muted"))
+        b.addView(status)
+        b.addView(label(
+            "Postcodes and routes are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
+                "No account, ads, analytics or tracking.",
+            14f, colour = "muted",
+        ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
+        b.addView(plain("Privacy and data") { openPrivacy() })
 
-    private fun buildRoutes(): View = column().apply {
-        addView(button("Back") { back() })
-        routesTo = label("", 20f, bold = true)
-        addView(routesTo)
-        routeList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        addView(routeList)
-        addView(button("Start") { start() })
-        routesStatus = live(label())
-        addView(routesStatus)
-        addView(label("Directions", bold = true))
-        stepList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        addView(stepList)
-    }
-
-    private fun buildGuide(): View = column().apply {
-        turnDistance = label("", 34f, bold = true)
-        turnText = live(label("", 24f, bold = true))
-        then = label("", 18f)
-        eta = label("", 18f)
-        remaining = label("", 18f)
-        guideStatus = live(label())
-        for (view in listOf(turnDistance, turnText, then, eta, remaining, guideStatus)) addView(view)
-        addView(View(context), LinearLayout.LayoutParams(MATCH, 0, 1f))
-        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        voiceButton = button("Voice off") { v.toggleVoice(this@MainActivity) }
-        buttons.addView(voiceButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        buttons.addView(button("Stop") { stop() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(buttons)
-    }
-
-    // ---------- Drawing ----------
-    private fun setQuietly(field: EditText, value: String) {
-        if (field.text.toString() == value) return
-        quiet = true
-        field.setText(value)
-        field.setSelection(value.length)
-        quiet = false
-    }
-
-    /** Draw everything the visit holds. */
-    fun render() {
-        setQuietly(toField, v.toText)
-        setQuietly(fromField, v.fromText)
-        if (v.to != null) toResults.removeAllViews()
-        if (v.from != null) fromResults.removeAllViews()
-        driveOptions.visibility = if (v.mode == "drive") View.VISIBLE else View.GONE
-        find.isEnabled = !v.finding
-        status.update(v.planStatus)
-        routesStatus.update(v.routesStatus)
-        val screen = when {
-            v.view == "guide" && v.session != null -> "guide"
-            v.view == "routes" && v.plan != null -> "routes"
-            else -> "plan"
+        planMap = RouteMapView(this).apply { data = MapData(land = true) }
+        return when {
+            landscape && shortHeight -> LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(insets[0], insets[1], insets[2], insets[3])
+                addView(ScrollView(context).apply { addView(a) }, LinearLayout.LayoutParams(0, MATCH, 1f))
+                addView(ScrollView(context).apply { addView(b) }, LinearLayout.LayoutParams(0, MATCH, 1f))
+            }
+            widthDp >= 840 -> LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(insets[0], 0, insets[2], insets[3])
+                val both = column().apply { addView(a); addView(b) }
+                addView(ScrollView(context).apply { addView(both); setPadding(0, insets[1], 0, insets[3]); clipToPadding = false }, LinearLayout.LayoutParams(dp(420), MATCH))
+                addView(planMap, LinearLayout.LayoutParams(0, MATCH, 1f))
+            }
+            else -> {
+                val both = column().apply { addView(a); addView(b) }
+                scroll(both, 560).apply { setPadding(insets[0], insets[1], insets[2], insets[3]); clipToPadding = false }
+            }
         }
-        planView.visibility = if (screen == "plan") View.VISIBLE else View.GONE
-        routesView.visibility = if (screen == "routes") View.VISIBLE else View.GONE
-        guideView.visibility = if (screen == "guide") View.VISIBLE else View.GONE
-        if (screen == "routes") renderRoutes()
-        renderGuide()
     }
+
+    /** A row of chips that scrolls sideways rather than wrapping off screen at large text. */
+    private class HorizontalChips(context: android.content.Context) : android.widget.HorizontalScrollView(context) {
+        init { isHorizontalScrollBarEnabled = false }
+    }
+
+    // ---------- Routes ----------
+    private fun buildRoutes(): View {
+        routesTo = heading("")
+        routesFrom = label("", 14f, colour = "muted")
+        routesStatus = live(label("", 14f, colour = "muted"))
+        routeList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        stepList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val content = column().apply {
+            addView(routesTo)
+            addView(routesFrom)
+            addView(routesStatus)
+            addView(routeList)
+            addView(section("Directions"))
+            addView(stepList)
+            addView(label("Routes © OpenStreetMap contributors", 12f, colour = "muted").apply { setPadding(0, dp(12), 0, dp(12)) })
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col("canvas"))
+            setPadding(dp(margin), dp(8), dp(margin), dp(8) + if (twoPane) 0 else insets[3])
+            addView(View(context).apply { setBackgroundColor(col("line")) }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { bottomMargin = dp(8); setMargins(-dp(margin), 0, -dp(margin), dp(8)) })
+            addView(primary("Start") { start() }, LinearLayout.LayoutParams(MATCH, dp(56)))
+        }
+        routesMap = RouteMapView(this)
+        val back = ImageButton(this).apply {
+            val array = theme.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
+            setImageDrawable(array.getDrawable(0)?.mutate()?.also { it.setTint(col("ink")) })
+            array.recycle()
+            contentDescription = "Back"
+            background = shape(this@MainActivity, "surface", "outline")
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setOnClickListener { back() }
+        }
+        return if (twoPane) {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(insets[0], insets[1], 0, 0)
+                val left = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(LinearLayout(context).apply {
+                        setPadding(dp(8), dp(4), dp(8), 0)
+                        addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
+                    })
+                    addView(ScrollView(context).apply { addView(content) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(bar)
+                }
+                addView(left, LinearLayout.LayoutParams(if (widthDp >= 840) dp(420) else min(dp(420), (resources.displayMetrics.widthPixels * 0.5f).toInt()), MATCH))
+                addView(routesMap, LinearLayout.LayoutParams(0, MATCH, 1f))
+            }
+        } else {
+            val band = (heightDp * if (widthDp >= 600) 0.35f else 0.30f).toInt().coerceIn(if (widthDp >= 600) 200 else 160, if (widthDp >= 600) 400 else 320)
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(insets[0], 0, insets[2], 0)
+                addView(FrameLayout(context).apply {
+                    addView(routesMap, FrameLayout.LayoutParams(MATCH, MATCH))
+                    addView(back, FrameLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(8), dp(8) + insets[1], 0, 0) })
+                }, LinearLayout.LayoutParams(MATCH, dp(band) + insets[1]))
+                addView(ScrollView(context).apply {
+                    val holder = FrameLayout(context)
+                    holder.addView(content, FrameLayout.LayoutParams(if (resources.displayMetrics.widthPixels > dp(640)) dp(640) else MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+                    addView(holder)
+                }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(bar)
+            }
+        }
+    }
+
+    private fun mark(): RadioButton = RadioButton(this).apply {
+        isFocusable = false
+        isClickable = false
+        buttonTintList = ColorStateList.valueOf(col("accent"))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun renderRoutes() {
+        val plan = v.plan ?: return
+        routesTo.update("Routes to ${v.planTo}")
+        routesFrom.update("From ${v.fromText} · " + mapOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")[v.mode])
+        val paths = (0 until v.summary.length()).map { flatten(v.summary.getJSONObject(it).getJSONArray("path")) }
+        routesMap.data = MapData(
+            routes = paths,
+            selected = v.selected,
+            start = v.from?.let { doubleArrayOf(it.lat, it.lon) },
+            end = v.to?.let { doubleArrayOf(it.lat, it.lon) },
+        )
+        if (drawn == plan to v.selected && routeList.childCount > 0) return
+        drawn = plan to v.selected
+        routeList.removeAllViews()
+        for (i in 0 until v.summary.length()) {
+            val route = v.summary.getJSONObject(i)
+            val chosen = i == v.selected
+            val time = duration(route.getDouble("seconds") / 60)
+            val length = distance(route.getDouble("metres"))
+            val slower = if (route.getDouble("slowerSeconds") >= 30) duration(route.getDouble("slowerSeconds") / 60) + " slower" else null
+            val viaArray = route.getJSONArray("via")
+            val via = if (viaArray.length() > 0) "via " + (0 until min(2, viaArray.length())).joinToString(" and ") { viaArray.getString(it) } else null
+            val reasons = route.getJSONArray("reasons").let { r -> (0 until r.length()).map { r.getString(it) } }
+            val flags = listOfNotNull(
+                if (route.optBoolean("toll")) "Tolls" else null,
+                if (route.optBoolean("motorway")) "Motorway" else null,
+                if (route.optBoolean("ferry")) "Ferry" else null,
+            )
+            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via)).joinToString(", ")
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                background = withFocus(this@MainActivity,
+                    if (chosen) shape(this@MainActivity, "accent_container", "accent", 2, 12) else shape(this@MainActivity, "surface", "outline", 1, 12), 12)
+                if (v.summary.length() > 1) addView(mark().also { it.isChecked = chosen }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+                val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                // Cards stack the time above the distance at large text.
+                val top = LinearLayout(context).apply { orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL }
+                top.addView(label(time, 24f, bold = true), LinearLayout.LayoutParams(if (bigText) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, if (bigText) 0f else 1f))
+                top.addView(label(length, 16f, colour = "muted"))
+                body.addView(top)
+                slower?.let { body.addView(label(it, 14f, colour = "muted")) }
+                via?.let { body.addView(label(it, 14f, colour = "muted")) }
+                if (reasons.isNotEmpty() || flags.isNotEmpty()) {
+                    val chipsRow = HorizontalChips(context)
+                    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (r in reasons) row.addView(chip(r, true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                    for (f in flags) row.addView(chip(f, false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                    chipsRow.addView(row)
+                    body.addView(chipsRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                }
+                addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                // One node for the whole card: a radio button, checked or not, with every fact in its text.
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                for (k in 0 until childCount) getChildAt(k).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = RadioButton::class.java.name
+                        info.text = spoken
+                        info.isCheckable = true
+                        info.isChecked = chosen
+                    }
+                }
+                setOnClickListener {
+                    if (!chosen) buzz(Buzz.SELECT)
+                    v.selected = i
+                    renderRoutes()
+                }
+            }
+            routeList.addView(card, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
+        }
+        stepList.removeAllViews()
+        val guide = runCatching { NavCore.guide(plan.journey(v.selected, v.planTo)) }.getOrNull() ?: return
+        try {
+            val steps = (parsed(guide.info()) as JSONObject).getJSONArray("steps")
+            val starts = (0 until steps.length()).map { steps.getJSONObject(it).getDouble("metres") }
+            val between = legs(starts)
+            for (i in 0 until steps.length()) {
+                val step = steps.getJSONObject(i)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    setPadding(0, dp(8), 0, dp(8))
+                }
+                val glyph = glyphFor(step.takeIf { it.has("type") }?.getInt("type"))
+                // Rows with no glyph keep an empty 32-wide gutter.
+                row.addView(TurnView(this).also { it.show(glyph, "ink") }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
+                row.addView(label(step.getString("text"), 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val leg = between[i]
+                if (leg != null) row.addView(label(distance(leg), 14f, colour = "muted"))
+                row.contentDescription = step.getString("text") + (if (leg != null) " " + spokenDistance(leg) else "")
+                stepList.addView(row)
+            }
+        } finally {
+            guide.close()
+        }
+    }
+
+    private fun spokenDistance(m: Double) = distance(m).replace(" m", " metres").replace(" km", " kilometres")
+
+    // ---------- Guidance ----------
+    private class Sizes(val glyph: Int, val dist: Float, val instruction: Float, val then: Float, val thenGlyph: Int, val mapMin: Int)
+
+    private fun sizes() = when {
+        landscape && shortHeight -> Sizes(96, 56f, 24f, 18f, 36, 120)
+        widthDp >= 840 -> Sizes(160, 80f, 34f, 22f, 48, 240)
+        widthDp >= 600 -> Sizes(136, 72f, 32f, 22f, 44, 200)
+        else -> Sizes(112, 64f, 28f, 20f, 40, 160)
+    }
+
+    /** Guidance text: the distance is capped at 1.3 times and the instruction at 1.6 times the system size. */
+    private fun big(text: CharSequence, size: Float, cap: Float, colour: String, bold: Boolean = true) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, size * min(fontScale, cap))
+        setTextColor(col(colour))
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, 0, 0, 0)
+    }
+
+    private fun buildGuide(): View {
+        val s = sizes()
+        val sideBySide = twoPane
+        turn = TurnView(this)
+        turnDistance = big("", s.dist, 1.3f, "guide_ink").apply { setFontFeatureSettings("tnum"); includeFontPadding = false }
+        turnText = big("", s.instruction, 1.6f, "guide_ink")
+        thenGlyph = TurnView(this)
+        then = label("", s.then, colour = "guide_muted")
+        caution = View(this).apply { setBackgroundColor(col("guide_caution")); visibility = View.GONE }
+        val headRow = LinearLayout(this).apply {
+            orientation = if (bigText && !sideBySide) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(turn, LinearLayout.LayoutParams(dp(s.glyph), dp(s.glyph)).apply { if (!(bigText && !sideBySide)) marginEnd = dp(16) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                // Distance, then instruction: read in that order.
+                addView(turnDistance)
+                addView(turnText)
+            }, LinearLayout.LayoutParams(if (bigText && !sideBySide) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        thenRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, 0)
+            addView(thenGlyph, LinearLayout.LayoutParams(dp(s.thenGlyph), dp(s.thenGlyph)).apply { marginEnd = dp(12) })
+            addView(then, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val side = dp(if (widthDp >= 600) 24 else 20)
+            setPadding(side, dp(if (landscape && shortHeight) 12 else 20), side, dp(20))
+            addView(headRow)
+            addView(View(context).apply { setBackgroundColor(col("guide_divider")) }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(16) })
+            addView(thenRow)
+        }
+        val corners = dp(24).toFloat()
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col("guide_panel"))
+                cornerRadii = if (sideBySide) floatArrayOf(0f, 0f, corners, corners, corners, corners, 0f, 0f) else floatArrayOf(0f, 0f, 0f, 0f, corners, corners, corners, corners)
+            }
+            clipToOutline = true
+            addView(inner)
+            addView(caution, LinearLayout.LayoutParams(MATCH, dp(6)))
+            accessibilityPaneTitle = "Next turn"
+        }
+        guideStatus = live(TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, s.then)
+            setTextColor(col("guide_ink"))
+            background = shape(this@MainActivity, "guide_panel", radiusDp = 12)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            visibility = View.GONE
+        })
+        guideMap = RouteMapView(this, guidance = true)
+        eta = TextView(this).apply { setTextColor(col("guide_text")); setPadding(0, 0, 0, 0) }
+        remaining = big("", s.then, 99f, "guide_subtle", bold = false)
+        arrival = big("", s.then, 99f, "guide_text", bold = false).apply { visibility = View.GONE }
+        tripBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(eta)
+            addView(remaining)
+            addView(arrival)
+        }
+        voiceSwitch = Switch(this).apply {
+            text = "Voice"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextColor(col("guide_text"))
+            minHeight = dp(56)
+            trackTintList = ColorStateList.valueOf(col("outline"))
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            setOnCheckedChangeListener { _, _ -> if (!quiet) v.toggleVoice(this@MainActivity) }
+        }
+        stopButton = styled(Button(this).also { it.text = "Stop" }, "guide_panel", if (isNight()) "outline" else null, "guide_ink", 56).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setOnClickListener { stop() }
+        }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(voiceSwitch, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(stopButton, LinearLayout.LayoutParams(dp(132), dp(56)))
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val side = dp(if (widthDp >= 600) 24 else 20)
+            setPadding(side, dp(12), side, dp(16))
+            addView(tripBox)
+            addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        val mapBox = FrameLayout(this).apply {
+            addView(guideMap, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(guideStatus, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+        }
+        val canvas = col("guide_canvas")
+        return when {
+            bigText -> ScrollView(this).apply {
+                setBackgroundColor(canvas)
+                // The map repeats nothing essential, so it goes first at large sizes.
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(insets[0], 0, insets[2], insets[3])
+                    addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    addView(guideStatus.also { (it.parent as? ViewGroup)?.removeView(it) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+                    addView(bar)
+                })
+                guideMap.visibility = View.GONE
+            }
+            sideBySide -> LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(canvas)
+                setPadding(insets[0], 0, insets[2], 0)
+                addView(ScrollView(context).apply {
+                    isFillViewport = true
+                    addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, FrameLayout.LayoutParams(MATCH, MATCH))
+                }, LinearLayout.LayoutParams(0, MATCH, 55f))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, insets[1], 0, insets[3])
+                    addView(mapBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(bar)
+                }, LinearLayout.LayoutParams(0, MATCH, 45f))
+            }
+            else -> LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(canvas)
+                setPadding(insets[0], 0, insets[2], insets[3])
+                addView(panel.also { it.setPadding(0, insets[1], 0, 0) }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(mapBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(bar)
+            }
+        }
+    }
+
+    private fun isNight() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
     /** Draw the guidance; called on every position. */
     fun renderGuide() {
         val g = v.guide
+        val s = sizes()
+        val glyph = glyphFor(g.type, g.exit)
+        if (g.away) turn.show(null, "guide_caution", "offroute") else turn.show(glyph, "guide_arrow")
+        // With no glyph the box goes and the text takes its width.
+        turn.visibility = if (g.away || glyph != null) View.VISIBLE else View.GONE
         turnDistance.update(g.distance)
+        turnDistance.visibility = if (g.distance.isEmpty()) View.GONE else View.VISIBLE
         turnText.update(g.turn)
-        then.update(g.then)
-        eta.update(g.eta)
+        val following = glyphFor(g.thenType)
+        val showThen = g.then.isNotEmpty() && !g.away && !v.arrived
+        thenRow.visibility = if (showThen) View.VISIBLE else View.GONE
+        if (showThen) {
+            thenGlyph.show(following, "guide_arrow")
+            thenGlyph.visibility = if (following != null) View.VISIBLE else View.GONE
+            val words = SpannableStringBuilder("Then ").apply { setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            words.append(g.then)
+            if (g.thenAfter.isNotEmpty()) words.append(g.thenAfter)
+            if (then.text.toString() != words.toString()) then.text = words
+        }
+        caution.visibility = if (g.away) View.VISIBLE else View.GONE
+        // Banner: waiting, uncertain or a message, on guide.panel; an interim off-route line.
+        val banner = g.status
+        guideStatus.update(banner)
+        guideStatus.visibility = if (banner.isEmpty()) View.GONE else View.VISIBLE
+        val arrived = v.arrived
+        eta.visibility = if (arrived) View.GONE else View.VISIBLE
+        remaining.visibility = if (arrived) View.GONE else View.VISIBLE
+        arrival.visibility = if (arrived) View.VISIBLE else View.GONE
+        arrival.update(g.arrival)
+        val muted = g.uncertain || g.away
+        val time = g.eta.removePrefix("Arrive about ")
+        val line = SpannableStringBuilder("Arrive about ").apply {
+            setSpan(RelativeSizeSpan(s.then / s.instruction), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(col("guide_subtle")), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(time)
+            setSpan(StyleSpan(Typeface.BOLD), length - time.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        eta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, s.instruction * min(fontScale, 1.6f))
+        eta.setTextColor(col(if (muted) "guide_subtle" else "guide_text"))
+        if (eta.text.toString() != line.toString()) eta.text = line
         remaining.update(g.remaining)
-        guideStatus.update(g.status)
-        voiceButton.update(when (v.voiceState) {
-            "on" -> "Voice on"
-            "checking" -> "Checking voices…"
-            "none" -> "No offline voice"
-            else -> "Voice off"
-        })
+        stopButton.update(if (arrived) "Done" else "Stop")
+        quiet = true
+        voiceSwitch.isChecked = v.voiceState == "on"
+        quiet = false
+        val position = if (g.lat.isNaN()) null else doubleArrayOf(g.lat, g.lon)
+        val path = v.info?.optJSONArray("path")?.let { flatten(it) }
+        guideMap.data = MapData(
+            routes = listOfNotNull(path),
+            start = path?.let { doubleArrayOf(it[0], it[1]) },
+            end = path?.let { doubleArrayOf(it[it.size - 2], it[it.size - 1]) },
+            position = position,
+            away = g.away,
+            follow = position != null,
+        )
+        // The map hides below its minimum height, at large text and in tight windows.
+        guideMap.visibility = if (bigText || heightDp < s.mapMin + 200 && !twoPane) View.GONE else View.VISIBLE
         // The screen stays on only while following; the window is told only on a change.
         val awake = v.view == "guide" && v.following
         if (awake != keptAwake) {
@@ -348,81 +867,225 @@ class MainActivity : Activity() {
 
     private var keptAwake = false
 
-    private fun renderRoutes() {
-        val plan = v.plan ?: return
-        routesTo.update("Routes to ${v.planTo}")
-        if (drawn == plan to v.selected) return
-        drawn = plan to v.selected
-        routeList.removeAllViews()
-        for (i in 0 until v.summary.length()) {
-            val route = v.summary.getJSONObject(i)
-            val extra = listOfNotNull(
-                if (route.getDouble("slowerSeconds") >= 30) "+" + duration(route.getDouble("slowerSeconds") / 60) else null,
-                route.getJSONArray("via").let { via -> if (via.length() > 0) "via " + (0 until via.length()).joinToString(", ") { via.getString(it) } else null },
+    /** Light status bar icons on a light screen; always light over the dark manoeuvre panel. */
+    private fun statusIcons(lightScreen: Boolean) {
+        val light = lightScreen && !isNight()
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                if (light) android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
             )
-            val tags = listOfNotNull(
-                *route.getJSONArray("reasons").let { r -> Array(r.length()) { r.getString(it) } },
-                if (route.optBoolean("toll")) "Toll" else null,
-                if (route.optBoolean("motorway")) "Motorway" else null,
-                if (route.optBoolean("ferry")) "Ferry" else null,
-            )
-            val lines = listOf(duration(route.getDouble("seconds") / 60) + " · " + distance(route.getDouble("metres"))) +
-                listOf(extra.joinToString(" · "), tags.joinToString(" · ")).filter { it.isNotEmpty() }
-            val option = button(lines.joinToString("\n")) {
-                v.selected = i
-                renderRoutes()
-            }
-            option.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            option.isSelected = i == v.selected
-            if (Build.VERSION.SDK_INT >= 30) option.stateDescription = if (i == v.selected) "Selected" else "Not selected"
-            option.background = outline(i == v.selected)
-            option.setTextColor(colour(android.R.attr.textColorPrimary))
-            option.setPadding(dp(16), dp(12), dp(16), dp(12))
-            routeList.addView(option, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(4), 0, dp(4)) })
-        }
-        stepList.removeAllViews()
-        val guide = runCatching { NavCore.guide(plan.journey(v.selected, v.planTo)) }.getOrNull() ?: return
-        try {
-            val steps = (parsed(guide.info()) as JSONObject).getJSONArray("steps")
-            for (i in 0 until steps.length()) {
-                val step = steps.getJSONObject(i)
-                stepList.addView(label(step.getString("text") + "  " + distance(step.getDouble("metres")), 15f))
-            }
-        } finally {
-            guide.close()
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (light) window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            else window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         }
     }
 
+    private fun buzz(kind: Buzz) {
+        // Haptics only while the app is in front.
+        val view = root ?: return
+        if (!hasWindowFocus()) return
+        val modern = Build.VERSION.SDK_INT >= 30
+        view.performHapticFeedback(when (kind) {
+            Buzz.SELECT -> HapticFeedbackConstants.CLOCK_TICK
+            Buzz.NOW -> if (modern) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+            Buzz.DEVIATION -> if (modern) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
+            Buzz.ARRIVED -> if (modern) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+        })
+    }
+
+    // ---------- Privacy and data ----------
+    private fun buildPrivacy(): View {
+        val c = column()
+        c.addView(heading("Privacy and data"))
+        c.addView(section("What this app never does"))
+        c.addView(label("No account, advertising, analytics or tracking. No identifiers that follow you. No cloud voices: directions are spoken only by a voice on this device."))
+        c.addView(section("What leaves this device, and when"))
+        c.addView(label("You are asked first. Saying no sends nothing."))
+        for (line in listOf(
+            "A postcode lookup sends only the area letters to ${Service.host}.",
+            "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
+            "Every request shows ${Service.host} your IP address.",
+            "While you follow a route, this app does not send your position. Location stops when you arrive or press Stop.",
+        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+        c.addView(section("Data"))
+        for (line in listOf(
+            "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
+            "Town names and postcodes from GeoNames, CC BY 4.0.",
+            "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
+            "Land outline from Natural Earth (public domain).",
+            "App code is MIT licensed.",
+        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+        val back = ImageButton(this).apply {
+            val array = theme.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
+            setImageDrawable(array.getDrawable(0)?.mutate()?.also { it.setTint(col("ink")) })
+            array.recycle()
+            contentDescription = "Back"
+            background = null
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setOnClickListener { closePrivacy() }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(insets[0], insets[1], insets[2], 0)
+            addView(back, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(8), dp(4), 0, 0) })
+            addView(scroll(c, 640), LinearLayout.LayoutParams(MATCH, 0, 1f))
+        }
+    }
+
+    private fun openPrivacy() {
+        v.view = "privacy"
+        render()
+    }
+
+    private fun closePrivacy() {
+        v.view = if (v.plan != null) "routes" else "plan"
+        render()
+    }
+
+    // ---------- Drawing ----------
+    private fun setQuietly(field: EditText, value: String) {
+        if (field.text.toString() == value) return
+        quiet = true
+        field.setText(value)
+        field.setSelection(value.length)
+        quiet = false
+    }
+
+    private fun showError(field: EditText, view: TextView, text: String) {
+        view.update(text)
+        view.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        decorate(field, text.isNotEmpty())
+    }
+
+    /** Draw everything the visit holds. */
+    fun render() {
+        setQuietly(toField, v.toText)
+        setQuietly(fromField, v.fromText)
+        if (v.to != null) toResults.removeAllViews()
+        if (v.from != null) fromResults.removeAllViews()
+        showError(toField, toError, v.toError)
+        showError(fromField, fromError, v.fromError)
+        driveOptions.visibility = if (v.mode == "drive") View.VISIBLE else View.GONE
+        find.isEnabled = !v.finding
+        find.update(if (v.finding) "Finding routes…" else "Find routes")
+        status.update(v.planStatus)
+        routesStatus.update(v.routesStatus)
+        val screen = when {
+            v.view == "guide" && v.session != null -> "guide"
+            v.view == "routes" && v.plan != null -> "routes"
+            v.view == "privacy" -> "privacy"
+            else -> "plan"
+        }
+        planView.visibility = if (screen == "plan") View.VISIBLE else View.GONE
+        routesView.visibility = if (screen == "routes") View.VISIBLE else View.GONE
+        guideView.visibility = if (screen == "guide") View.VISIBLE else View.GONE
+        privacyView.visibility = if (screen == "privacy") View.VISIBLE else View.GONE
+        statusIcons(screen != "guide")
+        if (screen == "routes") renderRoutes()
+        renderGuide()
+        if (screen != shownScreen) {
+            shownScreen = screen
+            // Focus moves to the new screen's first element.
+            when (screen) {
+                "routes" -> routesTo.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED)
+                "guide" -> turnText.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED)
+            }
+        }
+    }
+
+    // ---------- Gallery hooks (check builds only) ----------
+    /** Type into a field as a person would, so its matches come from the real directory. */
+    fun typeInto(which: String) {
+        render()
+        search(which)
+    }
+
+    /** Press Find routes with nothing chosen, to show the inline error. */
+    fun findFromGallery() = findRoutes()
+
+    fun showConsentFromGallery(kind: String, arg: String?) = showConsent(kind, arg, yes = {}, no = {})
+
     // ---------- Consent ----------
-    private fun disclosure(kind: String, arg: String?) = when (kind) {
-        "postcode" -> "Look up a postcode" to "Download the postcode list for area $arg from ${Service.host}. Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address."
-        "location" -> "Use your location" to "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point."
-        "route" -> "Find routes online" to "Send the start and destination to ${Service.host} to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device."
-        "follow" -> "Follow with your location" to "Your position guides you turn by turn.\n\n" +
-            "On this device: your position is used here and is not sent while you follow the route.\n\n" +
-            "Positioning: satellites only, with no Wi-Fi or mobile network lookup.\n\n" +
-            "In the background: guidance continues if you switch apps or lock the screen. A notification shows the next turn and a Stop button. " +
-            "With notifications off, guidance pauses while the app is out of sight.\n\n" +
-            "Stops: when you arrive or press Stop, or close the app from recent apps."
+    class Disclosure(val title: String, val lede: String, val facts: List<Pair<String, String>>, val verb: String)
+
+    private fun needsPermission() = !v.locator.permitted()
+
+    private fun disclosure(kind: String, arg: String?): Disclosure = when (kind) {
+        "postcode" -> Disclosure(
+            "Look up postcode area $arg",
+            "Your full postcode is matched on this device, from a list for its area.",
+            listOf("Sent to" to Service.host, "What is sent" to "Only the area letters, $arg.", "The server sees" to "Your IP address and the area."),
+            "Look up",
+        )
+        "location" -> Disclosure(
+            "Use your location",
+            "Your position is read once, to set the start.",
+            listOf(
+                "Sent to" to "Nowhere now.",
+                "Later" to "If you find routes from it, your position is sent as the start of that request.",
+                "Positioning" to "Navigate asks only for satellite positioning, not Wi-Fi or mobile-network location. Your phone may still download satellite assistance data.",
+            ) + (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
+            "Use location",
+        )
+        "route" -> Disclosure(
+            "Find routes online",
+            "Routes are calculated on a server.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Your start and destination, nothing else.",
+                "The server sees" to "Your IP address and these two points. Repeated requests can reveal your movement.",
+                "On this device" to "Comparing the routes.",
+            ),
+            "Find routes",
+        )
+        "follow" -> Disclosure(
+            "Follow with your location",
+            "Your position guides you turn by turn.",
+            listOf(
+                "On this device" to "This app does not send your position while you follow the route.",
+                "Positioning" to "Navigate asks only for satellite positioning, not Wi-Fi or mobile-network location. Your phone may still download satellite assistance data.",
+                "In the background" to "Guidance continues if you switch apps or lock the screen. A notification shows the next turn and a Stop button. Connected watches and apps with notification access can read it. " +
+                    "With notifications off, guidance pauses while the app is out of sight.",
+                "Stops" to "When you arrive or press Stop, or close the app from recent apps.",
+            ) + (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
+            "Start guidance",
+        )
         else -> error(kind)
+    }
+
+    /** The consent dialog: title, lede, labelled facts, then a verb. Public so the gallery can show each. */
+    fun showConsent(kind: String, arg: String?, yes: () -> Unit, no: () -> Unit) {
+        val d = disclosure(kind, arg)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+            addView(label(d.lede, 16f, colour = "ink"))
+            for ((name, value) in d.facts) {
+                addView(label(name, 14f, bold = true, colour = "muted").apply { setPadding(0, dp(12), 0, 0) })
+                addView(label(value, 16f))
+            }
+        }
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle(d.title)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(d.verb) { _, _ -> yes() }
+            .setNegativeButton("Not now") { _, _ -> no() }
+            .setOnCancelListener { no() }
+            .show()
     }
 
     /** Explain each kind of disclosure before its first use in this visit. */
     private fun ask(kind: String, arg: String? = null, then: () -> Unit) {
         val key = if (kind == "postcode") "$kind:$arg" else kind
         if (key in v.allowed) return then()
-        val (title, text) = disclosure(kind, arg)
-        dialog?.dismiss()
-        dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(text)
-            .setPositiveButton("Continue") { _, _ ->
-                v.allowed.add(key)
-                then()
-            }
-            .setNegativeButton("Not now") { _, _ -> refused(kind) }
-            .setOnCancelListener { refused(kind) }
-            .show()
+        showConsent(kind, arg, yes = {
+            v.allowed.add(key)
+            then()
+        }, no = { refused(kind) })
     }
 
     private fun refused(kind: String) {
@@ -483,6 +1146,7 @@ class MainActivity : Activity() {
 
     private fun choose(which: String, place: Place) {
         v.choose(which, place)
+        if (which == "to") v.toError = "" else v.fromError = ""
         results(which).removeAllViews()
         render()
     }
@@ -495,7 +1159,7 @@ class MainActivity : Activity() {
         if (q.length < 2) return
         val area = parsed(NavCore.postcodeArea(q)) as? String
         if (area != null) {
-            list.addView(button("Look up postcode ${q.uppercase(Locale.UK)}") { lookUpPostcode(which, area, q) })
+            list.addView(matchRow("Look up postcode ${q.uppercase(Locale.UK)}", "Asks first. Sends only $area.") { lookUpPostcode(which, area, q) })
             return
         }
         val assets = assets
@@ -513,12 +1177,11 @@ class MainActivity : Activity() {
         outcome.onFailure { status.update(it.message ?: "The town list could not be loaded.") }
         outcome.onSuccess { text ->
             val hits = parsed(text) as JSONArray
-            if (hits.length() == 0) list.addView(label("No match in the local directory.", 14f))
+            if (hits.length() == 0) list.addView(label("No town matches. Try a postcode or coordinates.", 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) })
             for (i in 0 until hits.length()) {
                 val hit = hits.getJSONObject(i)
                 val place = Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon"))
-                val hint = hit.optString("hint", "")
-                list.addView(button(if (hint.isEmpty()) place.name else "${place.name}\n$hint") { choose(which, place) })
+                list.addView(matchRow(place.name, hit.optString("hint", "")) { choose(which, place) })
             }
         }
     }
@@ -539,8 +1202,8 @@ class MainActivity : Activity() {
     // ---------- Routes ----------
     /** The chosen points, if both are set and the start is not an old position. */
     private fun points(): Pair<Place, Place>? {
-        val to = v.to ?: return run { v.planStatus = "Choose a destination from the matches first."; render(); null }
-        val from = v.from ?: return run { v.planStatus = "Choose a start, or use your location."; render(); null }
+        val to = v.to ?: return run { v.toError = "Choose a destination from the list."; render(); toField.requestFocus(); null }
+        val from = v.from ?: return run { v.fromError = "Choose a start from the list, or use your location."; render(); fromField.requestFocus(); null }
         if (from.at > 0 && System.currentTimeMillis() - from.at > Config.STALE_START_MS) {
             v.from = null
             v.fromText = ""
@@ -582,19 +1245,24 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
+        val arrived = v.arrived
         v.stopGuidance()
         v.view = if (v.plan != null) "routes" else "plan"
-        v.routesStatus = "Guidance stopped. Location is off."
+        v.routesStatus = if (arrived) "You arrived. Location is off." else "Guidance stopped. Location is off."
         render()
     }
 
-    @Deprecated("Back handling for every supported Android version")
+    /** Back during guidance is Stop, never swallowed. Returns whether it was handled. */
+    private fun handleBack(): Boolean = when {
+        v.view == "guide" && v.session != null -> { stop(); true }
+        v.view == "privacy" -> { closePrivacy(); true }
+        v.view == "routes" && v.plan != null -> { back(); true }
+        else -> false
+    }
+
+    @Deprecated("Back handling for Android 12 and earlier; later versions use the back callback")
     override fun onBackPressed() {
-        when {
-            v.view == "guide" && v.session != null -> stop()
-            v.view == "routes" && v.plan != null -> back()
-            else -> @Suppress("DEPRECATION") super.onBackPressed()
-        }
+        if (!handleBack()) @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     private companion object {
