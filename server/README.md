@@ -43,12 +43,16 @@ for region in great-britain ireland-and-northern-ireland; do
   osmium tags-filter -o "build/$region.areas.osm.pbf" "maps/$region.osm.pbf" nw/place=square w/highway=pedestrian
 done
 python3 -B server/squares.py build/venues.json.gz build/squares.json.gz build/*.areas.osm.pbf
-python3 -B server/landmarks.py build/squares.json.gz build/sources.json.gz docs/map/venues.json.gz \
+python3 -B server/landmarks.py build/squares.json.gz build/sources.json.gz build/landmarks.json.gz \
+  maps/great-britain.osm.pbf maps/ireland-and-northern-ireland.osm.pbf
+python3 -B server/venues_extra.py build/landmarks.json.gz docs/map/venues.json.gz \
   maps/great-britain.osm.pbf maps/ireland-and-northern-ireland.osm.pbf
 node scripts/build-first-search.mjs
 node scripts/offline.mjs
 npm run check:map
 ```
+
+The final venue pass adds named galleries, markets, stadiums, shopping centres, ferry terminals, town halls, cultural and event spaces and missing museums and attractions. It filters restricted and indoor features. A way or relation gets a pin on the middle segment of its longest complete outer way by node count. This is a reference point only. The pass prefers existing rows and skips additions with the same case-folded name within 150 m, which can merge distinct neighbours. Run it after landmark enrichment.
 
 The first step extracts named points at maximum zoom, skips tile buffers and sorts by latitude. The intermediate file includes typed Protomaps source identifiers. Keep it private. Without `--sources` the script produces a four-column directory for deployments without entrance data.
 
@@ -101,7 +105,7 @@ npm run check:map
 
 Each number in `docs/map/areas.js` identifies a populated cell spanning 1° north and 2° east. The south-west corner of cell 10 is 49°N, 11°W. Number cells eastwards in rows of seven, moving north one degree per row. Include 0.24° latitude and 0.50° longitude on each side for a 25 km search around any point in the cell. Each gzip payload starts with ASCII RVA1 and three unsigned little-endian 32-bit integers giving the cell number, street byte length and number byte length. The two RVS1 indexes are followed by the venue JSON. The browser checks the compressed size and SHA-256 against the bundled catalogue before opening a file.
 
-Deploy only `build/areas/*.bin.gz` to `search/20261213/areas/`. The unchanged national numbers file keeps its original URL. Keep the earlier catalogue in `docs/map/areas-20261212.js` for saved copies. The 20261213 edition still uses the 12 December source files. Validate the Caddy import and compare every hosted digest against the catalogue before switching the site. Never reuse a URL for changed bytes. Retain older versions for saved installations. Use the same rollback procedure as for the numbers file. An obsolete, incomplete or evicted regional cache falls back to the national search without requesting another region.
+Deploy only `build/areas/*.bin.gz` to `search/20261214/areas/`. The unchanged national numbers file keeps its original URL. Keep the earlier catalogues in `docs/map/areas-20261212.js` and `docs/map/areas-20261213.js` for saved copies. The 20261214 edition still uses the 12 December source files. Validate the Caddy import and compare every hosted digest against the catalogue before switching the site. Never reuse a URL for changed bytes. Retain older versions for saved installations. Use the same rollback procedure as for the numbers file. An obsolete, incomplete or evicted regional cache falls back to the national search without requesting another region.
 
 ## Services
 

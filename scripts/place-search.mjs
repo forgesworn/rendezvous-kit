@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import { startPreview } from './preview.mjs'
 
 const cases = [
+  ['Tate Modern', 'Tate Modern', 'gallery'],
+  ['Borough Market, London', 'Borough Market', 'marketplace'],
   ['York Minster, York'],
   ['Manchester Piccadilly, Manchester', 'Manchester Piccadilly', 'station'],
   ['Cardiff Central, Cardiff', 'Cardiff Central', 'station'],

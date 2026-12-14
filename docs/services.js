@@ -152,14 +152,13 @@ export function liveEngine(road, transit, when) {
 export async function details(point, types, url, signal) {
   if (!types.every((t) => /^[a-z_]+$/.test(t))) throw Error('Unknown category')
   const boxes = clipBox(areaBounds([point], 2000))
+  const fields = types.includes('mall')
+    ? 'amenity|tourism|leisure|railway|shop'
+    : 'amenity|tourism|leisure|railway'
   const filters = boxes
     .map(
       ([w, s, e, n]) =>
-        'nwr[~"^(amenity|tourism|leisure|railway)$"~"^(' +
-        types.join('|') +
-        ')$"]["name"](' +
-        [s, w, n, e].join(',') +
-        ');',
+        'nwr[~"^(' + fields + ')$"~"^(' + types.join('|') + ')$"]["name"](' + [s, w, n, e].join(',') + ');',
     )
     .join('')
   const body = new URLSearchParams({ data: '[out:json][timeout:12];(' + filters + ');out center 100;' })
@@ -169,7 +168,13 @@ export async function details(point, types, url, signal) {
   return elements.slice(0, 100).flatMap((el) => {
     const { lat, lon } = el.center ?? el,
       tags = el.tags ?? {}
-    const type = [tags.amenity, tags.tourism, tags.leisure, tags.railway].find((t) => types.includes(t))
+    const type = [
+      tags.amenity,
+      tags.tourism,
+      tags.leisure,
+      tags.railway,
+      tags.shop === 'mall' && 'mall',
+    ].find((t) => types.includes(t))
     if (
       !type ||
       !Number.isFinite(lat) ||

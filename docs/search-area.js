@@ -1,12 +1,13 @@
 import { prepareDirectory } from './lookup.js'
 import { regionFor } from './regions.js'
 import { areas } from './map/areas.js'
-import { areas as previous } from './map/areas-20261212.js'
+import { areas as original } from './map/areas-20261212.js'
+import { areas as previous } from './map/areas-20261213.js'
 import { home, towns } from './places.js'
 
 // A single fixed key stores only the public pack and grid identifier.
 // No typed location, selection history or coordinates are persisted.
-const edition = '20261213'
+const edition = '20261214'
 const scope = new URL('./', import.meta.url)
 const store = 'rendezvous-region:' + scope.href
 const key = new URL('saved-search-area', scope).href
@@ -42,13 +43,12 @@ export function regionCentre(rows, id) {
   const town = primaryTown(rows, id)
   return town ? { lat: town[2], lon: town[3] } : undefined
 }
-async function open(id, bytes, earlier = false) {
-  const entry = earlier ? previous[id] : areas[id]
-  const find = await prepareDirectory(bytes, { region: id, entry })
+async function open(id, bytes, catalogue = areas) {
+  const find = await prepareDirectory(bytes, { region: id, entry: catalogue[id] })
   const section = (name) => (args) => find({ ...args, section: name })
   return {
     id,
-    earlier,
+    earlier: catalogue !== areas,
     streets: section('streets'),
     numbers: section('numbers'),
     venues: section('venues'),
@@ -64,8 +64,9 @@ async function restore(token) {
     // The first edition had no version header. Check its original digest
     // and let the owner choose when to replace it, even when online.
     const version = cached.headers.get('X-Area-Version')
-    if (version !== null && version !== edition) return
-    const area = await open(id, await cached.arrayBuffer(), version === null)
+    if (version !== null && version !== '20261213' && version !== edition) return
+    const catalogue = version === null ? original : version === edition ? areas : previous
+    const area = await open(id, await cached.arrayBuffer(), catalogue)
     if (token !== generation) area.close()
     else active = area
   } catch {

@@ -99,7 +99,18 @@ export async function namedPlaces(rows, search, text, near) {
     const short = name.replace(/^the\s+/i, '')
     const more = await search({ query: short, centre, metres })
     if (!hits.length) return more
-    if (more[0]?.name.toLowerCase() === short.toLowerCase()) return [more[0], ...hits].slice(0, 6)
+    if (more[0]?.name.toLowerCase() === short.toLowerCase()) {
+      // The same object can match both its short name and its full alias.
+      const first = more[0]
+      const others = hits.filter(
+        (p) =>
+          p.name !== first.name ||
+          p.lat !== first.lat ||
+          p.lon !== first.lon ||
+          p.venueType !== first.venueType,
+      )
+      return [first, ...others].slice(0, 6)
+    }
     return hits
   }
   let items = await find(query)

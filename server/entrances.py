@@ -40,7 +40,7 @@ def kind(tags):
     return None
 
 
-def collect(rows, read, outlines=None):
+def collect(rows, read, outlines=None, pins=None):
     """Follow outer members and node references. Never infer ownership from proximity."""
     wanted = {'w': {}, 'r': {}}
     for name, _, _, _, ref in rows:
@@ -93,6 +93,15 @@ def collect(rows, read, outlines=None):
             for i in line:
                 if i in doors:
                     hits[ref].add((*positions[i], doors[i]))
+        if pins is not None:
+            # Use the middle segment of the longest complete outer way.
+            # Explicit entrance members are singletons, never an outline.
+            line = max((line for line in lines if len(line) > 1 and
+                        all(i in positions for i in line)), key=len, default=None)
+            if line:
+                i = len(line) // 2
+                a, b = positions[line[i - 1]], positions[line[i]]
+                pins[ref] = ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2)
         if outlines is None or ref not in hits or sum(map(len, lines)) > 512:
             continue
         # Never bridge gaps in the source or turn an inner courtyard into an entrance.
@@ -160,7 +169,7 @@ def pack(rows, hits, outlines=None):
     return result
 
 
-def extract(path, rows, outlines):
+def extract(path, rows, outlines, pins=None):
     import osmium
     types = {'n': osmium.osm.NODE, 'w': osmium.osm.WAY, 'r': osmium.osm.RELATION}
 
@@ -168,7 +177,7 @@ def extract(path, rows, outlines):
         source = osmium.FileProcessor(path, types[key])
         return source.with_filter(osmium.filter.IdFilter(ids))
 
-    return collect(rows, read, outlines)
+    return collect(rows, read, outlines, pins)
 
 
 def main(source, destination, *regions):

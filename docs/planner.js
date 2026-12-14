@@ -1735,7 +1735,7 @@ function rangeNote() {
       ? 'Venue service'
       : 'Nearby map tiles'
   $('range-note').textContent = local
-    ? 'Britain & Ireland · Saved area or 5.1 MB list. Searches run on this device.'
+    ? 'Britain & Ireland · Saved area or 5.4 MB list. Searches run on this device.'
     : area
       ? 'Search the loaded map on this device.'
       : 'Shares the search area after you agree.'
