@@ -56,4 +56,21 @@ const text = JSON.stringify(snapshot)
 assert.deepEqual(traffic.match('wales', text, cardiff, first.now), traffic.match('wales', new TextEncoder().encode(text), cardiff, first.now))
 for (let i = 0; i < 2000; i++) traffic.match('wales', text, cardiff, first.now), traffic.read('wales', text, first.now)
 
-console.log(vectors.cases.length + ' shared vectors and the binding checks passed')
+// Journey times: the shared delay vectors through the binding.
+const delays = JSON.parse(readFileSync(new URL('./delay-vectors.json', import.meta.url)))
+for (const c of delays.cases) {
+  if (c.expect.error) {
+    assert.throws(() => traffic.adjust(c.input, c.now), { message: c.expect.error }, c.name)
+    continue
+  }
+  const out = traffic.adjust(c.input, c.now)
+  assert.equal(out.at, c.now, c.name)
+  assert.deepEqual(out.journeys.map((j) => j.minutes), c.expect.minutes, c.name)
+  assert.deepEqual(out.journeys.map((j) => j.live), c.expect.live, c.name)
+  assert.equal(out.nextChange ?? null, c.expect.nextChange, c.name)
+  assert.deepEqual(Object.fromEntries(out.journeys.filter((j) => j.live).map((j) => [j.id, j.reason])), c.expect.reasons, c.name)
+  assert.deepEqual(out.journeys.map((j) => j.id), c.input.journeys.map((j) => j.id), c.name)
+}
+assert.throws(() => traffic.adjust({ journeys: [] }, Number.NaN), /finite/)
+
+console.log(vectors.cases.length + ' shared vectors, ' + delays.cases.length + ' delay vectors and the binding checks passed')

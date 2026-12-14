@@ -30,8 +30,8 @@ rows = [t.activity('A-OPEN'), t.activity('A-WIDE', Street='\\U0001D504' * 40, Lo
 def at(street, x, y, wkt):
     lat, lon = scotland.grid_to_wgs84(x, y)
     return t.activity('A-' + street.upper(), Street=street, Latitude=f'{lat:.5f}', Longitude=f'{lon:.5f}', GeometryCentroid=f'POINT ({x} {y})', GeometryFull=wkt)
-# Leith: exactly as many points as the importer keeps. Unst: near the northern
-# and eastern edge of the bounds both sides accept.
+# Leith: exactly as many points as the importer keeps. Unst: the far north
+# east of the register, well inside the bounds both sides accept.
 winding = ', '.join(f'{327000 + i * 20} {676500 + (i % 2) * 10}' for i in range(scotland.MAX_POINTS))
 rows += [at('Leith', 328270, 676505, f'LINESTRING ({winding})'), at('Unst', 462050, 1212000, 'LINESTRING (462000 1212000, 462100 1212000)')]
 print(json.dumps({'now': t.NOW * 1000, 'maxPoints': scotland.MAX_POINTS, 'snapshot': scotland.snapshot(t.source(t.export(rows)), t.NOW)}, ensure_ascii=False))`

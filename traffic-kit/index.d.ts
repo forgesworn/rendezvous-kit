@@ -66,8 +66,49 @@ export interface TrafficMatch {
   /** Share of the route's length, 0 to 1, in the area the source covers. */
   coverage: number
 }
+export type TravelMode = 'drive' | 'walk' | 'cycle' | 'transit'
+/** A baseline journey time. Ids are 1 to 64 UTF-16 units and unique. */
+export interface Journey {
+  id: string
+  minutes: number
+  mode: TravelMode
+}
+/** A reported delay to one journey, from `from` until `until` (milliseconds). */
+export interface Delay {
+  journey: string
+  /** More than 0 and at most 600. */
+  minutes: number
+  source: 'official' | 'community'
+  verified: boolean
+  from: number
+  until: number
+  /** Up to 200 UTF-16 units, shown beside the adjusted time. */
+  reason: string
+}
+export interface AdjustedJourney {
+  id: string
+  minutes: number
+  baseline: number
+  delay: number
+  /** Whether a current delay applies; label the time as live. */
+  live: boolean
+  reason?: string
+}
+export interface AdjustedJourneys {
+  /** The moment every time was judged at. */
+  at: number
+  /** In input order. */
+  journeys: AdjustedJourney[]
+  /** When a delay next starts or ends; recalculate then. */
+  nextChange?: number
+}
 export interface Traffic {
   read(source: TrafficSource, snapshot: string | Uint8Array | object, now: number): TrafficBulletin
+  /**
+   * Journey times at `now`. Only verified, official, current delays to drives
+   * apply; overlapping delays are not added, the largest applies.
+   */
+  adjust(input: { journeys: Journey[]; delays?: Delay[] } | string | Uint8Array, now: number): AdjustedJourneys
   match(
     source: TrafficSource,
     snapshot: string | Uint8Array | object,

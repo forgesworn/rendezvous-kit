@@ -1,14 +1,16 @@
 //! Traffic Kit: reads official traffic snapshots strictly, judges their
 //! freshness at a time the caller supplies, decides which areas a source
 //! covers and matches reports to a route. It performs no I/O and reads no
-//! clock. A matched report is advisory: nothing here closes a road or
-//! changes a journey time.
+//! clock. A matched report is advisory: nothing here closes a road. Journey
+//! times change only through `delays::adjust`, and only for verified,
+//! official, current delays to drives that the caller supplies.
 //!
 //! Coordinates are WGS84 `[lat, lon]` in degrees, distances are metres and
 //! times are milliseconds since the Unix epoch.
 
 #[cfg(feature = "ffi")]
 pub mod ffi;
+pub mod delays;
 pub mod json;
 mod traffic;
 

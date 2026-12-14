@@ -212,6 +212,11 @@ class Scotland(unittest.TestCase):
         # More than 8 m of simplification would be needed: centre point only.
         zigzag = ', '.join(f'{325000 + i * 20} {673950 + (i % 2) * 40}' for i in range(200))
         self.assertIsNone(geometry(f'LINESTRING ({zigzag})', centre, point))
+        # Longer than 50 km in all, though within 10 km of its centre.
+        laps = ', '.join(f'{325600 + (i % 2) * 9000} 673950' for i in range(6))  # 45 km
+        self.assertIsNotNone(geometry(f'LINESTRING ({laps})', centre, point))
+        laps = ', '.join(f'{325600 + (i % 2) * 9000} 673950' for i in range(7))  # 54 km
+        self.assertIsNone(geometry(f'LINESTRING ({laps})', centre, point))
 
     def test_geometry_that_disagrees_with_the_register_is_left_out(self):
         point = grid_to_wgs84(325600, 673950)

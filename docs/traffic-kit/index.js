@@ -48,6 +48,22 @@ export async function createTraffic(wasmBytes) {
       }
     },
     /**
+     * Journey times as they stand at `now` (milliseconds), from
+     * `{ journeys: [{ id, minutes, mode }], delays: [{ journey, minutes,
+     * source, verified, from, until, reason }] }`. Only verified, official,
+     * current delays to drives apply; overlapping delays are not added, the
+     * largest applies. Throws on damaged input.
+     */
+    adjust(journeys, now) {
+      if (!Number.isFinite(now)) throw RangeError('The time must be a finite number of milliseconds')
+      const held = put(journeys)
+      try {
+        return take(x.traffic_adjust(...held, now))
+      } finally {
+        x.traffic_dealloc(...held)
+      }
+    },
+    /**
      * Read a snapshot from 'wales' or 'scotland' as it stands at `now`
      * (milliseconds) and match it against a route of [lat, lon] pairs.
      * Throws when the snapshot is stale, ahead of the clock or damaged.

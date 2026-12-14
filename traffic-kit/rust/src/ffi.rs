@@ -129,3 +129,18 @@ pub unsafe extern "C" fn traffic_match(
         ]))
     })())
 }
+
+/// Journey times as they stand at `now_ms`, from
+/// `{journeys: [{id, minutes, mode}], delays: [...]}`. Only verified,
+/// official, current delays to drives apply.
+///
+/// # Safety
+/// The input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn traffic_adjust(journeys: *const u8, journeys_len: usize, now_ms: f64) -> *mut TrafficBuffer {
+    reply((|| {
+        let (journeys, delays) = crate::delays::read(&parse(input(journeys, journeys_len))?)?;
+        let (adjusted, next) = crate::delays::adjust(&journeys, &delays, now_ms)?;
+        Ok(crate::delays::adjusted_json(&adjusted, next, now_ms))
+    })())
+}

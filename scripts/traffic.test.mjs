@@ -123,7 +123,8 @@ try {
 console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')
 
 // A fresh copy of the module fetches the kit itself: once for concurrent
-// loads, never with credentials, and again after a failed or abandoned load.
+// loads, never with credentials, and again after a failed load. One caller
+// abandoning its wait does not fail the others.
 {
   const fresh = await import('../docs/traffic-data.js?kit-fetch')
   const wasm = readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url))
@@ -139,29 +140,30 @@ console.log('Traffic freshness, corridor, local matching and bounded road avoida
       return new Response('missing', { status: 404 })
     }
     await assert.rejects(fresh.loadTraffic(), /unavailable/)
-    globalThis.fetch = (url, options) =>
-      new Promise((resolve, reject) => {
+    await assert.rejects(fresh.loadTraffic(undefined, AbortSignal.abort()), { name: 'AbortError' })
+    assert.equal(calls, 1)
+    let arrive
+    globalThis.fetch = () =>
+      new Promise((resolve) => {
         calls++
-        options.signal.addEventListener('abort', () => reject(options.signal.reason))
+        arrive = () => resolve(new Response(wasm))
       })
     const job = new AbortController()
     const abandoned = fresh.loadTraffic(undefined, job.signal)
+    const waiting = [fresh.loadTraffic(), fresh.loadTraffic(undefined, new AbortController().signal)]
     job.abort()
-    await assert.rejects(abandoned)
-    globalThis.fetch = async () => {
-      calls++
-      return new Response(wasm)
-    }
-    const [a, b] = await Promise.all([fresh.loadTraffic(), fresh.loadTraffic()])
+    await assert.rejects(abandoned, { name: 'AbortError' })
+    arrive()
+    const [a, b] = await Promise.all(waiting)
     assert.equal(a, b)
-    assert.equal(calls, 3)
+    assert.equal(calls, 2)
     assert.equal(await fresh.loadTraffic(), a)
-    assert.equal(calls, 3)
+    assert.equal(calls, 2)
     assert.equal(fresh.parseBulletin(data, now).reports.length, data.reports.length)
   } finally {
     globalThis.fetch = original
   }
-  console.log('Traffic Kit loads once, without credentials, and retries after a failed or abandoned load')
+  console.log('Traffic Kit loads once, without credentials, retries after a failure, and one caller abandoning its wait leaves the others waiting')
 }
 
 // The planner reads Welsh snapshots through Traffic Kit and matches them with

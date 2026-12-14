@@ -157,6 +157,7 @@ MAX_PARTS = 16
 MAX_POINTS = 128        # across all parts of one report
 REACH = 10000           # metres from the centre point; beyond this the geometry is not trusted
 TOLERANCES = (1, 2, 4, 8)  # metres of simplification allowed before falling back to the centre point
+MAX_LENGTH = 50000      # metres in all; clients sample geometry this long every 10 m
 CENTRE_AGREES = 50      # metres between the register's centroid and its latitude and longitude
 GRID = (0, 700000, 0, 1250000)  # the National Grid's extent in metres
 
@@ -236,6 +237,8 @@ def geometry(wkt, centroid, point):
             if sum(map(len, fitted)) <= MAX_POINTS:
                 break
         else:
+            return None
+        if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for part in fitted for a, b in zip(part, part[1:])) > MAX_LENGTH:
             return None
         out = []
         for part in fitted:
