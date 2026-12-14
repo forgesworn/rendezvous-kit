@@ -23,6 +23,13 @@ final class FlowTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
     }
 
+    /// A control endpoint of the mocked service: `__saved` reports the saved file in the app's own folder,
+    /// `__down` makes the service refuse every request, and `__up` undoes it.
+    private func ask(_ path: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: URL(string: try setting("NAV_MOCK") + path)!)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
     private func shot(_ name: String) throws {
         let folder = URL(fileURLWithPath: try setting("NAV_SCREENS"))
         try XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
@@ -98,6 +105,35 @@ final class FlowTests: XCTestCase {
         try shot("3-routes-dark")
         XCUIDevice.shared.appearance = .light
         pass("one route request after consent; the routes stay in light and dark")
+
+        // Saving is asked about every time. Refusing writes and sends nothing; a save is kept out of
+        // backups; saving again names what it replaces.
+        let beforeSave = try received().count
+        app.buttons["save"].tap()
+        wait(app.staticTexts["consent-title"], "the save consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Save for offline use")
+        let replaces = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Replaces: Your saved route to'")).firstMatch
+        XCTAssertFalse(replaces.exists, "Nothing is replaced when nothing is saved")
+        try shot("3-consent-save")
+        app.buttons["consent-no"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false, "Refusing the save writes nothing")
+        XCTAssertEqual(try received().count, beforeSave, "Refusing the save sends nothing")
+        app.buttons["save"].tap()
+        wait(app.staticTexts["consent-title"], "the save consent, asked again")
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false, "Nothing is written while the question is open")
+        app.buttons["consent-yes"].tap()
+        wait(text("Saved on this device. Open it from the start screen"), "the saved status")
+        let kept = try ask("__saved")
+        XCTAssertEqual(kept["exists"] as? Bool, true, "The route is saved")
+        XCTAssertEqual(kept["excluded"] as? Bool, true, "The saved file is excluded from backups")
+        XCTAssertEqual(try received().count, beforeSave, "Saving sends nothing")
+        app.buttons["save"].tap()
+        wait(app.staticTexts["consent-title"], "the save consent, asked every time")
+        wait(replaces, "the Replaces fact")
+        try shot("3-consent-save-replaces")
+        app.buttons["consent-no"].tap()
+        pass("saving asks every time; refusing writes and sends nothing; the file is kept out of backups; a second save names what it replaces")
 
         // Guidance asks for consent, then for location, and follows the drive
         // from its start.
@@ -213,5 +249,50 @@ final class FlowTests: XCTestCase {
 
         XCTAssertEqual(try received().count, 1, "Following sent nothing")
         pass("following sent nothing; one request in all")
+
+        // The saved route, on a cold start with the service refusing every request: nothing is asked of
+        // the network, it opens, Start guides it, and Delete asks first.
+        _ = try ask("__down")
+        let offline = try received().count
+        app.terminate()
+        app.launch()
+        wait(app.buttons["open-saved"], "the saved route's card after a cold start")
+        XCTAssertEqual(try received().count, offline, "Launching with a saved route asks nothing of the network")
+        try shot("7-plan-saved")
+        app.buttons["open-saved"].tap()
+        wait(text("Saved route to "), "the saved route opened")
+        wait(text("Saved on this device"), "the saved card")
+        XCTAssertFalse(app.buttons["save"].exists, "A saved route is not saved again")
+        try shot("7-routes-saved")
+        if let start = track["first"]?.first { fix(start) }
+        app.buttons["start"].tap()
+        wait(app.staticTexts["consent-title"], "the guidance consent, asked in the new visit")
+        app.buttons["consent-yes"].tap()
+        wait(app.buttons["Stop"], "guidance on the saved route")
+        for point in track["first"] ?? [] { fix(point) }
+        wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")).firstMatch, "the saved route followed offline")
+        app.buttons["Stop"].tap()
+        wait(text("Guidance stopped. Location is off."), "back on the saved route")
+        XCTAssertEqual(try received().count, offline, "Opening and following the saved route sent nothing")
+        pass("a saved route opens on a cold start with the service unreachable, and Start guides it")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        wait(app.buttons["delete-saved"], "the saved route's card again")
+        app.buttons["delete-saved"].tap()
+        let confirm = app.alerts["Delete the saved route?"]
+        wait(confirm, "the delete confirmation")
+        XCTAssertTrue(confirm.staticTexts.containing(NSPredicate(format: "label CONTAINS 'is removed from this device.'")).firstMatch.exists)
+        try shot("7-delete-confirm")
+        confirm.buttons["Cancel"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, true, "Cancel keeps the file")
+        app.buttons["delete-saved"].tap()
+        wait(confirm, "the delete confirmation, again")
+        confirm.buttons["Delete"].tap()
+        wait(text("Saved route deleted from this device."), "the deletion status")
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false, "Delete removes the file")
+        XCTAssertFalse(app.buttons["open-saved"].exists, "The card is gone")
+        XCTAssertEqual(try received().count, offline, "Deleting sends nothing")
+        _ = try ask("__up")
+        pass("Delete asks first: Cancel keeps the file, Delete removes it")
     }
 }

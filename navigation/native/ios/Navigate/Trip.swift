@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /** The visit's time rules, from build settings so the UI test can use seconds. */
 enum Limits {
@@ -21,8 +22,9 @@ struct Place {
 }
 
 /**
- * What one visit holds, for the life of the process only. Nothing is written
- * to storage, and a refusal is never remembered as consent.
+ * What one visit holds, for the life of the process only. The one thing
+ * written to storage is a route the person chose to save (see `Saved`), and
+ * a refusal is never remembered as consent.
  */
 final class Trip {
     /// Core work that may take a moment runs here, in turn; screens update on the main queue.
@@ -45,6 +47,18 @@ final class Trip {
     lazy var voice = Voice()
     var voiceOn = false
     var allowed = Set<String>()
+    /// The saved route, read at launch and after each save or delete; nil when there is none.
+    var saved: Saved.Journey?
+    /// Set when a saved file was there but could not be read, so the card says so once.
+    var savedLost = false
+    /// The saved route open in saved mode on Routes, with the core's details of it; there is no plan then.
+    var opened: Saved.Journey?
+    var openedInfo: [String: Any] = [:]
+    /// Whether the device reported no connection at launch. It is never found out by sending a request.
+    var offline = false
+    /// Posted when the saved route, or what the device says of its connection, changes.
+    static let savedChanged = Notification.Name("navigate.saved")
+    private var monitor: NWPathMonitor?
     private var leftAt: Date?
     /// Guidance is following the position, in the foreground or the background.
     var following = false
@@ -93,7 +107,60 @@ final class Trip {
         return made
     }
 
+    init() {
+        refreshSaved()
+        #if DEBUG
+        // The gallery sets the connection itself, so an answer from the system must not undo it.
+        if UserDefaults.standard.string(forKey: "NavGallery") != nil { return }
+        #endif
+        // The system's own record of the connection, read once at launch: it answers without a request.
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self, self.monitor != nil else { return }
+                self.monitor?.cancel()
+                self.monitor = nil
+                self.offline = path.status != .satisfied
+                self.refreshSaved()
+            }
+        }
+        self.monitor = monitor
+        monitor.start(queue: DispatchQueue(label: "navigate.path"))
+    }
+
+    /// Read the saved route again. A file that no longer reads is removed, and said so once.
+    func refreshSaved() {
+        saved = Saved.read()
+        savedLost = saved == nil && Saved.exists()
+        if savedLost { try? Saved.forget() }
+        NotificationCenter.default.post(name: Trip.savedChanged, object: self)
+    }
+
+    /// Open the saved route in saved mode; false when it is gone or no longer reads.
+    func openSaved() -> Bool {
+        guard let now = Saved.read(), let guide = try? NavCore.guide(journey: now.journey) else {
+            refreshSaved()
+            return false
+        }
+        defer { guide.close() }
+        guard let details = (try? parsed(guide.info())) as? [String: Any] else {
+            refreshSaved()
+            return false
+        }
+        closePlan()
+        opened = now
+        openedInfo = details
+        planTo = nil
+        planFrom = nil
+        planMode = now.mode
+        summary = []
+        selected = 0
+        return true
+    }
+
     func closePlan() {
+        opened = nil
+        openedInfo = [:]
         stopGuidance()
         let plan = self.plan
         self.plan = nil

@@ -59,13 +59,32 @@ const rejoin = (from) => trip(
   ],
 )
 let reroutes = 0
+let down = false
+// The saved file is read as the simulator keeps it: under the app's data container, in Application Support.
+const savedFile = () => {
+  try {
+    const container = execFileSync('xcrun', ['simctl', 'get_app_container', sim, BUNDLE, 'data'], { encoding: 'utf8' }).trim()
+    const file = join(container, 'Library/Application Support/saved-journey.json')
+    if (!existsSync(file)) return { exists: false }
+    // Excluded from backups sets this attribute on the file.
+    const attrs = execFileSync('xattr', ['-l', file], { encoding: 'utf8' })
+    return { exists: true, excluded: attrs.includes('com_apple_backup_excludeItem') }
+  } catch (e) {
+    return { exists: false, error: String(e.message) }
+  }
+}
 if (check) {
   const { response } = bayDrives()
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     if (req.url === '/__calls') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(calls))
+    // Control for the UI test: the service refuses every request while it is down.
+    if (req.url === '/__down' || req.url === '/__up') return (down = req.url === '/__down'), res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
+    // The saved route's file in the app's own folder, and whether it is excluded from backups.
+    if (req.url === '/__saved') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(savedFile()))
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    if (down) return req.socket.destroy()
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       const [from] = JSON.parse(calls.at(-1).body).locations
       if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400 && ++reroutes === 1) return res.writeHead(503).end()

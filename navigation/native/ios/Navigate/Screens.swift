@@ -37,6 +37,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private let outer = UIStackView()
     private let scroll = UIScrollView()
     private let map = RouteMapView()
+    /// The saved route's card, or the note that it could not be read.
+    private let savedBox = stack(spacing: 8)
     private var shape: Shape?
     private var scrollTrailing: NSLayoutConstraint!
     private var scrollWidth: NSLayoutConstraint!
@@ -111,6 +113,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         a.addArrangedSubview(secondaryButton("Use my location") { [unowned self] in useLocation() })
         b.addArrangedSubview(heading("Travel by")); b.addArrangedSubview(modes); b.addArrangedSubview(driveOptions)
         b.addArrangedSubview(find); b.addArrangedSubview(statusLine); b.addArrangedSubview(note)
+        renderSaved()
         b.addArrangedSubview(plainButton("Privacy and data") { [unowned self] in navigationController?.pushViewController(PrivacyController(), animated: true) })
         outer.axis = .vertical
         outer.spacing = 24
@@ -148,6 +151,12 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                 trip.locator.stop()
                 statusLine.text = ""
             },
+            center.addObserver(forName: Trip.savedChanged, object: trip, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                renderSaved()
+                // Offline at launch, with a saved route: say so, unless something else is being said.
+                if trip.saved != nil, trip.offline, statusLine.text?.isEmpty ?? true { statusLine.text = "You are offline. Your saved route works; a new route needs a connection." }
+            },
             center.addObserver(forName: Trip.expired, object: trip, queue: .main) { [weak self] _ in
                 // A long absence may have dropped a location start.
                 guard let self, trip.from == nil, fromField.text?.hasPrefix("Your location at ") == true else { return }
@@ -160,6 +169,77 @@ final class PlanController: UIViewController, UITextFieldDelegate {
 
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private func savedDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_GB")
+        f.dateFormat = "d MMM yyyy"
+        return f.string(from: date)
+    }
+
+    /// The saved route on Plan: under the heading when offline, else below the status line.
+    private func renderSaved() {
+        savedBox.removeFromSuperview()
+        for view in savedBox.arrangedSubviews { view.removeFromSuperview() }
+        let saved = trip.saved
+        guard saved != nil || trip.savedLost else { return }
+        if trip.offline, saved != nil { a.insertArrangedSubview(savedBox, at: 0) }
+        else { b.insertArrangedSubview(savedBox, at: (b.arrangedSubviews.firstIndex(of: statusLine) ?? 0) + 1) }
+        guard let saved else {
+            savedBox.addArrangedSubview(label("The saved route could not be read and was removed.", style: .subheadline, quiet: true))
+            return
+        }
+        let modeName = ["drive": "Car", "cycle": "Bike", "walk": "On foot"][saved.mode] ?? ""
+        let open = secondaryButton("Open") { [unowned self] in openSaved() }
+        open.accessibilityLabel = "Open saved route to \(saved.name)"
+        open.accessibilityIdentifier = "open-saved"
+        let delete = plainButton("Delete", destructive: true) { [unowned self] in confirmDelete() }
+        delete.accessibilityLabel = "Delete saved route"
+        delete.accessibilityIdentifier = "delete-saved"
+        let actions = UIStackView(arrangedSubviews: [open, UIView(), delete])
+        actions.alignment = .center
+        let content = stack([label(saved.name, bold: true), label("\(modeName) · saved \(savedDate(saved.savedAt))", style: .subheadline, quiet: true), actions], spacing: 4)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        let card = UIView()
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = Palette.outline.resolvedColor(with: traitCollection).cgColor
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 12), content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16), content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+        ])
+        savedBox.addArrangedSubview(heading("Saved route"))
+        savedBox.addArrangedSubview(card)
+    }
+
+    func openSaved(animated: Bool = true) {
+        guard trip.openSaved() else { return }
+        navigationController?.pushViewController(RoutesController(trip), animated: animated)
+    }
+
+    #if DEBUG
+    /// Gallery hook: show the foot of the column, where the saved route's card sits.
+    func galleryScrollToEnd() {
+        view.layoutIfNeeded()
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)), animated: false)
+    }
+    #endif
+
+    /// Delete asks first, and only then removes the file.
+    func confirmDelete() {
+        guard let saved = trip.saved else { return }
+        let alert = UIAlertController(title: "Delete the saved route?", message: "The route to \(saved.name) is removed from this device.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [unowned self] _ in
+            try? Saved.forget()
+            trip.refreshSaved()
+            statusLine.text = "Saved route deleted from this device."
+        })
+        present(alert, animated: true)
     }
 
     private func heading(_ text: String) -> UILabel {
@@ -436,6 +516,7 @@ final class PrivacyController: UIViewController {
             "A new route from where you are sends your current position and the destination.",
             "Every request shows \(host) your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
+            "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
         ])
         rows += [heading("Data")]
         rows += bullets([
@@ -560,6 +641,7 @@ final class RoutesController: UIViewController {
     private let map = RouteMapView()
     private let scroll = UIScrollView()
     private let bar = UIView()
+    private var saveButton: UIButton!
     private var shape: Shape?
     private var mapHeight: NSLayoutConstraint!
     private var topPane: [NSLayoutConstraint] = []
@@ -587,13 +669,20 @@ final class RoutesController: UIViewController {
         content.setCustomSpacing(24, after: options)
         let start = primaryButton("Start") { [unowned self] in start() }
         start.accessibilityIdentifier = "start"
-        // The pinned bar holds Start alone until a saved route exists.
+        saveButton = secondaryButton("Save for offline") { [unowned self] in save() }
+        saveButton.accessibilityIdentifier = "save"
+        saveButton.isHidden = trip.opened != nil
+        // Save for offline beside Start; stacked at large text. A saved route offers Start alone.
+        let buttons = UIStackView(arrangedSubviews: [saveButton, start])
+        buttons.spacing = 12
+        buttons.distribution = .fillProportionally
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { buttons.axis = .vertical; buttons.distribution = .fill }
         let divider = UIView()
         divider.backgroundColor = .separator
-        for v in [map, scroll, bar, content, start, divider] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [map, scroll, bar, content, buttons, divider] { v.translatesAutoresizingMaskIntoConstraints = false }
         bar.backgroundColor = .systemBackground
         bar.addSubview(divider)
-        bar.addSubview(start)
+        bar.addSubview(buttons)
         view.addSubview(map)
         view.addSubview(scroll)
         view.addSubview(bar)
@@ -620,13 +709,18 @@ final class RoutesController: UIViewController {
             content.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
             divider.topAnchor.constraint(equalTo: bar.topAnchor), divider.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: bar.trailingAnchor), divider.heightAnchor.constraint(equalToConstant: 1),
-            start.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), start.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
-            start.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
-            start.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            buttons.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            buttons.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+            buttons.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
-        heading.text = "Routes to \(destination)"
         let modeName = ["drive": "Car", "cycle": "Bike", "walk": "On foot"][trip.planMode] ?? ""
-        supporting.text = "From \(trip.planFrom?.name ?? "start") · \(modeName)"
+        if let saved = trip.opened {
+            heading.text = "Saved route to \(saved.name)"
+            supporting.text = "\(modeName) · saved \(savedDate(saved.savedAt))"
+        } else {
+            heading.text = "Routes to \(destination)"
+            supporting.text = "From \(trip.planFrom?.name ?? "start") · \(modeName)"
+        }
         makeOptions()
         render()
     }
@@ -666,6 +760,15 @@ final class RoutesController: UIViewController {
     /// One card per route, made once so a selection keeps VoiceOver's place.
     private func makeOptions() {
         let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        // A saved route is one card with no choice to make.
+        if trip.opened != nil {
+            let time = duration(trip.openedInfo["minutes"] as? Double ?? 0)
+            let length = distance(trip.openedInfo["metres"] as? Double ?? 0)
+            let card = RouteCard(time: time, length: length, slower: nil, via: "Saved on this device", reasons: [], flags: [], spoken: "\(time), \(length), saved on this device", index: 0, count: 1, single: true, stacked: big)
+            options.addArrangedSubview(card)
+            cards.append(card)
+            return
+        }
         for (i, route) in trip.summary.enumerated() {
             let seconds = route["seconds"] as? Double ?? 0
             let slowerSeconds = route["slowerSeconds"] as? Double ?? 0
@@ -691,17 +794,32 @@ final class RoutesController: UIViewController {
         }
     }
 
+    private func savedDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_GB")
+        f.dateFormat = "d MMM yyyy"
+        return f.string(from: date)
+    }
+
     private func render() {
-        guard let plan = trip.plan else { return }
         for (i, card) in cards.enumerated() { card.style(selected: i == trip.selected) }
-        map.data = MapData(
-            routes: trip.summary.map { ($0["path"] as? [[Double]] ?? []).map { ($0[0], $0[1]) } },
-            selected: trip.selected,
-            start: trip.planFrom.map { ($0.lat, $0.lon) },
-            end: trip.planTo.map { ($0.lat, $0.lon) })
+        let journey: String
+        if let saved = trip.opened {
+            let path = (trip.openedInfo["path"] as? [[Double]] ?? []).map { ($0[0], $0[1]) }
+            map.data = MapData(routes: [path], selected: 0, start: path.first, end: path.last)
+            journey = saved.journey
+        } else {
+            guard let plan = trip.plan else { return }
+            map.data = MapData(
+                routes: trip.summary.map { ($0["path"] as? [[Double]] ?? []).map { ($0[0], $0[1]) } },
+                selected: trip.selected,
+                start: trip.planFrom.map { ($0.lat, $0.lon) },
+                end: trip.planTo.map { ($0.lat, $0.lon) })
+            guard let made = try? plan.journey(UInt32(trip.selected), name: trip.planTo?.name ?? "Destination") else { return }
+            journey = made
+        }
         for view in steps.arrangedSubviews { view.removeFromSuperview() }
-        guard let journey = try? plan.journey(UInt32(trip.selected), name: trip.planTo?.name ?? "Destination"),
-              let guide = try? NavCore.guide(journey: journey) else { return }
+        guard let guide = try? NavCore.guide(journey: journey) else { return }
         defer { guide.close() }
         let info = ((try? guide.info()).flatMap { try? parsed($0) }) as? [String: Any]
         let list = info?["steps"] as? [[String: Any]] ?? []
@@ -725,9 +843,26 @@ final class RoutesController: UIViewController {
         }
     }
 
+    /// The route in view as a journey: the saved one, or the chosen option.
+    private func currentJourney() -> String? {
+        if let saved = trip.opened { return saved.journey }
+        return try? trip.plan?.journey(UInt32(trip.selected), name: trip.planTo?.name ?? "Destination")
+    }
+
+    /// Save the chosen route. Asked every time, so the answer is never kept; nothing is written before it.
+    private func save() {
+        guard let journey = currentJourney(), (try? parsed(journey)) != nil else { return statusLine.text = "Not saved: This route cannot be saved." }
+        ask(trip, "save", trip.saved?.name, refused: {}) { [unowned self] in
+            do {
+                try Saved.write(journey)
+                trip.refreshSaved()
+                statusLine.text = "Saved on this device. Open it from the start screen, even without a connection."
+            } catch { statusLine.text = "Not saved: \(reason(error))" }
+        }
+    }
+
     func start() {
-        guard let plan = trip.plan, let journey = try? plan.journey(UInt32(trip.selected), name: trip.planTo?.name ?? "Destination"),
-              (try? parsed(journey)) != nil else { return statusLine.text = "This route cannot be followed." }
+        guard let journey = currentJourney(), (try? parsed(journey)) != nil else { return statusLine.text = "This route cannot be followed." }
         ask(trip, "follow", refused: { [weak self] in self?.statusLine.text = "Location not used. You can still read the directions below." }) { [unowned self] in
             trip.locator.permit { [weak self] granted in
                 guard let self else { return }
