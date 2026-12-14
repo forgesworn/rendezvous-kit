@@ -52,7 +52,7 @@
     "esbuild": "0.28.2",
     "maplibre-gl": "5.24.1",
     "pbf": "4.0.1",
-    "pmtiles": "4.4.1",
+    "pmtiles": "4.5.0",
     "typescript": "^6.0.2",
     "vitest": "^5.0.0"
   },
