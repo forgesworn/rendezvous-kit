@@ -348,6 +348,8 @@ $('search').addEventListener('submit', async (event) => {
   if (!(await ask('route'))) return status('No request sent. Routes need a connection to ' + service.host + '.')
   // The start may have aged while the question was open.
   if (!ready()) return
+  // The places as asked for: the fields stay editable while the answer is on its way.
+  const places = { to: state.to, from: state.from }
   const req = {
     from: { lat: state.from.lat, lon: state.from.lon },
     to: { lat: state.to.lat, lon: state.to.lon },
@@ -363,7 +365,7 @@ $('search').addEventListener('submit', async (event) => {
   try {
     const body = core.routeRequest(req)
     const bytes = await request(new URL('api/route', service), { body, limit: 16 << 20, timeout: 30000 })
-    openPlan(req, core.plan(req, bytes))
+    openPlan(req, core.plan(req, bytes), places)
     status('')
   } catch (e) {
     status(navigator.onLine && !e.offline ? 'No route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Finding a route needs a connection; saved journeys still work.')
@@ -374,16 +376,17 @@ $('search').addEventListener('submit', async (event) => {
   }
 })
 
-function openPlan(req, plan) {
+function openPlan(req, plan, places) {
   state.plan?.free()
   clearTraffic()
   state.plan = plan
   state.request = req
+  state.planTo = places.to
   state.summary = plan.summary()
   state.selected = 0
   state.journey = null
-  $('routes-to').textContent = state.to.name
-  $('routes-from').textContent = 'From ' + state.from.name + ' · ' + modeName[req.mode]
+  $('routes-to').textContent = places.to.name
+  $('routes-from').textContent = 'From ' + places.from.name + ' · ' + modeName[req.mode]
   $('routes-status').textContent = ''
   $('traffic-section').hidden = req.mode !== 'drive'
   $('check-traffic').hidden = false
@@ -494,7 +497,7 @@ function renderRoutes() {
       ),
     ),
   )
-  const journey = state.plan.journey(state.selected, state.to.name)
+  const journey = state.plan.journey(state.selected, state.planTo.name)
   renderSteps(journey)
   drawMap($('canvas'), {
     routes: state.summary.map((r) => r.path),
@@ -626,7 +629,7 @@ $('check-traffic').addEventListener('click', async () => {
 
 // ---------- Guidance ----------
 function currentJourney() {
-  return state.plan ? state.plan.journey(state.selected, state.to.name) : state.journey
+  return state.plan ? state.plan.journey(state.selected, state.planTo.name) : state.journey
 }
 
 $('start').addEventListener('click', () => startGuidance(currentJourney()))

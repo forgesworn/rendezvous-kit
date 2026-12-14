@@ -119,6 +119,17 @@ final class FlowTests: XCTestCase {
         for point in track["second"] ?? [] { fix(point) }
         wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label CONTAINS 'take the 2nd exit onto Bute Street'")).firstMatch, "the roundabout")
         pass("guidance follows positions and names the next turn")
+        // Guiding out of sight is not an absence: away for longer than the
+        // idle limit (8 seconds in the test's build), the app returns to
+        // guidance still running, with no new consent.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 9.5)
+        app.activate()
+        wait(app.buttons["Stop"], "guidance still running after more than the idle limit away")
+        XCTAssertFalse(text("Guidance ended").exists, "Guiding out of sight is not an absence")
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "No consent asked again")
+        pass("guiding out of sight past the idle limit is not an absence")
+
         // Guidance carries on out of sight: the rest of the drive happens with
         // the app in the background, and it has arrived on return. Arrival
         // needs two fixes at the end, and a paused app would get at most one

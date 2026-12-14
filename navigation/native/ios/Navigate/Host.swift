@@ -267,6 +267,8 @@ final class Locator: NSObject, CLLocationManagerDelegate {
     }
 
     var watching: Bool { onFix != nil }
+    /// Told when location is turned off for the app while following.
+    var onDenied: (() -> Void)?
 
     /// Precise location while the app is in use, asking once if not yet decided.
     func permit(_ done: @escaping (Bool) -> Void) {
@@ -348,7 +350,10 @@ final class Locator: NSObject, CLLocationManagerDelegate {
     /// at once with whatever it has; guidance then shows it is waiting.
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         guard (error as? CLError)?.code == .denied else { return }
-        if let expiry { expiry.perform() } else { stop() }
+        if let expiry { return expiry.perform() }
+        let following = watching
+        stop()
+        if following { onDenied?() }
     }
 }
 

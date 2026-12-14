@@ -1106,7 +1106,6 @@ class MainActivity : Activity() {
         if (!v.locator.permitted()) wanted += listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (kind == "follow" && Build.VERSION.SDK_INT >= 33 && !v.askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            v.askedNotifications = true
             wanted += Manifest.permission.POST_NOTIFICATIONS
         }
         if (wanted.isEmpty()) return proceed(kind, v.locator.permitted())
@@ -1115,6 +1114,9 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        // Asked once a process, counted only when answered: a prompt cleared by
+        // reopening the app from the launcher comes back with no results.
+        if (results.isNotEmpty() && Manifest.permission.POST_NOTIFICATIONS in permissions) v.askedNotifications = true
         val kind = v.waitingFor ?: return
         v.waitingFor = null
         proceed(kind, v.locator.permitted())

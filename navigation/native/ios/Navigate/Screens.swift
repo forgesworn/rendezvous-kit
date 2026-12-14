@@ -986,6 +986,10 @@ final class GuideController: UIViewController {
 
     private func watch() {
         trip.locator.watch { [weak self] lat, lon, accuracy, time in self?.onFix(lat, lon, accuracy, time) }
+        trip.locator.onDenied = { [weak self] in
+            self?.noFix?.cancel()
+            self?.showBanner("Location permission denied. Stop guidance to read the directions.")
+        }
         waitForFix()
     }
 
