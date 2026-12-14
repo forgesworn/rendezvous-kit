@@ -31,6 +31,7 @@ final class Trip {
     var from: Place?
     /// The destination and travel mode the current routes were requested for.
     var planTo: Place?
+    var planFrom: Place?
     var planMode = "drive"
     var mode = "drive"
     var avoid: [String] = []

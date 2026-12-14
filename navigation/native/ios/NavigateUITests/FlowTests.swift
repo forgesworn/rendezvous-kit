@@ -82,13 +82,14 @@ final class FlowTests: XCTestCase {
 
         // Routes are asked for only after consent.
         app.buttons["Find routes"].tap()
-        wait(app.alerts["Find routes online"], "the route consent")
+        wait(app.staticTexts["consent-title"], "the route consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Find routes online")
         try shot("2-consent")
         XCTAssertEqual(try received().count, 0, "Nothing is sent before consent")
-        app.alerts["Find routes online"].buttons["Continue"].tap()
+        app.buttons["consent-yes"].tap()
         wait(text("Routes to "), "the routes screen")
         XCTAssertEqual(try received().count, 1, "One route request")
-        let options = app.buttons.matching(NSPredicate(format: "label MATCHES '^[0-9]+ min · .*'"))
+        let options = app.buttons.matching(NSPredicate(format: "label MATCHES '^[0-9]+ min, .*'"))
         XCTAssertEqual(options.count, 2, "Both routes are offered")
         try shot("3-routes")
         XCUIDevice.shared.appearance = .dark
@@ -102,20 +103,21 @@ final class FlowTests: XCTestCase {
         // from its start.
         if let start = track["first"]?.first { fix(start) }
         app.buttons["Start"].tap()
-        wait(app.alerts["Follow with your location"], "the guidance consent")
+        wait(app.staticTexts["consent-title"], "the guidance consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Follow with your location")
         XCTAssertFalse(springboard.alerts.firstMatch.exists, "No system prompt before the app's consent")
-        app.alerts["Follow with your location"].buttons["Continue"].tap()
+        app.buttons["consent-yes"].tap()
         let allow = springboard.alerts.buttons["Allow While Using App"]
         wait(allow, "the location permission prompt")
         allow.tap()
         wait(app.buttons["Stop"], "the guidance screen")
         for point in track["first"] ?? [] { fix(point) }
-        wait(text("Turn right onto Westgate Street"), "the turn onto Westgate Street")
+        wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")).firstMatch, "the turn onto Westgate Street")
         wait(app.staticTexts.matching(NSPredicate(format: "label MATCHES '^[0-9]+ m$'")).firstMatch, "the distance to the turn")
         wait(text(" left"), "the remaining distance")
         try shot("4-guidance")
         for point in track["second"] ?? [] { fix(point) }
-        wait(text("take the 2nd exit onto Bute Street"), "the roundabout")
+        wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label CONTAINS 'take the 2nd exit onto Bute Street'")).firstMatch, "the roundabout")
         pass("guidance follows positions and names the next turn")
         // Guidance carries on out of sight: the rest of the drive happens with
         // the app in the background, and it has arrived on return. Arrival
@@ -126,12 +128,14 @@ final class FlowTests: XCTestCase {
         for point in track["rest"] ?? [] { fix(point) }
         app.activate()
         wait(app.staticTexts["Arrived"], "arrival, reached while in the background", 5)
-        wait(text("Location stopped"), "location stopping on arrival")
+        wait(text("Location stopped. This app did not send your position"), "location stopping on arrival")
         try shot("5-arrived")
         pass("guidance carries on in the background through to arrival, and arrival stops location")
 
-        app.buttons["Stop"].tap()
-        wait(text("Guidance stopped. Location is off."), "the stopped message")
+        // Done ends guidance after arrival.
+        XCTAssertFalse(app.buttons["Stop"].exists, "Arrival offers Done, not Stop")
+        app.buttons["Done"].tap()
+        wait(text("You arrived. Location is off."), "the stopped message")
 
         // A long absence, not guiding, starts a new visit, so consent is asked
         // afresh. The test's build counts 8 seconds as long.
@@ -142,19 +146,23 @@ final class FlowTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 9.5)
         app.activate()
+        wait(app.buttons["Start"], "the routes screen after the absence")
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["Start"].tap()
-        wait(app.alerts["Follow with your location"], "consent asked again")
-        app.alerts["Follow with your location"].buttons["Not now"].tap()
+        wait(app.staticTexts["consent-title"], "consent asked again")
+        wait(app.staticTexts["consent-title"], "the consent sheet")
+        app.buttons["consent-no"].tap()
         wait(text("Location not used"), "the refusal")
         pass("a long absence asks for consent again")
 
         // A start from the device's position is named with its time and
         // refused once old (10 seconds in the test's build), before anything is sent.
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        wait(app.textFields["to"], "the plan screen again")
         if let start = track["first"]?.first { fix(start) }
         app.buttons["Use my location"].tap()
-        wait(app.alerts["Use your location"], "the location consent")
-        app.alerts["Use your location"].buttons["Continue"].tap()
+        wait(app.staticTexts["consent-title"], "the location consent")
+        app.buttons["consent-yes"].tap()
         let from = app.textFields["from"]
         let named = NSPredicate(format: "value BEGINSWITH 'Your location at '")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: named, object: from)], timeout: 15), .completed, "The start names its time")

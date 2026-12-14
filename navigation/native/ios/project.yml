@@ -28,6 +28,8 @@ targets:
     sources:
       - path: Navigate
       - path: ../apple/Sources/NavCore/NavCore.swift
+      - path: ../../../docs/map/land.json
+        buildPhase: resources
       - path: ../../../docs/map/cities.json.gz
         # The towns directory, as the Android app and the web planner ship it.
         buildPhase: resources
