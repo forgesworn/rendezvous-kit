@@ -1,3 +1,11 @@
+## 1.28.0 (2026-12-14)
+
+### Features
+
+- preview mapped driving lanes and follow junction approaches offline
+
+
+
 ## 1.27.0 (2026-12-14)
 
 ### Features
