@@ -60,6 +60,17 @@ const bulletin = traffic.read('scotland', snapshotText, Date.now())
 
 To rebuild, run `node traffic-kit/build.mjs`. It builds with the `ffi` feature, maps the checkout and home directory to fixed names, and refuses a binary that names a local path. Then run `node traffic-kit/test.mjs`. Crates that link the kit leave `ffi` off, so they do not export its symbols.
 
+## Performance
+
+`node traffic-kit/bench.mjs` times the WebAssembly build on synthetic Scottish snapshots and an Edinburgh to Inverness route. These figures are from an M4 Max under Node 24. Phones have not been measured.
+
+| Reports | Snapshot | Read | Match, 100 points | Match, 2,000 points | Match, 10,000 points |
+|---------|----------|------|-------------------|---------------------|----------------------|
+| 4,402 (December 2026 export size) | 1.0 MB | 10 ms | 5 ms | 8 ms | 18 ms |
+| 15,000 (the snapshot limit) | 3.4 MB | 32 ms | 17 ms | 26 ms | 53 ms |
+
+Each match reads the snapshot again. Map Kit's track already groups route segments into blocks, so no separate index over reports is used at these sizes.
+
 ## Shared vectors
 
 `vectors.json` holds 42 cases with hand-written expectations: acceptance and refusal, freshness edges, report limits, matching distances and coverage. The crate's tests, the WebAssembly build's test (`test.mjs`) and the planner's check (`scripts/traffic.test.mjs`, for the Wales contract it shares) all read them.
