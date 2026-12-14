@@ -117,11 +117,13 @@ export function localVoice() {
   const synth = globalThis.speechSynthesis
   if (!synth) return null
   // English voices installed on this device only; prompts are English.
+  // Some devices write the region with an underscore (en_GB).
+  const british = (v) => v.lang.replace('_', '-').toLowerCase() === 'en-gb'
   const pick = () =>
     synth
       .getVoices()
-      .filter((v) => v.localService && /^en\b/i.test(v.lang))
-      .sort((a, b) => Number(b.lang === 'en-GB') - Number(a.lang === 'en-GB'))[0]
+      .filter((v) => v.localService && /^en([-_]|$)/i.test(v.lang))
+      .sort((a, b) => Number(british(b)) - Number(british(a)))[0]
   return {
     /** Some browsers list voices only after a moment; wait briefly for them. */
     async ready() {

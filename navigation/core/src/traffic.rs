@@ -67,18 +67,42 @@ impl Source {
     }
 }
 
-/// Coarse outline of Wales, [lat, lon], drawn a little outside the border.
-const WALES: [[f64; 2]; 18] = [
-    [53.45, -4.75], [53.47, -3.05], [53.22, -2.93], [52.99, -2.70], [52.85, -3.02], [52.56, -2.98],
-    [52.34, -3.03], [52.08, -3.08], [51.94, -2.88], [51.80, -2.63], [51.60, -2.63], [51.45, -2.98],
-    [51.36, -3.30], [51.52, -4.35], [51.57, -5.35], [52.02, -5.25], [52.50, -4.15], [52.78, -4.85],
+/// Coarse outline of Wales, [lat, lon], drawn a little outside the border but
+/// west of the Dee estuary, so the Wirral and Chester stay out.
+const WALES: [[f64; 2]; 19] = [
+    [53.45, -4.75], [53.45, -3.35], [53.30, -3.17], [53.20, -2.93], [52.99, -2.70], [52.85, -3.02],
+    [52.56, -2.98], [52.34, -3.03], [52.08, -3.08], [51.94, -2.88], [51.80, -2.63], [51.60, -2.63],
+    [51.45, -2.98], [51.36, -3.30], [51.52, -4.35], [51.57, -5.35], [52.02, -5.25], [52.50, -4.15],
+    [52.78, -4.85],
 ];
-/// Coarse outline of Scotland and its islands, [lat, lon].
-const SCOTLAND: [[f64; 2]; 18] = [
-    [54.60, -5.20], [54.93, -3.60], [54.97, -3.04], [55.05, -2.84], [55.17, -2.60], [55.30, -2.33],
+/// Coarse outline of Scotland and its islands, [lat, lon], passing between
+/// Kintyre and Rathlin so that no part of Ireland is inside.
+const SCOTLAND: [[f64; 2]; 20] = [
+    [54.55, -5.10], [54.93, -3.60], [54.97, -3.04], [55.05, -2.84], [55.17, -2.60], [55.30, -2.33],
     [55.45, -2.18], [55.65, -2.24], [55.82, -2.02], [56.10, -1.80], [57.70, -1.55], [58.70, -2.30],
-    [59.40, -2.20], [60.00, -0.80], [61.00, -0.50], [61.00, -9.00], [56.70, -8.10], [55.30, -6.40],
+    [59.40, -2.20], [60.00, -0.80], [61.00, -0.50], [61.00, -9.00], [56.70, -8.10], [55.45, -6.70],
+    [55.33, -6.00], [55.00, -5.45],
 ];
+
+/// The share of a path's length, 0 to 1, that lies in the source's area.
+pub fn coverage(source: Source, path: &[[f64; 2]]) -> f64 {
+    let (mut inside_m, mut total) = (0.0, 0.0);
+    for pair in path.windows(2) {
+        let ([a, b], [c, d]) = (pair[0], pair[1]);
+        let metres = crate::geo::distance(a, b, c, d);
+        total += metres;
+        if source.covers((a + c) / 2.0, (b + d) / 2.0) {
+            inside_m += metres;
+        }
+    }
+    if total > 0.0 {
+        inside_m / total
+    } else if path.first().is_some_and(|p| source.covers(p[0], p[1])) {
+        1.0
+    } else {
+        0.0
+    }
+}
 
 fn inside(outline: &[[f64; 2]], lat: f64, lon: f64) -> bool {
     let mut odd = false;
@@ -420,9 +444,40 @@ mod tests {
             ("Stornoway", 58.21, -6.39, false, true),
             ("Carlisle", 54.89, -2.93, false, false),
             ("Newcastle", 54.97, -1.61, false, false),
+            ("West Kirby", 53.37, -3.18, false, false),
+            ("Birkenhead", 53.39, -3.02, false, false),
+            ("Neston", 53.29, -3.06, false, false),
+            ("Chester", 53.19, -2.89, false, false),
+            ("Flint", 53.25, -3.13, true, false),
+            ("Saltney", 53.17, -2.93, true, false),
+            ("Prestatyn", 53.34, -3.41, true, false),
+            ("Holyhead", 53.31, -4.63, true, false),
+            ("Rathlin Island", 55.29, -6.20, false, false),
+            ("Fair Head", 55.22, -6.15, false, false),
+            ("Donaghadee", 54.64, -5.53, false, false),
+            ("Malin Head", 55.38, -7.37, false, false),
+            ("Douglas", 54.15, -4.48, false, false),
+            ("Mull of Kintyre", 55.29, -5.80, false, true),
+            ("Mull of Galloway", 54.635, -4.86, false, true),
+            ("Portpatrick", 54.84, -5.12, false, true),
+            ("Portnahaven", 55.68, -6.51, false, true),
+            ("Gretna", 55.00, -3.06, false, true),
         ] {
             assert_eq!((Source::Wales.covers(lat, lon), Source::Scotland.covers(lat, lon)), (wales, scotland), "{place}");
         }
+    }
+
+    #[test]
+    fn coverage_is_the_share_of_the_route_in_the_area() {
+        // London to Edinburgh up the A1: only the last stretch is in Scotland.
+        let a1 = [[51.51, -0.13], [52.57, -0.24], [53.80, -1.10], [54.97, -1.61], [55.78, -2.00], [55.95, -3.19]];
+        let share = coverage(Source::Scotland, &a1);
+        assert!(share > 0.05 && share < 0.3, "{share}");
+        assert_eq!(coverage(Source::Wales, &a1), 0.0);
+        let cardiff = [[51.48, -3.18], [51.49, -3.18]];
+        assert_eq!(coverage(Source::Wales, &cardiff), 1.0);
+        assert_eq!(coverage(Source::Wales, &[[51.48, -3.18]]), 1.0);
+        assert_eq!(coverage(Source::Wales, &[]), 0.0);
     }
 
     #[test]

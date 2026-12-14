@@ -178,8 +178,13 @@ pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len
         let bulletin = source.parse(&data, now_ms)?;
         let near = source.near_metres();
         let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_within(t, &bulletin.reports, near))).collect();
-        // Whether "no reports nearby" can be said of each route from this source.
-        let covered = plan.routes.iter().map(|r| Value::Bool(r.path.iter().any(|p| source.covers(p[0], p[1])))).collect();
+        // The share of each route this source reports on, rounded to 0.001,
+        // so the host never says "no reports nearby" of a route it misses.
+        let coverage = plan
+            .routes
+            .iter()
+            .map(|r| Value::Num((crate::traffic::coverage(source, &r.path) * 1000.0).round() / 1000.0))
+            .collect();
         Ok(obj(vec![
             ("source", Some(Value::Str(source.name().into()))),
             ("asOf", Some(Value::Num(bulletin.as_of))),
@@ -187,7 +192,7 @@ pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len
             ("expires", Some(Value::Num(bulletin.expires))),
             ("nextChange", bulletin.next_change.map(Value::Num)),
             ("routes", Some(Value::Arr(routes))),
-            ("covered", Some(Value::Arr(covered))),
+            ("coverage", Some(Value::Arr(coverage))),
         ]))
     }))
 }

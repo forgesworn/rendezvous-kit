@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
-import { bayDrives, bulletin, castle, senedd } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
 
 const rounds = Number(process.argv[2] ?? 1500)
 const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -82,6 +82,7 @@ function attempt(label, fn) {
 const { response } = bayDrives()
 const request = { from: castle, to: senedd, mode: 'drive', alternates: true }
 const reports = bulletin(Date.now() - 60000)
+const scottish = scottishWorks(Date.now() - 3600000)
 const plan = core.plan(request, response)
 const journey = plan.journey(0, 'Senedd')
 plan.free()
@@ -97,6 +98,7 @@ for (let i = 0; i < rounds; i++) {
     try {
       p.summary()
       p.traffic(variant(reports), pick([Date.now(), NaN, -1, 1e300, reports.asOf]))
+      p.traffic(variant(scottish), pick([Date.now(), NaN, -1, 1e300, scottish.asOf]), 'scotland')
       p.journey(pick([0, 1, 2, -1, 99, NaN, 2 ** 31]), pick(['Senedd', '', 'é'.repeat(500), '\ud800']))
     } finally {
       p.free()

@@ -35,7 +35,7 @@ const started = performance.now()
 const result = plan.traffic(bytes, out.now, 'scotland')
 const ms = Math.round(performance.now() - started)
 assert.equal(result.source, 'scotland')
-assert.deepEqual(result.covered, [true])
+assert.deepEqual(result.coverage, [1])
 if (live) {
   console.log(
     'Live export: ' + out.snapshot.reports.length + ' reports, ' + Buffer.byteLength(bytes) + ' bytes, built in ' + out.seconds +

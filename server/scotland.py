@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -47,8 +48,9 @@ EFFECTS = {
     'Road Narrowing (Two Way Working)': ('works', 'road narrowed'),
 }
 ACTIVE = {'In Progress', 'Commenced'}
+PLANNED = {'Proposed', 'Advance Planning', 'Potential', 'Recorded'}  # any other status is left out
 csv.field_size_limit(MAX_CURRENT)  # full geometry columns are long; they are read and dropped
-CONTACT = re.compile(r'[@<>]|https?://|www\.|\b(?:0|\+44)(?:[ ()-]*\d){9,11}\b', re.I)
+CONTACT = re.compile(r'[@<>]|https?://|www\.|(?<![\d+])(?:0|\+44)(?:[ ()-]*\d){9,11}(?!\d)', re.I)
 WHEN = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,7})?Z')
 REFERENCE = re.compile(r'[A-Za-z0-9][A-Za-z0-9/. \\-]{2,39}')
 DAY = 86400
@@ -97,15 +99,15 @@ def rows(archive, name, needed):
     if info.file_size > FILES[name]:
         raise ValueError('Export file too large')
     with archive.open(info) as raw:
-        reader = csv.DictReader(io.TextIOWrapper(raw, encoding='utf-8-sig', newline=''))
+        # A short row gets empty strings, so it is judged like any damaged row.
+        reader = csv.DictReader(io.TextIOWrapper(raw, encoding='utf-8-sig', newline=''), restval='')
         if not needed <= set(reader.fieldnames or ()):
             raise ValueError('Unexpected columns in ' + name)
         yield from reader
 
 
 def report(row, now):
-    """One carriageway restriction, or None when it does not apply."""
-    effect = EFFECTS.get(row['TrafficManagement'].strip())
+    """(id, last update, report or None when it does not apply). Raises on damage."""
     reference, phase = ' '.join(row['ActivityReference'].split()), row['PhaseNumber'].strip()
     if not REFERENCE.fullmatch(reference) or not phase.isdigit() or len(phase) > 3:
         raise ValueError('Bad reference')
@@ -117,17 +119,19 @@ def report(row, now):
         end += DAY - 60  # an end date recorded without a time: the end of that day
     if end < start:
         raise ValueError('Ends before it starts')
-    if not effect or end < now or start > now + HORIZON:
-        return None
+    ident = f'{reference}/{int(phase)}'
+    effect = EFFECTS.get(row['TrafficManagement'].strip())
+    status = row['ActivityStatus'].strip()
+    if not effect or end < now or start > now + HORIZON or status not in ACTIVE | PLANNED:
+        return ident, updated, None
     street, town = clean(row['Street'], 80), clean(row['Town'], 60)
     place = ', '.join(p for p in (street or 'Unnamed road', town) if p)
-    out = dict(id=f'{reference}/{int(phase)}', lat=lat, lon=lon, kind=effect[0], title=f'{place}: {effect[1]}')
+    out = dict(id=ident, lat=lat, lon=lon, kind=effect[0], title=f'{place}: {effect[1]}')
     detail = clean(row['Location'])
     if detail:
         out['detail'] = detail
-    out.update(status='active' if row['ActivityStatus'].strip() in ACTIVE else 'planned',
-               start=start * 1000, end=end * 1000)
-    return out, updated
+    out.update(status='active' if status in ACTIVE else 'planned', start=start * 1000, end=end * 1000)
+    return ident, updated, out
 
 
 def snapshot(source, now):
@@ -143,23 +147,24 @@ def snapshot(source, now):
             raise ValueError('Unexpected export contents')
         # A completion or cancellation ends that phase, whichever file is newer.
         ended = {(' '.join(r['ActivityReference'].split()), r['PhaseNumber'].strip())
-                 for r in rows(archive, 'CompletedActivities.csv', {'ActivityReference', 'PhaseNumber'})}
-        kept, latest, total, damaged = {}, {}, 0, 0
+                 for r in rows(archive, 'CompletedActivities.csv', {'ActivityReference', 'PhaseNumber'})
+                 if r['ActivityReference'] and r['PhaseNumber']}
+        # The newest row for each phase decides, even when it no longer applies.
+        newest, total, damaged = {}, 0, 0
         for row in rows(archive, 'CurrentActivities.csv', NEEDED):
             total += 1
-            if (' '.join(row['ActivityReference'].split()), row['PhaseNumber'].strip()) in ended:
-                continue
             try:
-                found = report(row, now)
-            except (ValueError, TypeError):
+                if (' '.join(row['ActivityReference'].split()), row['PhaseNumber'].strip()) in ended:
+                    continue
+                ident, updated, item = report(row, now)
+            except (ValueError, TypeError, AttributeError):
                 damaged += 1
                 continue
-            if found:
-                item, updated = found
-                if updated >= latest.get(item['id'], -1):
-                    kept[item['id']], latest[item['id']] = item, updated
-                if len(kept) > MAX_REPORTS:
-                    raise ValueError('Too many reports')
+            if ident not in newest or updated >= newest[ident][0]:
+                newest[ident] = (updated, item)
+        kept = [item for _, item in newest.values() if item]
+        if len(kept) > MAX_REPORTS:
+            raise ValueError('Too many reports')
     except (zipfile.BadZipFile, UnicodeDecodeError, csv.Error, KeyError, EOFError) as e:
         raise ValueError('Damaged export') from e
     if damaged > 2 and damaged * 20 > total:
@@ -170,7 +175,7 @@ def snapshot(source, now):
                 source='https://roadworks.scot/publications/scottish-road-works-register-open-data',
                 adapted=True, licence='https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
                 coverage='Planned and current road works on Scottish public roads. Not incidents or congestion.',
-                reports=list(kept.values()))
+                reports=kept)
 
 
 def publish(path, source, now):
@@ -179,7 +184,10 @@ def publish(path, source, now):
         raise ValueError('Snapshot too large')
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
         temp = Path(work) / 'snapshot'
-        temp.write_bytes(data)
+        with open(temp, 'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
         temp.chmod(0o644)
         temp.replace(path)
 

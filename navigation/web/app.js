@@ -254,8 +254,10 @@ function openPlan(req, plan) {
   renderRoutes()
 }
 
+// Planned until the register says it has started, and while its start is ahead.
+const planned = (r, now = Date.now()) => r.status === 'planned' || r.start > now
 function alertLabel(r) {
-  if (r.source === 'scotland' && r.status === 'planned') return r.kind === 'closure' ? 'Planned closure' : 'Planned road works'
+  if (r.source === 'scotland' && planned(r)) return r.kind === 'closure' ? 'Planned closure' : 'Planned road works'
   if (r.source === 'scotland') return r.kind === 'closure' ? 'Road closed' : 'Road works'
   return r.kind === 'works' ? 'Roadworks' : 'Incident'
 }
@@ -267,11 +269,22 @@ function alertTimes(r) {
   return ' (until ' + when(r.end) + ')'
 }
 
+// The route tag says only what the sources that cover the route can support.
+function trafficTag(reports, cover) {
+  if (!cover) return null
+  const now = Date.now()
+  const ahead = reports.filter((r) => planned(r, now)).length
+  const where = cover.full ? '' : ' in ' + cover.areas.join(' and ') + ' (rest of route not covered)'
+  if (!reports.length) return 'No reports nearby' + where
+  return reports.length + (reports.length === 1 ? ' report' : ' reports') + ' nearby' + where + (ahead ? ', ' + ahead + ' planned' : '')
+}
+
 function renderRoutes() {
+  // A report may have ended while the page slept; judge again before drawing.
+  if (state.traffic?.due <= Date.now()) judgeTraffic()
   const traffic = state.traffic
   $('route-list').replaceChildren(
     ...state.summary.map((route, i) => {
-      const reports = traffic?.routes[i]
       const extra = [
         route.slowerSeconds >= 30 ? '+' + duration(route.slowerSeconds / 60) : null,
         route.via.length ? 'via ' + route.via.join(', ') : null,
@@ -281,7 +294,7 @@ function renderRoutes() {
         route.toll ? 'Toll' : null,
         route.motorway ? 'Motorway' : null,
         route.ferry ? 'Ferry' : null,
-        reports ? (reports.length ? reports.length + (reports.length === 1 ? ' report' : ' reports') + ' nearby' : 'No reports nearby') : null,
+        traffic ? trafficTag(traffic.routes[i] ?? [], traffic.cover[i]) : null,
       ].filter(Boolean)
       const button = element(
         'button',
@@ -346,8 +359,8 @@ $('back').addEventListener('click', () => {
 // Each source is fetched, judged and expired on its own, so one outage or
 // stale file never hides the other.
 const sources = [
-  { name: 'wales', file: 'traffic/wales-v1.json', limit: 512 * 1024, label: 'Welsh reports', stale: 'have expired' },
-  { name: 'scotland', file: 'traffic/scotland-v1.json', limit: 4 << 20, label: 'Scottish road works', stale: 'are out of date' },
+  { name: 'wales', area: 'Wales', file: 'traffic/wales-v1.json', limit: 512 * 1024, label: 'Welsh reports', stale: 'have expired' },
+  { name: 'scotland', area: 'Scotland', file: 'traffic/scotland-v1.json', limit: 4 << 20, label: 'Scottish road works', stale: 'are out of date' },
 ]
 function clearTraffic(note = '') {
   state.trafficRound++ // answers still on their way are ignored
@@ -362,7 +375,8 @@ function judgeTraffic() {
   clearTimeout(state.trafficTimer)
   const now = Date.now()
   const routes = state.summary.map(() => [])
-  const covered = state.summary.map(() => false)
+  // The outlines never overlap, so the shares of usable sources add up.
+  const cover = state.summary.map(() => ({ share: 0, areas: [] }))
   const notes = []
   let next = Infinity
   let usable = false
@@ -375,7 +389,11 @@ function judgeTraffic() {
     try {
       const result = state.plan.traffic(held.bytes, now, source.name)
       result.routes.forEach((list, i) => routes[i].push(...list))
-      result.covered.forEach((yes, i) => (covered[i] ||= yes))
+      result.coverage.forEach((share, i) => {
+        if (share < 0.01) return
+        cover[i].share += share
+        cover[i].areas.push(source.area)
+      })
       notes.push(result.credit + ' Published ' + ago(result.asOf) + '.')
       next = Math.min(next, result.expires, result.nextChange ?? Infinity)
       usable = true
@@ -387,10 +405,12 @@ function judgeTraffic() {
     held.seen = true
   }
   for (const list of routes) list.sort((a, b) => a.metres - b.metres)
-  // A route no usable source reports on is shown as if never checked, so
-  // it is never told "no reports nearby".
-  state.traffic.routes = usable ? routes.map((list, i) => (covered[i] ? list : undefined)) : []
-  if (usable && !covered.some(Boolean)) notes.push('No current official reports cover these routes.')
+  state.traffic.routes = routes
+  // A route that no usable source covers gets no traffic tag at all, and
+  // one partly covered is told which part was checked.
+  state.traffic.cover = cover.map((c) => (c.areas.length ? { full: c.share >= 0.99, areas: c.areas } : undefined))
+  state.traffic.due = next
+  if (usable && !state.traffic.cover.some(Boolean)) notes.push('No current official reports cover these routes.')
   $('traffic-note').textContent = notes.join(' ') + ' Open Government Licence v3.0. Reports are advisory and never change a route time.'
   if (next < Infinity)
     state.trafficTimer = setTimeout(() => {
@@ -406,7 +426,7 @@ $('check-traffic').addEventListener('click', async () => {
   const fetched = await Promise.allSettled(sources.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
   if (round !== state.trafficRound || plan !== state.plan || $('routes').hidden) return
   clearTraffic()
-  state.traffic = { held: {}, routes: [] }
+  state.traffic = { held: {}, routes: [], cover: [], due: Infinity }
   sources.forEach((source, i) => {
     const got = fetched[i]
     state.traffic.held[source.name] =

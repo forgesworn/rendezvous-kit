@@ -137,6 +137,33 @@ class Scotland(unittest.TestCase):
                     good.replace('.windows.net', '.windows.net:8443'), good + '#x']:
             self.assertFalse(export_file(bad), bad)
 
+    def test_the_newest_row_decides_even_when_it_no_longer_applies(self):
+        older = activity('A-MOVED', LastUpdatedDateTimeUTC=stamp(NOW - 5 * HOUR))
+        ended = activity('A-MOVED', EndDateTimeUTC=stamp(NOW - 60), LastUpdatedDateTimeUTC=stamp(NOW - HOUR))
+        footway = activity('A-MOVED', TrafficManagement='Works Entirely On The Footway', LastUpdatedDateTimeUTC=stamp(NOW - HOUR))
+        for rows in ([older, ended], [ended, older], [older, footway], [footway, older]):
+            self.assertEqual(snapshot(source(export(rows)), NOW)['reports'], [])
+
+    def test_unknown_status_is_left_out_and_recorded_is_planned(self):
+        rows = [activity('A-ODD', ActivityStatus='Cancelled'), activity('A-REC', ActivityStatus='Recorded')]
+        data = snapshot(source(export(rows)), NOW)
+        self.assertEqual([(r['id'], r['status']) for r in data['reports']], [('A-REC/1', 'planned')])
+
+    def test_contact_details_in_any_phone_format_are_dropped(self):
+        for phone in ['+44 131 496 0000', '+441314960000', '0131 496 0000', '(0131) 4960000']:
+            data = snapshot(source(export([activity('A-TEL', Location='call ' + phone, Street=phone)])), NOW)
+            self.assertEqual(data['reports'][0]['title'], 'Unnamed road, Edinburgh: road closed', phone)
+            self.assertNotIn('detail', data['reports'][0])
+
+    def test_short_rows_are_skipped_not_fatal(self):
+        good = export([activity(f'A-{i}') for i in range(40)])
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(good)) as z, zipfile.ZipFile(out, 'w') as w:
+            for name in z.namelist():
+                data = z.read(name)
+                w.writestr(name, data + b'00,123\r\n' if name.startswith('C') else data)
+        self.assertEqual(len(snapshot(source(out.getvalue()), NOW)['reports']), 40)
+
     def test_empty_export(self):
         self.assertEqual(snapshot(source(export([])), NOW)['reports'], [])
 
