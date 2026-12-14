@@ -649,3 +649,47 @@ describe('ValhallaEngine.computeRoutes', () => {
     expect(mockFetch).not.toHaveBeenCalled()
   })
 })
+
+describe('drive lane markings', () => {
+  const lanes = [
+    { indications: ['left'], active: false, valid: false },
+    { indications: ['straight', 'right'], active: true, valid: true, valid_indication: 'straight' },
+    { indications: ['straight'], active: false, valid: true, valid_indication: 'straight' },
+  ]
+  const junction = { geometry_index: 1, location: [0, 0.00001], lanes }
+  async function read(lane_guidance: unknown, mode: 'drive' | 'walk' = 'drive') {
+    const engine = new ValhallaEngine({
+      baseUrl: 'http://localhost:8002',
+      fetch: async () => Response.json({ trip: {
+        summary: { time: 5, length: 0.002 },
+        legs: [{ shape: '??S??S', maneuvers: [], lane_guidance }],
+      } }),
+    })
+    const route = await engine.computeRoute({ lat: 0, lon: 0 }, { lat: 0.00001, lon: 0.00001 }, mode)
+    return route.laneGuidance
+  }
+  it('retains the left to right order and differentiates preferred and other valid lanes', async () => {
+    expect(await read([junction])).toEqual([{ index: 1, lanes: [
+      { directions: ['left'], active: false },
+      { directions: ['straight', 'right'], active: true, selected: 'straight' },
+      { directions: ['straight'], active: false, selected: 'straight' },
+    ] }])
+    expect(await read([junction], 'walk')).toBeUndefined()
+  })
+  it('omits untrusted diagrams as a whole while preserving directions', async () => {
+    const bad = [
+      null, {}, { geometry_index: 2 }, { geometry_index: 0 }, { location: [0, 0] },
+      { lanes: [] }, { lanes: [lanes[1]] }, { lanes: [null, lanes[1]] },
+      { lanes: [lanes[0], lanes[2]] }, { lanes: Array(13).fill(lanes[1]) },
+      ...[
+        { indications: ['left', 'sideways'] }, { indications: ['right', 'right'] },
+        { indications: [] }, { active: 1 }, { valid: false }, { valid_indication: 'left' },
+      ].map(change => ({ lanes: [lanes[0], { ...lanes[1], ...change }] })),
+    ]
+    for (const change of bad) {
+      expect(await read([change && Object.keys(change).length ? { ...junction, ...change } : change])).toBeUndefined()
+    }
+    expect(await read([junction, junction])).toBeUndefined()
+    expect(await read(Array(2049).fill(junction))).toBeUndefined()
+  })
+})

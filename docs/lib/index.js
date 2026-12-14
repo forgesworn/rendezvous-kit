@@ -18,3 +18,4 @@ export { CachedEngine } from './engines/cached.js';
 export { assessVenues, compareJourneys } from './planner.js';
 export { GuidanceCues } from './guidance.js';
 export { timetableQuery } from './engines/timetable.js';
+export { isLaneGuidance } from './lanes.js';

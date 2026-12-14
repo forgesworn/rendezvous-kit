@@ -1,3 +1,4 @@
+import { diagram, preferred } from './lanes.js'
 import { ManoeuvreType as turn } from './lib/index.js'
 import { turnSearch, signLines } from './turns.js'
 
@@ -105,14 +106,20 @@ export function turnBanner(step) {
 
 /** Browse and search a single stage on this device. Render a bounded page
  * even on long routes, then discard the search and labels on close. */
-export function turnList({ steps, guide, step, title, distance, choose, signal }) {
+export function turnList({ steps, guide, step, selectedLane, title, distance, choose, signal }) {
   const dialog = $('list')
   if (dialog.open || signal.aborted) return
   const search = turnSearch(steps)
   const input = $('query')
   const size = 20
-  let junctions = false,
-    start = Math.floor(step / size) * size,
+  const metres = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 })
+  const tabs = ['all', 'junctions', 'lanes']
+  const { lanes } = guide
+  const marked = new Map(lanes.filter((lane) => lane.atTurn).map((lane) => [lane.step, lane]))
+  $('lanes').hidden = !lanes.length
+  const hint = $('hint').textContent
+  let tab = selectedLane ? 'lanes' : 'all',
+    start = Math.floor((selectedLane?.order ?? step) / size) * size,
     matches = []
   const results = $('results')
   $('name').textContent = title
@@ -125,43 +132,70 @@ export function turnList({ steps, guide, step, title, distance, choose, signal }
     $('prev').disabled = start === 0
     $('more').disabled = start + size >= matches.length
     $('prev').hidden = $('more').hidden = matches.length <= size
-    for (const i of matches.slice(start, start + size)) {
+    for (const n of matches.slice(start, start + size)) {
+      const browsing = tab === 'lanes'
+      const lane = browsing ? lanes[n] : marked.get(n)
+      const i = browsing ? lane.step : n
       const entry = steps[i]
       const button = node('button', 'turn-item')
-      button.value = String(i)
-      if (i === step) button.setAttribute('aria-current', 'step')
+      button.value = String(n)
+      if (browsing ? lane === (selectedLane ?? marked.get(step)) : i === step)
+        button.setAttribute('aria-current', 'step')
       const meta = node('span', 'turn-meta')
-      const at = guide.starts[i]
-      const elapsed = Math.round(guide.times[0] - guide.times[i])
-      const length = i === 0 ? 'Start' : distance(at) + (elapsed > 0 ? ' · ' + elapsed + ' min' : '')
-      meta.append(node('b', '', 'Step ' + (i + 1)), node('span', '', length))
+      const at = lane?.metres ?? guide.starts[i]
+      const elapsed = Math.round(guide.times[0] - (lane?.minutes ?? guide.times[i]))
+      const fromStart = browsing ? metres.format(at) + ' m' : distance(at)
+      const length = at === 0 ? 'Start' : fromStart + (elapsed > 0 ? ' · ' + elapsed + ' min' : '')
+      const between = lane && !lane.atTurn
+      const name = browsing ? 'Diagram ' + (n + 1) : 'Step ' + (i + 1)
+      meta.append(node('b', '', name), node('span', '', length))
       const text = node('span', 'turn-body')
-      text.append(meta, node('strong', '', entry.text))
-      const signs = shields(entry, true)
-      if (signs) text.append(signs)
-      button.append(symbol(entry) ?? node('span', 'turn-symbol', String(i + 1)), text)
+      text.append(meta)
+      if (between) {
+        button.classList.add('lane-item')
+        text.append(node('strong', '', entry.street || 'After step ' + (i + 1)))
+      } else {
+        text.append(node('strong', '', entry.text))
+        const signs = shields(entry, true)
+        if (signs) text.append(signs)
+        button.append(symbol(entry) ?? node('span', 'turn-symbol', String(i + 1)))
+      }
+      if (lane) {
+        text.append(diagram(lane.lanes), node('span', 'lane-numbers', preferred(lane.lanes)))
+      }
+      button.append(text)
       results.append(button)
     }
     if (!matches.length)
       results.append(
-        node('p', '', junctions ? 'Try All steps or change the search.' : 'Try another road, place or exit.'),
+        node(
+          'p',
+          '',
+          tab !== 'all' ? 'Try All steps or change the search.' : 'Try another road, place or exit.',
+        ),
       )
     results.scrollTop = 0
   }
   function filter(only) {
-    junctions = only
-    $('junctions').setAttribute('aria-pressed', String(only))
-    $('all').setAttribute('aria-pressed', String(!only))
-    matches = search(input.value, only)
+    tab = only
+    for (const id of tabs) $(id).setAttribute('aria-pressed', String(tab === id))
+    $('hint').textContent =
+      tab === 'lanes'
+        ? 'From the left, green lanes are preferred. Outlined lanes also fit. Check road signs. Distances from stage start.'
+        : hint
+    matches = search(input.value, tab === 'junctions')
+    if (tab === 'lanes') {
+      const visible = new Set(matches)
+      matches = lanes.filter((lane) => visible.has(lane.step)).map((lane) => lane.order)
+    }
     page()
   }
   const show = (only) => {
     start = 0
     filter(only)
   }
-  $('all').onclick = () => show(false)
-  $('junctions').onclick = () => show(true)
-  input.oninput = () => show(junctions)
+  for (const id of tabs) $(id).onclick = () => show(id)
+  input.oninput = () => show(tab)
   $('prev').onclick = () => {
     start -= size
     page()
@@ -175,7 +209,9 @@ export function turnList({ steps, guide, step, title, distance, choose, signal }
     const button = event.target.closest('.turn-item')
     if (!button || !dialog.open || signal.aborted) return
     dialog.close()
-    choose(Number(button.value))
+    const n = Number(button.value)
+    if (tab === 'lanes') choose(lanes[n].step, lanes[n])
+    else choose(n)
   }
   const close = () => dialog.close()
   signal.addEventListener('abort', close, { once: true })
@@ -183,11 +219,13 @@ export function turnList({ steps, guide, step, title, distance, choose, signal }
     signal.removeEventListener('abort', close)
     dialog.onclose = null
     input.oninput = results.onclick = null
-    for (const id of ['all', 'junctions', 'prev', 'more', 'close']) $(id).onclick = null
+    $('hint').textContent = hint
+    $('lanes').hidden = true
+    for (const id of [...tabs, 'prev', 'more', 'close']) $(id).onclick = null
     results.replaceChildren()
     $('count').textContent = $('name').textContent = input.value = ''
   }
-  filter(false)
+  filter(tab)
   dialog.showModal()
   const selected = results.querySelector('[aria-current]')
   if (selected) results.scrollTop = selected.offsetTop - results.clientHeight / 3

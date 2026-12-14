@@ -175,6 +175,28 @@ export interface RouteLeg {
   endShapeIndex?: number
 }
 
+/** Direction marked on a lane, viewed in the direction of travel. */
+export type LaneDirection = 'sharp left' | 'left' | 'slight left' | 'straight'
+  | 'slight right' | 'right' | 'sharp right' | 'uturn'
+
+/** All known arrows on one lane, including other permitted movements. */
+export interface RouteLane {
+  /** Empty when the router supplies no arrow for a lane outside the route. */
+  directions: LaneDirection[]
+  /** Direction to follow here. Absent for lanes outside the route. */
+  selected?: LaneDirection
+  /** The router prefers this lane for the route ahead. */
+  active: boolean
+}
+
+/** One approach to a junction. Lane order is always left to right. */
+export interface LaneJunction {
+  /** Zero-based index of the junction on the full route geometry. */
+  index: number
+  /** Lanes immediately before the junction. */
+  lanes: RouteLane[]
+}
+
 /** Result of a single route computation. */
 export interface RouteGeometry {
   origin: LatLon
@@ -184,6 +206,8 @@ export interface RouteGeometry {
   distanceKm: number
   geometry: GeoJSONLineString
   legs?: RouteLeg[]
+  /** Mapped approaches in travel order, including junctions between turns. */
+  laneGuidance?: LaneJunction[]
 }
 
 /** Location disclosed for planning, with optional individual travel constraints. */

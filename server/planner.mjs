@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { laneResponse } from './lanes.mjs'
 import { routeRequest, extractBox } from './limits.mjs'
 const run = promisify(execFile)
 const archive = process.env.ARCHIVE
@@ -13,7 +14,7 @@ const sessions = new Map()
 let active = 0,
   extracting = false
 const max = 100 * 1024 * 1024
-function admit(ip, cost) {
+function admit(ip, cost, optional = false) {
   const now = Date.now()
   let state = sessions.get(ip)
   if (!state || state.until <= now) {
@@ -21,6 +22,7 @@ function admit(ip, cost) {
     state = { remaining: 80, until: now + 60000 }
     sessions.set(ip, state)
   }
+  if (optional && state.remaining < cost) return false
   state.remaining -= cost
   return state.remaining >= 0
 }
@@ -92,7 +94,17 @@ const server = createServer(async (req, res) => {
       signal,
     })
     if (!out.ok) return fail(422)
-    const bytes = Buffer.from(await out.arrayBuffer())
+    let bytes = Buffer.from(await out.arrayBuffer())
+    // Never reject a usable drive when only the optional lane budget is exhausted.
+    if (
+      req.url === '/route' &&
+      request.costing === 'auto' &&
+      data.lanes === true &&
+      bytes.length <= 1024 * 1024 &&
+      admit(ip, 1 + (request.alternates || 0), true)
+    ) {
+      bytes = await laneResponse(bytes, request, signal)
+    }
     res.writeHead(200, { 'content-type': 'application/json' }).end(bytes)
   } catch {
     if (!res.headersSent) fail(400)

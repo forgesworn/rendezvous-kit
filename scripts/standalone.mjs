@@ -30,6 +30,7 @@ try {
   for (const mod of [
     'routing',
     'guidance',
+    'lanes',
     'validate',
     'speeds',
     'types',
@@ -52,11 +53,22 @@ try {
   }
   const api = await import(pathToFileURL(join(dir, 'routing.js')))
   assert.match(readFileSync(join(dir, 'routing.d.ts'), 'utf8'), /\bRouteSign\b/)
+  assert.match(readFileSync(join(dir, 'routing.d.ts'), 'utf8'), /\bLaneJunction\b/)
   const trip = (shape) => ({
     summary: { time: 2, length: 0.002 },
     legs: [
       {
         shape,
+        lane_guidance: [
+          {
+            geometry_index: 1,
+            location: [0, 0.00001],
+            lanes: [
+              { indications: ['left'], valid: true, active: true, valid_indication: 'left' },
+              { indications: ['straight'], valid: false, active: false },
+            ],
+          },
+        ],
         maneuvers: [
           {
             type: 26,
@@ -89,6 +101,11 @@ try {
     assert.equal(route.legs[0].roundaboutExit, 2)
     assert.deepEqual(route.legs[0].sign.branches, ['A1'])
   }
+  const drives = await router.computeRoutes({ lat: 0, lon: 0 }, { lat: 0.00001, lon: 0.00001 }, 'drive')
+  assert.ok(api.isLaneGuidance(drives[0].laneGuidance, 3))
+  assert.equal(drives[0].laneGuidance[0].lanes[0].selected, 'left')
+  assert.equal(drives[1].laneGuidance, undefined)
+  assert.equal(routes[0].laneGuidance, undefined)
   assert.equal(api.timetableQuery({ lat: 0, lon: 0 }, { lat: 1, lon: 1 }).read({}), null)
   const cues = new api.GuidanceCues('walk')
   assert.equal(cues.update({ state: 'following', step: 1, until: 20 }).prompt, 'near')

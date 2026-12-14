@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'1cd71cdc23a0e6992e'
+const name=prefix+'f5dc019706328eec43'
 const files=[
   "along-search.js",
   "along.css",
@@ -27,6 +27,7 @@ const files=[
   "journey.css",
   "journey.js",
   "labels.js",
+  "lanes.js",
   "leaflet/images/layers-2x.png",
   "leaflet/images/layers.png",
   "leaflet/images/marker-icon-2x.png",
@@ -59,6 +60,7 @@ const files=[
   "lib/hull.js",
   "lib/index.js",
   "lib/itinerary-kit.js",
+  "lib/lanes.js",
   "lib/planner.js",
   "lib/qr/encode.js",
   "lib/qr/errors.js",

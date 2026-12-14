@@ -1,3 +1,4 @@
+import { decodeLanes } from '../lanes.js'
 import { decodePolyline } from './polyline.js'
 import type {
   RoutingEngine, Isochrone, RouteMatrix, RouteGeometry, MatrixEntry,
@@ -223,6 +224,7 @@ type Trip = {
   summary: { time: number; length: number }
   legs: Array<{
     shape: string
+    lane_guidance?: unknown
     maneuvers: Array<{
       instruction: string
       length: number
@@ -276,6 +278,7 @@ function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: Trans
   const tripLeg = trip.legs[0]
   const coordinates = decodePolyline(tripLeg.shape, 1e6)
 
+  const laneGuidance = mode === 'drive' ? decodeLanes(tripLeg.lane_guidance, coordinates) : undefined
   const legs: RouteLeg[] = tripLeg.maneuvers.map((m) => ({
     instruction: m.instruction,
     distanceKm: m.length,
@@ -309,5 +312,6 @@ function decodeTrip(trip: Trip, origin: LatLon, destination: LatLon, mode: Trans
       coordinates,
     },
     legs,
+    ...(laneGuidance ? { laneGuidance } : {}),
   }
 }
