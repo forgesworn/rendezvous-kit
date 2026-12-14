@@ -385,6 +385,8 @@ If a venue has mapped entrances, choose a numbered entrance or the original **Pl
 
 With ForgeSworn routing, choose **Drive → Driving options** to avoid tolls, motorways or ferries. Set them before comparing routes or use **Preview drive** to see the new route, distance and change in driving time. Walks, stays and traffic are excluded from the comparison. **Use this drive** replaces only the driving routes. Recheck any connecting walks. Close to keep the original trip.
 
+**Road alerts & detours** lets drivers mark a 150 m circle on any leg, compare a loaded alternative locally or request a new detour from ForgeSworn. You can review the time difference and undo the change. Near Wales, **Check Welsh roads** optionally downloads a fixed [Traffic Wales](https://traffic.wales/rss) bulletin from our server. Your browser matches reports within 500 m of the route. Check direction and timing. Coverage is partial and driving times exclude traffic. [Data, licence and privacy](https://forgesworn.github.io/rendezvous-kit/data.html#road-reports).
+
 Each driving request includes the selected options, including when checking stops and rerouting. Stop order and detour estimates can still include avoided features. Only routes that pass the map flag checks are shown. Flags can be incomplete and the router may miss a suitable path. **Clear trip** resets the options. A drive saved offline keeps its options for rerouting.
 
 Use **Add stop** for up to four intermediate places. Type a place, tap the map or move a numbered pin. Choose time at each stop, reorder the stops with the arrows or reverse the entire trip. Stops stay in Directions. Transit is available for trips without intermediate stops.

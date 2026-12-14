@@ -40,16 +40,18 @@ export function matchingDrives({ trip, alternates }, avoid) {
 
 /** Add preferences only to driving requests to the fixed ForgeSworn gateway.
  * A time matrix has no path flags and can only suggest an order or detour. */
-export async function driveFetch(url, options, avoid = []) {
+export async function driveFetch(url, options, avoid = [], bypass) {
   const filtering = !Array.isArray(avoid) || avoid.length > 0
   if (filtering && !validAvoid(avoid)) throw Error('Unknown driving option')
   const route = url === home + 'api/route'
+  if (bypass && !route) throw Error('Detours require ForgeSworn routing')
   if (!filtering && !route) return fetch(url, options)
   const body = JSON.parse(options.body)
   if (body.costing !== 'auto') return fetch(url, options)
   if (!route && url !== home + 'api/sources_to_targets')
     throw Error('Driving options require ForgeSworn routing')
   if (route) body.lanes = true
+  if (bypass) body.bypass = { lat: bypass.lat, lon: bypass.lon }
   if (filtering) body.avoid = avoid
   const response = await fetch(url, { ...options, body: JSON.stringify(body) })
   if (!filtering || !route || !response.ok) return response

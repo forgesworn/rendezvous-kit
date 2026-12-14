@@ -1,3 +1,4 @@
+import { roadAlerts } from './traffic.js'
 import { drivingOptions } from './drive-options.js'
 import { driveNotice } from './drive.js'
 import { alongJourney } from './along.js'
@@ -200,6 +201,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
   })
   function invalidate() {
+    if ($('traffic').open) $('traffic').close()
     if ($('drive-prefs').open) $('drive-prefs').close()
     cancelOrder()
     clearTransit()
@@ -650,6 +652,15 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         ? 'Try routes again'
         : 'Compare road routes'
     $('start-trip').hidden = !navigable
+    $('road-alerts').hidden =
+      mode !== 'drive' ||
+      !roads ||
+      !navigable ||
+      loading ||
+      viewing !== -1 ||
+      !!selectedPlan ||
+      !!transitRequest ||
+      !routerAvailable()
     $('find-stop').hidden =
       !navigable ||
       loading ||
@@ -1031,6 +1042,34 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       paint(false)
       status.textContent = error.message
     }
+  }
+  $('road-alerts').onclick = () => {
+    if (!active || picking || $('road-alerts').hidden || !routerAvailable()) return
+    cancelOrder()
+    const current = trips.drive,
+      token = revision
+    const parts = current.parts ?? [{ selected: current, choices: options.drive }]
+    roadAlerts({
+      parts,
+      avoid,
+      points: points(),
+      area: basemap.area(),
+      duration,
+      distance,
+      apply(index, replacement) {
+        if (!active || revision !== token || trips[mode] !== current || !routerAvailable()) return
+        if (current.parts) {
+          const next = parts.slice()
+          next[index] = replacement
+          trips.drive = combineParts(next, stays())
+        } else {
+          trips.drive = replacement.selected
+          options.drive = replacement.choices
+        }
+        revision++
+        paint()
+      },
+    })
   }
   $('find-stop').onclick = () => {
     if (!active || picking || loading || !roads || !trips[mode] || ends.length >= fields.length) return

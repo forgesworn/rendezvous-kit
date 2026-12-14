@@ -1,0 +1,20 @@
+[Unit]
+Description=Refresh the Traffic Wales bulletin for Rendezvous Kit
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/opt/bulk
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/opt/bulk/rendezvous
+ExecStart=/usr/bin/python3 -B server/traffic.py
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/bulk/rendezvous/traffic
+MemoryMax=96M
+TimeoutStartSec=45s
+LimitCORE=0

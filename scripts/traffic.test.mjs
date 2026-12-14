@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { routeRequest } from '../server/limits.mjs'
+import { driveFetch } from '../docs/drive.js'
+import { home } from '../docs/places.js'
+import { alertsNear, clearOf, parseBulletin, readBulletin } from '../docs/traffic-data.js'
+import { prepareTrack } from '../docs/map/index.js'
+import { distanceFromCoords } from '../docs/lib/geohash/geodesy.js'
+
+const locations = [
+  { lat: 51.5, lon: -3.3 },
+  { lat: 51.5, lon: -3.1 },
+]
+const bypass = { lat: 51.5, lon: -3.2 }
+const body = { locations, costing: 'auto', bypass, avoid: ['tolls'], exclude_polygons: [[[0, 0]]] }
+const request = routeRequest('route', body)
+assert.equal(request.costing_options.auto.use_tolls, 0)
+assert.equal(request.exclude_polygons.length, 1)
+const ring = request.exclude_polygons[0]
+assert.ok(ring.length >= 8 && ring.length <= 20)
+for (const [lon, lat] of ring) {
+  const r = distanceFromCoords(lat, lon, bypass.lat, bypass.lon)
+  assert.ok(r > 150 && r < 160)
+}
+for (const bad of [null, [], {}, { lat: 200, lon: 0 }, { lat: 51, lon: '1' }])
+  assert.throws(() => routeRequest('route', { ...body, bypass: bad }))
+assert.throws(() => routeRequest('route', { ...body, costing: 'bicycle', avoid: undefined }))
+assert.throws(() => routeRequest('sources_to_targets', { ...body, sources: locations, targets: locations }))
+assert.equal(routeRequest('route', { ...body, bypass: undefined }).exclude_polygons, undefined)
+
+const now = Date.now()
+const alert = {
+  ...bypass,
+  kind: 'works',
+  title: 'A1 : Northbound : Lane closure : Nights only',
+  times: '14/12/2026 20:00 – 15/12/2026 06:00',
+}
+const data = {
+  version: 1,
+  asOf: now - 60000,
+  credit: 'Traffic Wales © Crown copyright 2026',
+  reports: [alert, { ...alert, kind: 'event', lon: -3.23, lat: 51.501 }, { ...alert, lat: 51.51 }],
+}
+const track = prepareTrack(locations.map((p) => [p.lat, p.lon]))
+const near = alertsNear(track, parseBulletin(data, now).reports)
+assert.deepEqual(
+  near.map((n) => n.report.kind),
+  ['event', 'works'],
+)
+assert.ok(near[0].offsetMetres > 100 && near[0].offsetMetres < 115)
+assert.ok(near[1].metres > 6800 && near[1].metres < 7000)
+assert.equal(clearOf(track, bypass), false)
+assert.equal(clearOf(track, { ...bypass, lat: 51.501 }), false)
+assert.equal(clearOf(track, { ...bypass, lat: 51.502 }), true)
+for (const bad of [
+  { version: 2 },
+  { asOf: now - 1200001 },
+  { asOf: now + 600000 },
+  { reports: Array(1001).fill(alert) },
+  { reports: [{ ...alert, lat: 0 }] },
+  { reports: [{ ...alert, title: 'a'.repeat(501) }] },
+  { reports: [{ ...alert, kind: 'other' }] },
+  { credit: '' },
+])
+  assert.throws(() => parseBulletin({ ...data, ...bad }, now))
+assert.equal(parseBulletin({ ...data, reports: [] }, now).reports.length, 0)
+
+const original = globalThis.fetch
+try {
+  let calls = 0
+  globalThis.fetch = async (url, options) => {
+    calls++
+    assert.equal(url, home + 'traffic/wales-v1.json')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.referrerPolicy, 'no-referrer')
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.body, undefined)
+    return Response.json(data)
+  }
+  assert.deepEqual((await readBulletin(new AbortController().signal)).reports, data.reports)
+  assert.equal(calls, 1)
+  globalThis.fetch = async () => new Response(' '.repeat(524289) + JSON.stringify(data))
+  await assert.rejects(readBulletin(new AbortController().signal))
+  const options = { body: JSON.stringify({ locations, costing: 'auto' }) }
+  globalThis.fetch = async (url, init) => {
+    calls++
+    assert.equal(url, home + 'api/route')
+    assert.deepEqual(JSON.parse(init.body), { locations, costing: 'auto', lanes: true, bypass })
+    return Response.json({})
+  }
+  await driveFetch(home + 'api/route', options, [], { ...bypass, title: 'should stay local' })
+  await assert.rejects(driveFetch('https://example.invalid/route', options, [], bypass))
+  assert.equal(calls, 2)
+} finally {
+  globalThis.fetch = original
+}
+console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')

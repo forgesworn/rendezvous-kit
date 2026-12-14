@@ -79,7 +79,7 @@ export function connection(plan) {
   return { timetable: plan, durationMinutes: plan.durationMinutes, legs, geometry: { coordinates: [] } }
 }
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
-export function liveEngine(road, transit, when, avoid = []) {
+export function liveEngine(road, transit, when, avoid = [], bypass) {
   const valhalla = road
     ? new ValhallaEngine({
         baseUrl: road.href,
@@ -95,6 +95,7 @@ export function liveEngine(road, transit, when, avoid = []) {
               referrerPolicy: 'no-referrer',
             },
             avoid,
+            bypass,
           ),
       })
     : null
