@@ -1,3 +1,5 @@
+import { drivingOptions } from './drive-options.js'
+import { driveNotice } from './drive.js'
 import { alongJourney } from './along.js'
 import { OfflineEngine } from './lib/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
@@ -88,6 +90,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     $('optimise').disabled = true
     try {
       const url = endpoint('valhalla')
+      if (mode === 'drive' && avoid.length && !routerAvailable())
+        throw Error('Driving options need ForgeSworn routing. Restore it or clear the trip.')
       if (
         !(await permission(
           'Compare stop orders?',
@@ -96,13 +100,19 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
             ends.length +
             ' points, your IP and ' +
             mode +
-            ' mode in one road time request. Stop names and times stay here. Nothing moves unless you choose the suggested order.',
+            ' mode in one road time request. Stop names and times stay here. Nothing moves unless you choose the suggested order.' +
+            driveNotice(selectedMode === 'drive' ? avoid : [], true),
         ))
       )
         return
       if (job.signal.aborted || token !== revision || mode !== selectedMode) return
       result.textContent = 'Checking travel times…'
-      const choice = await fasterOrder(liveEngine(url, null), points(), selectedMode, job.signal)
+      const choice = await fasterOrder(
+        liveEngine(url, null, undefined, avoid),
+        points(),
+        selectedMode,
+        job.signal,
+      )
       if (job.signal.aborted || token !== revision || mode !== selectedMode) return
       if (!choice) {
         result.textContent = 'No complete order found for this mode.'
@@ -142,6 +152,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     viewing = -1,
     picking,
     mode = 'walk',
+    avoid = [],
     trips = {},
     options = {},
     roads = false,
@@ -189,6 +200,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     }
   })
   function invalidate() {
+    if ($('drive-prefs').open) $('drive-prefs').close()
     cancelOrder()
     clearTransit()
     viewing = -1
@@ -627,6 +639,9 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
           : '—'
     }
     renderChoices()
+    $('drive-options').hidden = mode !== 'drive' || !!selectedPlan || viewing !== -1 || !routerAvailable()
+    $('drive-options').disabled = loading || !!transitRequest
+    $('drive-label').textContent = avoid.length ? 'Avoid ' + avoid.join(', ') : 'Driving options'
     $('get-routes').hidden = navigable
     $('get-routes').disabled = !ready || same || loading
     $('get-routes').textContent = loading
@@ -677,7 +692,9 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         : !roads
           ? 'Straight-line estimates · Roads and barriers excluded.'
           : !trip
-            ? 'No route for this mode. Choose another or try again.'
+            ? mode === 'drive' && avoid.length
+              ? 'No matching drive found. Try fewer driving options.'
+              : 'No route for this mode. Choose another or try again.'
             : 'Road route · ' + distance(trip.distanceKm) + ' · No live traffic.'
     if (multi && ready && trip && !same) {
       status.textContent +=
@@ -866,6 +883,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     doors.forEach((render) => render())
     target = 0
     mode = 'walk'
+    avoid = []
     $('solo-time').value = ''
     $('leave-time').textContent = ''
     leaders.clearLayers()
@@ -908,12 +926,44 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       { timeout: 10000 },
     )
   }
+  $('valhalla').addEventListener('change', () => {
+    if (active) paint(false)
+  })
+  $('drive-options').onclick = () => {
+    if (!active || picking || loading || mode !== 'drive' || !routerAvailable()) return
+    cancelOrder()
+    const token = revision
+    drivingOptions({
+      avoid,
+      current: roads ? trips.drive : null,
+      roads,
+      points: roads ? points() : [],
+      stays: stays(),
+      area: basemap.area(),
+      duration,
+      distance,
+      apply(filters, parts) {
+        if (!active || token !== revision || mode !== 'drive') return
+        avoid = filters
+        if (parts) {
+          if (parts.length === 1) {
+            options.drive = parts[0].choices
+            trips.drive = parts[0].selected
+          } else trips.drive = combineParts(parts, stays())
+        }
+        revision++
+        paint(!!parts)
+      },
+    })
+  }
   $('get-routes').onclick = async () => {
     if (!ends.every(Boolean) || loading) return
     cancelOrder()
     let token = revision
     try {
       const url = endpoint('valhalla')
+      if (avoid.length && !routerAvailable())
+        throw Error('Driving options need ForgeSworn routing. Restore it or clear the trip.')
       if (
         !(await permission(
           'Compare road routes?',
@@ -924,12 +974,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
                 ' route points and your IP to compare walking, cycling and driving in up to ' +
                 3 * (ends.length - 1) +
                 ' requests. No names, stop times or group details.'
-              : ' will receive both coordinates and your IP to calculate walking, cycling and driving routes. Three requests. No search text or group details.'),
+              : ' will receive both coordinates and your IP to calculate walking, cycling and driving routes. Three requests. No search text or group details.') +
+            driveNotice(avoid),
         ))
       )
         return
       if (!active || token !== revision) return
-      const service = liveEngine(url, null)
+      const service = liveEngine(url, null, undefined, avoid)
       request = new AbortController()
       const { signal } = request
       revision++
@@ -972,7 +1023,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         found.map(([m, paths]) => [m, pins.length === 2 ? paths[0] : combineParts(paths, stays())]),
       )
       roads = true
-      if (!trips[mode]) mode = found[0][0]
+      if (!trips[mode] && !(mode === 'drive' && avoid.length)) mode = found[0][0]
       paint()
     } catch (error) {
       if (token !== revision) return
@@ -988,6 +1039,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     const parts = current.parts ?? [{ selected: current }]
     const old = Object.entries(trips).map(([key, trip]) => [key, trip.parts])
     alongJourney({
+      avoid,
       points: points(),
       parts,
       mode,

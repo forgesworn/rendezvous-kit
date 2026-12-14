@@ -26,6 +26,25 @@ export function routeRequest(action, body) {
   // walking across a bridge because the graph does not know departure times.
   // Keep contours, comparison times and turn directions on the same profile.
   const profile = { costing, costing_options: { [costing]: { use_ferry: 0 } } }
+  const { avoid } = body
+  if (avoid !== undefined) {
+    check(costing === 'auto' && ['route', 'sources_to_targets'].includes(action))
+    check(
+      Array.isArray(avoid) &&
+        avoid.length >= 1 &&
+        avoid.length <= 3 &&
+        new Set(avoid).size === avoid.length &&
+        avoid.every((key) => ['tolls', 'motorways', 'ferries'].includes(key)),
+    )
+    // Ferry avoidance already has the strongest land bias. Directions checks
+    // the actual flags for each returned path, including alternatives.
+    const auto = profile.costing_options.auto
+    if (avoid.includes('tolls')) {
+      auto.use_tolls = 0
+      auto.toll_booth_penalty = 3600
+    }
+    if (avoid.includes('motorways')) auto.use_highways = 0
+  }
   if (action === 'isochrone') {
     const time = body.contours?.[0]?.time
     check(Number.isInteger(time) && time >= 1 && time <= 120)

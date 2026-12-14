@@ -1,3 +1,5 @@
+import { driveNotice } from './drive.js'
+import { routerAvailable } from './recovery.js'
 import { endpoint, permission, placesAlong } from './maps.js'
 import { liveEngine } from './services.js'
 import { combineParts, legTimes, roadParts } from './stops.js'
@@ -141,6 +143,7 @@ function placeMap(signal, area, select) {
 
 /** Search one selected route. All changes are provisional until Add stop. */
 export function alongJourney({
+  avoid,
   parts,
   points,
   stays,
@@ -361,6 +364,8 @@ export function alongJourney({
     const ready = () => !signal.aborted && !request.signal.aborted && dialog.open
     try {
       const url = endpoint('valhalla')
+      if (avoid?.length && (compare ? mode === 'drive' : modes.includes('drive')) && !routerAvailable())
+        throw Error('Driving options need ForgeSworn routing.')
       const detail = compare
         ? ' coordinates for both ends of this leg, the ' +
           (places.length === 1 ? 'place' : places.length + ' places') +
@@ -375,14 +380,18 @@ export function alongJourney({
       if (
         !(await permission(
           compare ? 'Compare detours?' : 'Check routes via this stop?',
-          url.host + ' will receive your IP and' + detail + ' No names, filters or stay times.',
+          url.host +
+            ' will receive your IP and' +
+            detail +
+            ' No names, search filters or stay times.' +
+            driveNotice((compare ? mode === 'drive' : modes.includes('drive')) ? avoid : [], compare),
         )) ||
         !ready()
       )
         return
       controls()
       info(compare ? 'Checking detours…' : 'Checking the two new legs…')
-      const service = liveEngine(url, null)
+      const service = liveEngine(url, null, undefined, avoid)
       if (compare) {
         const times = await detours(service, ends(), places, mode, request.signal)
         if (!ready()) return

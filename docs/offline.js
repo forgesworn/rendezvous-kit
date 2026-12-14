@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'03db0c0c2c510a1f8f'
+const name=prefix+'9719bd7fa3ae8b348e'
 const files=[
   "along-search.js",
   "along.css",
@@ -15,6 +15,8 @@ const files=[
   "direct.js",
   "directory-worker.js",
   "directory.js",
+  "drive-options.js",
+  "drive.js",
   "entrances.js",
   "fonts/fraunces-italic-latin.woff2",
   "fonts/fraunces-latin.woff2",

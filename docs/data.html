@@ -137,6 +137,22 @@
         Only Use this destination for my group copies the destination into the group. Saving a journey
         offline keeps a separate copy as described below.
       </p>
+      <h2>Driving options</h2>
+      <p>
+        Select Drive to avoid tolls, motorways or ferries with ForgeSworn routing. Setting options
+        before comparing routes stays on your device. Preview drive asks before sending each
+        consecutive pair of coordinates, your options and your IP to dl.forgesworn.dev on Hetzner.
+        The comparison map uses local data. Your original trip stays in place until you choose
+        Use this drive. The comparison excludes walks, time at stops and live traffic.
+      </p>
+      <p>
+        Your choices accompany subsequent driving requests for this trip, including stop comparisons
+        and any rerouting you enable. Stop order and detour estimates can still include features
+        you want to avoid. The planner checks each returned route against the map flags before
+        showing it. A missing tag can still lead to an unexpected toll, motorway or ferry. If none
+        of the returned routes match, a suitable route may still exist. Clear trip resets your
+        options. They stay out of group plans and invitations.
+      </p>
       <h2>Walking to and from a road route</h2>
       <p>
         For gaps over 15 metres at either end of a drive or cycle, Open journey can offer Check first walk
@@ -202,7 +218,7 @@
       </p>
       <p>
         With the default router, New route asks before sending your current precise position, the route
-        destination and travel mode once to dl.forgesworn.dev. This can reveal your precise location even if
+        destination, travel mode and any driving options once to dl.forgesworn.dev. This can reveal your precise location even if
         the original plan had approximate starts. The server also receives your IP address. Auto reroute is
         off by default. If you enable it, the same data can be sent after sustained off-route readings, at
         most once every 30 seconds automatically. Turn Auto reroute off to withdraw permission. Rerouting
@@ -211,7 +227,7 @@
       </p>
       <p>
         Save offline in the journey view keeps the app and one trip in this browser, including its start,
-        destination, stop names and stays, travel modes, paths and directions for all selected legs and walks.
+        destination, stop names and stays, travel modes, driving options, paths and directions for all selected legs and walks.
         A loaded Route map is saved too. This
         replaces any previously saved journey. Live position updates, group details and invitation keys are
         excluded. Other pages on the same origin may read the saved route. Resetting a group keeps it.

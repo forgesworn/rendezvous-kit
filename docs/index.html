@@ -326,6 +326,12 @@
                   <button id="by-drive" aria-pressed="false">Drive<strong></strong></button>
                   <button id="by-transit" aria-pressed="false" hidden>Transit<strong>Check</strong></button>
                 </div>
+                <button id="drive-options" aria-haspopup="dialog" hidden>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M3 7h4m6 0h8M3 17h9m6 0h3" /><circle cx="10" cy="7" r="3" /><circle cx="15" cy="17" r="3" />
+                  </svg>
+                  <span id="drive-label">Driving options</span>
+                </button>
                 <div id="stop-order" hidden>
                   <button id="optimise">Find faster order</button>
                   <p id="order-result" role="status"></p>
@@ -745,6 +751,36 @@
         External services can see your IP address.
         <a href="data.html" target="_blank">Data &amp; privacy ↗</a>
       </p>
+    </dialog>
+    <dialog id="drive-prefs" aria-labelledby="drive-title">
+      <div class="drive-heading">
+        <h2 id="drive-title">Driving options</h2>
+        <button id="drive-close" aria-label="Close driving options">×</button>
+      </div>
+      <div id="drive-edit">
+        <label><input id="avoid-tolls" type="checkbox" value="tolls" />Avoid tolls</label>
+        <label><input id="avoid-motorways" type="checkbox" value="motorways" />Avoid motorways</label>
+        <label><input id="avoid-ferries" type="checkbox" value="ferries" />Avoid ferries</label>
+        <p>Only routes clear of the selected features in our map data will appear. Map data can be incomplete.</p>
+      </div>
+      <section id="drive-preview" hidden>
+        <strong id="drive-selected"></strong>
+        <div class="drive-view">
+          <div id="drive-map" aria-label="Compare drives"></div>
+          <a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>
+        </div>
+        <div class="drive-summary">
+          <div><strong id="drive-new"></strong><small id="drive-change"></small></div>
+          <span id="drive-key" hidden>Green shows the new drive. Dashes show the current drive.</span>
+          <small id="drive-old"></small>
+        </div>
+      </section>
+      <p id="drive-info" role="status"></p>
+      <div class="drive-actions">
+        <button id="drive-check">Preview drive</button>
+        <button id="drive-back" hidden>Back</button>
+        <button id="drive-use" hidden>Use this drive</button>
+      </div>
     </dialog>
     <dialog id="along" aria-labelledby="along-title">
       <header>

@@ -1,3 +1,4 @@
+import { driveFetch, driveNotice } from './drive.js'
 import { ValhallaEngine } from './lib/index.js'
 import { distanceFromCoords } from './lib/geohash/geodesy.js'
 import { home } from './places.js'
@@ -7,33 +8,41 @@ import { journeyFor, prepareGuide } from './guidance.js'
 /** Only offer supplementary routing with the planner's own service selected. */
 export const routerAvailable = () => document.getElementById('valhalla').value.trim() === home + 'api'
 
-/** A single fixed route endpoint for consented requests from the journey view. */
-export const router = new ValhallaEngine({
-  baseUrl: home + 'api',
-  timeoutMs: 12000,
-  fetch(url, options) {
-    if (url !== home + 'api/route') throw Error('Unknown route service')
-    return fetch(url, {
-      ...options,
-      credentials: 'omit',
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-      redirect: 'error',
-    })
-  },
-})
+const roadRouter = (avoid) =>
+  new ValhallaEngine({
+    baseUrl: home + 'api',
+    timeoutMs: 12000,
+    fetch(url, options) {
+      if (url !== home + 'api/route') throw Error('Unknown route service')
+      return driveFetch(
+        url,
+        {
+          ...options,
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          redirect: 'error',
+        },
+        avoid,
+      )
+    },
+  })
+
+/** Fixed endpoint for consented walking requests from the journey view. */
+export const router = roadRouter()
 
 // Keep the requested destination stable across detours. Only this traveller's
-// two road coordinates and mode are passed to the routing adapter.
+// two road coordinates, mode and optional filters are passed to the routing adapter.
 async function newRoad(journey, sample, signal, join) {
   const [lat, lon] = journey.path.at(-1)
-  const route = await router.computeRoute(
+  const route = await roadRouter(journey.avoid).computeRoute(
     { lat: sample.lat, lon: sample.lon },
     { lat, lon },
     journey.mode,
     signal,
   )
   signal.throwIfAborted()
+  if (journey.avoid) route.avoid = journey.avoid
   const next = journeyFor(route, journey.name, journey.mode)
   const guide = prepareGuide(next)
   if (
@@ -119,7 +128,8 @@ export function recoverySession(
     }
   }
   const explain =
-    'dl.forgesworn.dev on Hetzner will receive your current precise position, route destination, travel mode and IP. Your group will not receive these updates. The new route lasts until you stop following.'
+    'dl.forgesworn.dev on Hetzner will receive your current precise position, route destination, travel mode and IP. Your group will not receive these updates. The new route lasts until you stop following.' +
+    driveNotice(journey.avoid)
   auto.onclick = async () => {
     if (automatic) {
       automatic = false

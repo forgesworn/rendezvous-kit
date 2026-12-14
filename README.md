@@ -380,6 +380,10 @@ For `221B Baker Street, London` select **Check house number** to download a sepa
 
 If a venue has mapped entrances, choose a numbered entrance or the original **Place pin**. **View** shows them on the map. A single mapped main entrance is selected automatically. Numbers identify points on the map and may differ from signs at the venue. Distances and compass directions are relative to the pin. Check access, opening hours and the final approach, especially for cycling or driving. The entrance list and any available outline come from the same local directory as the venue.
 
+With ForgeSworn routing, choose **Drive → Driving options** to avoid tolls, motorways or ferries. Set them before comparing routes or use **Preview drive** to see the new route, distance and change in driving time. Walks, stays and traffic are excluded from the comparison. **Use this drive** replaces only the driving routes. Recheck any connecting walks. Close to keep the original trip.
+
+Each driving request includes the selected options, including when checking stops and rerouting. Stop order and detour estimates can still include avoided features. Only routes that pass the map flag checks are shown. Flags can be incomplete and the router may miss a suitable path. **Clear trip** resets the options. A drive saved offline keeps its options for rerouting.
+
 Use **Add stop** for up to four intermediate places. Type a place, tap the map or move a numbered pin. Choose time at each stop, reorder the stops with the arrows or reverse the entire trip. Stops stay in Directions. Transit is available for trips without intermediate stops.
 
 **Find stops along route** appears once you have a road route and space for another stop. Search the selected leg for cafés, food, parks, sights, stations and more. Choose a section, distance or name. The map and list show up to 40 options, four at a time in travel order. The first suggestions are spread along the route. Distances to the route are straight lines. Search runs on the device using the fixed Britain and Ireland venue file.
