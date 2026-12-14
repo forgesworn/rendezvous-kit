@@ -66,10 +66,11 @@ const times = (ranked, venue) => ranked.find((r) => r.venue === venue).travelTim
 }
 
 // Only verified, official delays to drives change a time.
-for (const over of [{ verified: false }, { source: 'community' }, { person: 'Walker' }]) {
+for (const over of [{ verified: false }, { source: 'community' }, { person: 'Walker' }, { from: NOW + HOUR, until: NOW + 2 * HOUR }]) {
   const result = plan({ delays: [delay(over)] })
   assert.equal(result.winner.live, A, JSON.stringify(over))
   assert.deepEqual(result.changes, [], JSON.stringify(over))
+  assert.deepEqual(result.live, result.baseline, JSON.stringify(over))
 }
 
 // Strategy, weights and time limits are kept.
@@ -93,7 +94,8 @@ for (const over of [{ verified: false }, { source: 'community' }, { person: 'Wal
 {
   const unreachable = [...records, { venue: { name: 'Rhayader' }, travelTimes: { 'Driver 1': Infinity, 'Driver 2': 30, Walker: 40 } }]
   const result = plan({ records: unreachable })
-  assert.deepEqual(result.baseline, compareJourneys(unreachable, budgets))
+  assert.deepEqual(result.baseline.map((r) => r.venue), compareJourneys(unreachable, budgets).map((r) => r.venue))
+  assert.deepEqual(result.live.map((r) => r.venue), [B, A])
   assert.equal(result.winner.live, B)
   assert.throws(() => plan({ records: unreachable, delays: [delay({ venue: 2, person: 'Driver 1' })] }), /without a time/)
   const crowd = Array.from({ length: 40 }, (_, i) => 'Person ' + i)
@@ -104,6 +106,13 @@ for (const over of [{ verified: false }, { source: 'community' }, { person: 'Wal
   const shared = [records[0], { venue: A, travelTimes: { 'Driver 1': 18, 'Driver 2': 24, Walker: 12 } }]
   const twice = plan({ records: shared })
   assert.deepEqual([twice.winner.baselineIndex, twice.winner.liveIndex, twice.winner.changed], [0, 1, true])
+  // Two records sharing one times object tie at baseline, so the first
+  // leads; a delay to the first makes the second fairer.
+  const times = { 'Driver 1': 10, 'Driver 2': 20, Walker: 10 }
+  const same = plan({ records: [{ venue: A, travelTimes: times }, { venue: B, travelTimes: times }] })
+  assert.deepEqual([same.winner.baselineIndex, same.winner.liveIndex, same.winner.changed], [0, 1, true])
+  assert.equal(same.winner.live, B)
+  assert.deepEqual(times, { 'Driver 1': 10, 'Driver 2': 20, Walker: 10 })
 }
 
 // Damaged input is refused rather than ignored, and a delay cannot name its

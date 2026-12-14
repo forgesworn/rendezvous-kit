@@ -63,15 +63,16 @@ export function fairerWithTraffic(kit, { records, budgets, modes, strategy = 'mi
       return j?.live ? [{ venue, person, baseline: j.baseline, minutes: j.minutes, delay: j.delay, reason: j.reason }] : []
     }),
   )
-  const baseline = compareJourneys(records, budgets, strategy, weights)
+  // Both rankings use fresh copies, so each assessment's travelTimes object
+  // identifies its record even when callers share one venue or times object.
+  const base = records.map(({ venue, travelTimes }) => ({ venue, travelTimes: { ...travelTimes } }))
+  const baseline = compareJourneys(base, budgets, strategy, weights)
   const ranked = compareJourneys(live, budgets, strategy, weights)
-  // Each assessment carries its record's own travelTimes object, which
-  // identifies the record even when two share one venue.
   const index = (list, from) => {
     const first = list.find((r) => r.feasible)
     return first ? from.findIndex((r) => r.travelTimes === first.travelTimes) : -1
   }
-  const [was, is] = [index(baseline, records), index(ranked, live)]
+  const [was, is] = [index(baseline, base), index(ranked, live)]
   const winner = { baseline: records[was]?.venue ?? null, live: records[is]?.venue ?? null, baselineIndex: was, liveIndex: is, changed: was !== is }
   return { at: adjusted.at, baseline, live: ranked, winner, changes, nextChange: adjusted.nextChange ?? null }
 }

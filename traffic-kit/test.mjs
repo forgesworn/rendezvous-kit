@@ -13,6 +13,22 @@ const expand = (v) =>
   : v && typeof v === 'object' ? ('$repeat' in v ? Array(v.$repeat).fill(v.item) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)])))
   : v
 
+// Metres from a point to a route, on a local flat map per segment; within a
+// metre of the kit's own measure at these distances.
+const R = 6371000
+const rad = Math.PI / 180
+const metres = (a, b) => Math.hypot((a[0] - b[0]) * rad * R, (a[1] - b[1]) * rad * R * Math.cos(((a[0] + b[0]) / 2) * rad))
+const fromRoute = (p, route) =>
+  Math.min(
+    ...route.slice(1).map((b, i) => {
+      const a = route[i]
+      const k = Math.cos(((a[0] + b[0]) / 2) * rad)
+      const [ax, ay, bx, by, px, py] = [a[1] * k, a[0], b[1] * k, b[0], p[1] * k, p[0]]
+      const t = Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+      return Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay)) * rad * R
+    }),
+  )
+
 for (const c of vectors.cases) {
   const route = vectors.routes[c.route]
   const run = () => traffic.match(c.source, expand(c.snapshot), route, c.now)
@@ -38,6 +54,9 @@ for (const c of vectors.cases) {
     if (!a.geometry) assert.deepEqual(a.at, [a.lat, a.lon], c.name)
     else assert.ok(a.geometry.flat().length && a.offset <= 30, c.name)
     if (c.expect.maxOffset !== undefined) assert.ok(a.offset <= c.expect.maxOffset, c.name + ': ' + a.offset)
+    if (c.expect.atNear) assert.ok(metres(a.at, c.expect.atNear) <= 6, c.name + ': pin ' + a.at)
+    // The pin is the report's point the offset was measured from.
+    assert.ok(Math.abs(fromRoute(a.at, route) - a.offset) <= 1, c.name + ': ' + fromRoute(a.at, route) + ' against ' + a.offset)
   }
   if (Array.isArray(c.expect.coverage)) assert.ok(got.coverage >= c.expect.coverage[0] && got.coverage <= c.expect.coverage[1], c.name + ': ' + got.coverage)
   else assert.equal(got.coverage, c.expect.coverage, c.name)

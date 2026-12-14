@@ -514,6 +514,23 @@ mod tests {
     }
 
     #[test]
+    fn a_crossing_anywhere_along_a_segment_is_found_within_five_metres() {
+        // An east-west drive, crossed by a 300 m north-south line at every
+        // twentieth of its length. Sampling every 10 m puts a sample within
+        // 5 m of the crossing; coarser sampling misses that at most fractions.
+        let (lat, lon) = (55.95, -3.20);
+        let track = Track::new(&[[lat, lon - 0.01], [lat, lon + 0.01]]).unwrap();
+        let degrees = |m: f64| m / (6_371_000. * std::f64::consts::PI / 180.);
+        for i in 1..20 {
+            let north = 300. * i as f64 / 20.;
+            let line = vec![vec![[lat + degrees(north), lon], [lat - degrees(300. - north), lon]]];
+            let (at, point) = nearest(&track, &line).unwrap();
+            assert!(at.offset_metres <= 5., "crossing {north} m from the north end: {} m", at.offset_metres);
+            assert!(crate::distance(point[0], point[1], lat, lon) <= 5., "pin {point:?} for {north} m");
+        }
+    }
+
+    #[test]
     fn accepts_only_current_complete_snapshots() {
         assert_eq!(parse_wales(&bulletin(NOW - 60000., ""), NOW).unwrap().reports.len(), 2);
         assert!(parse_wales(&bulletin(NOW - WALES_LIFETIME_MS, ""), NOW).is_err());

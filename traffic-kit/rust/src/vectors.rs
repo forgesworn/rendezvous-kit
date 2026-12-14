@@ -50,6 +50,11 @@ fn shared_vectors() {
         if let Some(most) = expect.get("maxOffset").and_then(Value::num) {
             assert!(alerts.iter().all(|a| a.offset <= most), "{name}: {:?}", alerts.iter().map(|a| a.offset).collect::<Vec<_>>());
         }
+        if let Some(near) = expect.get("atNear").map(|p| path(&Value::Arr(vec![p.clone()]))[0]) {
+            for a in &alerts {
+                assert!(crate::distance(a.at[0], a.at[1], near[0], near[1]) <= 6., "{name}: pin at {:?}", a.at);
+            }
+        }
         let wanted: Vec<&str> = expect.get("alerts").and_then(Value::arr).unwrap().iter().map(|t| t.str().unwrap()).collect();
         assert_eq!(titles, wanted, "{name}");
         let share = coverage(source, &route);
