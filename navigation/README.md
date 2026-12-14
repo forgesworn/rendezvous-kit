@@ -1,0 +1,68 @@
+# Navigation app
+
+A free, UK-first navigation app that does not track its users. No account, advertising, analytics or location harvesting, and no requirement to contribute data. It is built on Rendezvous Kit and Map Kit and lives beside them in this repository, with its own build, tests and release checks. The product name is not chosen yet; "Navigate" is a placeholder.
+
+## What works today
+
+- Search towns from a directory stored in the app, UK postcodes (only the area letters leave the device) and typed coordinates.
+- Choose a start by search or, after a prompt, from the device location.
+- Compare up to three real road routes: time and distance, the difference from the fastest, main roads, tolls, motorways, ferries and a short reason to choose each. Driving options avoid tolls, motorways or ferries.
+- Optionally check official Traffic Wales reports. Reports within 500 m of each drive are listed with their age and credit. They are advisory: they never change a route or a time, and they expire after 20 minutes.
+- Follow a route with turn, roundabout and distance prompts, the next turn when two are close together, remaining distance and arrival time. Off-route detection explains which way to rejoin. A new route from the current position is a separate choice. Location stops on arrival or Stop.
+- Speak prompts only with an on-device voice. Remote voices are never used; without a local voice the prompts stay on screen.
+- Save one route for offline use. After a cold restart without a connection the app opens, the saved route guides, and the app explains that a new route needs a connection.
+
+Not yet: street map tiles, dropped pins, venue and street search, live traffic beyond Wales, traffic-adjusted times, background guidance with the screen locked, and the meet-up planner inside the app. See the repository's main README for the group planner.
+
+## Privacy contract
+
+These are tested in `scripts/e2e.mjs` against a mocked service:
+
+| Promise | Check |
+|---|---|
+| Nothing is requested from the service on load | Request count after load |
+| Each kind of request is explained first; refusing sends nothing | Postcode, route, traffic and reroute refusals |
+| Only the postcode area is sent; the full code is matched on the device | Request URL and body scan |
+| Route requests carry only latitude and longitude, with no referrer or cookie | Request body keys and headers |
+| Comparing loaded routes and following one send nothing | Request counts while selecting, following and leaving the route |
+| Location starts only when guidance starts, and stops on arrival, Stop or a denied permission | Stubbed `watchPosition` and `clearWatch` calls |
+| Any request outside the service paths fails the test | Request allowlist |
+
+Loading the app, a postcode pack or the traffic file reveals your IP address to the host. A route request reveals its start and destination, and repeated rerouting can reveal movement. The app says so before each one. It does not claim anonymity, and calculating a new route needs a connection.
+
+## Architecture
+
+| Part | Language | Responsibility |
+|---|---|---|
+| `core/` | Rust, no third-party crates | Route requests and decoding, route comparison, saved journey validation, turn-by-turn guidance, Traffic Wales checks and matching, town and postcode search. No I/O and no clock: hosts pass bytes, positions and times. |
+| C ABI (`core/src/ffi.rs`) | Rust | One interface for every host: JSON byte slices in, owned JSON buffers out. |
+| `web/` | HTML, CSS and plain JavaScript | The web host: screen, consent dialogs, fetch, geolocation, local speech, Cache Storage and the offline service worker. It makes no routing or guidance decisions. |
+| Android and Apple hosts | Kotlin and Swift (planned) | The same core through JNI and C import, following the pattern Map Kit already ships, for background guidance, audio and storage. |
+
+Guidance follows a route with Map Kit's Rust track matcher. The core is a port of the planner's JavaScript (`journeyFor`, `prepareGuide`, `GuidanceCues`, `spokenTurn`, the Traffic Wales checks and town search), which remains the oracle: `scripts/conformance.mjs` replays the same journeys, thousands of noisy fixes, traffic snapshots and searches through both and requires them to agree.
+
+## Commands
+
+Run from the repository root.
+
+```sh
+cargo test --manifest-path navigation/core/Cargo.toml --locked   # core unit tests
+node navigation/scripts/build.mjs --wasm                         # rebuild web/core.wasm (needs the wasm32-unknown-unknown target)
+node navigation/scripts/conformance.mjs                          # core.wasm against the planner's JavaScript
+PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs
+node navigation/scripts/serve.mjs                                 # http://127.0.0.1:8080/ with service paths disabled
+node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to the ForgeSworn service
+node navigation/scripts/build.mjs                                 # assemble navigation/dist for hosting
+```
+
+`serve.mjs --live` forwards your requests through the local server to the ForgeSworn service, which then sees your IP address and the points you send.
+
+## Self-hosting
+
+The app expects a service with the planner's public paths: `api/route` (a Valhalla gateway such as `server/planner.mjs`), `traffic/wales-v1.json` and `postal/<AREA>.json.gz`. Set the base in `web/index.html`:
+
+```html
+<meta name="navigation-service" content="/rendezvous/" />
+```
+
+Serve the app and the service from the same origin, or add the service origin to `connect-src` in the page's Content Security Policy. See [server/README.md](../server/README.md) for the router, feeds and data. Keep the credits in the app's "Privacy and data" section with any redistribution.

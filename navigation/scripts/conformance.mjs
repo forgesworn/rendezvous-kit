@@ -2,6 +2,7 @@
 // oracle: journeyFor, prepareGuide and GuidanceCues, spokenTurn, the Traffic
 // Wales checks and town search. Run from the repository root.
 import assert from 'node:assert/strict'
+import { leakedPaths } from './build.mjs'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
@@ -16,6 +17,7 @@ import { bayDrives, bulletin, castle, senedd } from './fixtures.mjs'
 
 // NAV_WASM checks a fresh build instead of the committed web/core.wasm.
 const wasm = process.env.NAV_WASM ? readFileSync(process.env.NAV_WASM) : readFileSync(new URL('../web/core.wasm', import.meta.url))
+assert.deepEqual(leakedPaths(wasm), [], 'The Wasm names local build paths; rebuild with build.mjs --wasm')
 const core = await loadCore(new Uint8Array(wasm))
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const close = (a, b, what) => {

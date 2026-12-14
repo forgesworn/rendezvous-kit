@@ -1,0 +1,335 @@
+// End-to-end journey against a mocked ForgeSworn service, with the privacy
+// contract written as assertions. Public landmarks and synthetic shapes only.
+//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs
+import assert from 'node:assert/strict'
+import { gzipSync } from 'node:zlib'
+import { startServer } from './serve.mjs'
+import { bayDrives, bulletin, castle, senedd, trip, metres } from './fixtures.mjs'
+import { prepareTrack } from '../../map-kit/index.js'
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const server = await startServer()
+const service = server.site + 'rendezvous/'
+const { response, paths } = bayDrives()
+const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
+
+// Positions every `step` metres along a path, as [lat, lon].
+function along(path, from = 0, to = Infinity, step = 30) {
+  const track = prepareTrack(path)
+  const out = []
+  for (let m = from; m <= Math.min(to, track.lengthMetres); m += step) out.push(track.pointAt(m))
+  return out
+}
+
+// Replace device location and speech before any page script runs.
+function devices() {
+  addEventListener('unhandledrejection', (e) => console.error('Unhandled: ' + (e.reason?.stack || e.reason)))
+  const geo = { watches: new Map(), next: 1, cleared: [], starts: 0, single: 0 }
+  window.__geo = geo
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      watchPosition(success, error) {
+        const id = geo.next++
+        geo.watches.set(id, { success, error })
+        geo.starts++
+        return id
+      },
+      clearWatch(id) {
+        geo.watches.delete(id)
+        geo.cleared.push(id)
+      },
+      getCurrentPosition(success, error) {
+        geo.single++
+        error({ code: 1, message: 'denied' })
+      },
+    },
+  })
+  window.__emit = (points, accuracy = 5, offset = 0) => {
+    let t = Date.now() + offset
+    for (const [lat, lon] of points)
+      for (const w of [...geo.watches.values()]) w.success({ coords: { latitude: lat, longitude: lon, accuracy }, timestamp: t++ * 1 + 0 })
+  }
+  window.__deny = () => {
+    for (const w of [...geo.watches.values()]) w.error({ code: 1, message: 'denied' })
+  }
+  window.__spoken = []
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    value: {
+      getVoices: () => [{ name: 'Cloud voice', lang: 'en-GB', localService: false }],
+      speak: (u) => window.__spoken.push(u.text),
+      cancel() {},
+    },
+  })
+}
+
+const browser = await chromium.launch()
+let failures = 0
+const errors = []
+try {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce' })
+  await context.addInitScript(devices)
+  const calls = []
+  const unexpected = []
+  let trafficBody = () => bulletin(Date.now() - 60000)
+  let offline = false
+  let rerouted = null
+  await context.route('**/*', async (route) => {
+    const req = route.request()
+    const url = req.url()
+    if (offline) return route.abort('internetdisconnected')
+    if (url.startsWith(server.site) && !url.startsWith(service)) return route.continue()
+    const headers = await req.allHeaders()
+    const entry = { url: url.slice(service.length), method: req.method(), body: req.postData(), referer: headers.referer, cookie: headers.cookie }
+    if (url === service + 'api/route' && req.method() === 'POST') {
+      calls.push(entry)
+      const [from] = JSON.parse(entry.body).locations
+      // A router snaps a new start to the road; rejoin the first drive.
+      if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+        rerouted = trip(
+          [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+          [
+            { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+            { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+            { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+            { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+            { type: 4, text: 'You have arrived at your destination.' },
+          ],
+        )
+        return route.fulfill({ json: { trip: rerouted.trip } })
+      }
+      return route.fulfill({ json: response })
+    }
+    if (url === service + 'traffic/wales-v1.json' && req.method() === 'GET') {
+      calls.push(entry)
+      return route.fulfill({ json: trafficBody() })
+    }
+    if (url === service + 'postal/CF.json.gz' && req.method() === 'GET') {
+      calls.push(entry)
+      return route.fulfill({ body: pack, contentType: 'application/gzip' })
+    }
+    unexpected.push(url)
+    return route.abort()
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => m.type() === 'error' && !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(m.text()) && errors.push(m.text()))
+  const $ = (id) => page.locator('#' + id)
+  const consent = async (answer) => {
+    await $('consent').waitFor({ state: 'visible' })
+    await page.locator('#consent button[value=' + answer + ']').click()
+    await $('consent').waitFor({ state: 'hidden' })
+  }
+  const count = (path) => calls.filter((c) => c.url === path).length
+
+  await page.goto(server.site)
+  await page.waitForSelector('body[data-ready=true]')
+  assert.equal(calls.length, 0, 'Nothing is requested from the service on load')
+
+  // Destination by postcode: only the area letters leave the device.
+  await $('to').fill('CF99 1SN')
+  await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
+  await consent('no')
+  assert.equal(count('postal/CF.json.gz'), 0, 'Refusing sends nothing')
+  await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
+  await consent('yes')
+  await page.waitForFunction(() => document.getElementById('to').value === 'CF99 1SN, Cardiff')
+  assert.equal(count('postal/CF.json.gz'), 1)
+
+  // Start from the local directory; declining location reads no position.
+  await $('here').click()
+  await consent('no')
+  assert.equal(await page.evaluate(() => window.__geo.single), 0, 'Declined location is never read')
+  await $('from').fill('Cardiff')
+  await page.locator('#from-results button', { hasText: 'Cardiff, GB' }).first().click()
+  assert.equal(calls.length, 1, 'Town search stays on the device')
+
+  // Routes need explicit consent; refusal sends nothing.
+  await $('find').click()
+  await consent('no')
+  assert.equal(count('api/route'), 0)
+  await $('find').click()
+  await consent('yes')
+  await $('routes').waitFor({ state: 'visible' })
+  assert.equal(count('api/route'), 1)
+  const sent = calls.find((c) => c.url === 'api/route')
+  const body = JSON.parse(sent.body)
+  assert.ok(!sent.referer && !sent.cookie, 'No referrer or cookie')
+  assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
+  assert.equal(body.costing, 'auto')
+  assert.equal(body.alternates, 2)
+  const options = page.locator('#route-list .route')
+  assert.equal(await options.count(), 2)
+  assert.match(await options.nth(0).textContent(), /Fastest/)
+  assert.match(await options.nth(0).textContent(), /No tolls/)
+  assert.match(await options.nth(1).textContent(), /Toll/)
+  await options.nth(1).click()
+  await options.nth(0).click()
+  assert.equal(calls.length, 2, 'Comparing loaded routes sends nothing')
+  assert.match(await $('step-list').textContent(), /Turn right onto Westgate Street/)
+
+  // Traffic: refusal sends nothing; consent fetches one shared file.
+  await $('check-traffic').click()
+  await consent('no')
+  assert.equal(count('traffic/wales-v1.json'), 0)
+  await $('check-traffic').click()
+  await consent('yes')
+  await page.locator('#route-list .route', { hasText: 'report nearby' }).first().waitFor()
+  assert.match(await options.nth(0).textContent(), /1 report nearby/)
+  assert.match(await options.nth(1).textContent(), /No reports nearby/)
+  assert.match(await $('alerts').textContent(), /Bute Street: lane closed/)
+  assert.match(await $('traffic-note').textContent(), /Traffic Wales © Crown copyright/)
+  assert.equal(count('traffic/wales-v1.json'), 1)
+  // A snapshot past its lifetime is rejected outright.
+  trafficBody = () => bulletin(Date.now() - 21 * 60000)
+  await $('check-traffic').click()
+  await page.locator('#traffic-note', { hasText: 'No current Welsh reports' }).waitFor()
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
+  // A current snapshot expires on the device without another request.
+  trafficBody = () => bulletin(Date.now() - 20 * 60000 + 3000)
+  await $('check-traffic').click()
+  await page.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
+  await page.locator('#traffic-note', { hasText: 'expired' }).waitFor({ timeout: 10000 })
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
+  assert.equal(count('traffic/wales-v1.json'), 3)
+  console.log('Search, consent, route comparison and Welsh reports passed')
+
+  // Save the chosen journey for offline use.
+  await $('save').click()
+  await consent('yes')
+  await page.locator('#routes-status', { hasText: 'Saved on this device' }).waitFor()
+
+  // Follow it. Location starts only now, and only on the device.
+  await $('start').click()
+  await consent('yes')
+  await $('guide').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => window.__geo.starts === 1)
+  const before = calls.length
+  const route = paths[0]
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 300)])
+  assert.match(await $('turn-text').textContent(), /Westgate Street|Bute Street/)
+  assert.match(await $('eta').textContent(), /Arrive about \d\d:\d\d/)
+  assert.match(await $('left').textContent(), /left$/)
+  // Voice: a cloud voice is never used.
+  await $('voice').click()
+  assert.equal(await $('voice').textContent(), 'No offline voice')
+  // A missed turn: off the route long enough to report it.
+  const [lat, lon] = along(route, 300, 300)[0]
+  const away = Array.from({ length: 6 }, (_, k) => [lat, lon + (250 + k * 10) / 69000])
+  for (let k = 0; k < away.length; k++) await page.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[away[k]], k * 1000])
+  await page.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  assert.match(await $('turn-text').textContent(), /Head (west|north-west|south-west) to rejoin/)
+  assert.ok(await $('reroute').isVisible())
+  assert.equal(calls.length, before, 'Following and deviation send nothing')
+  // A new route is a separate choice.
+  await $('reroute').click()
+  await consent('no')
+  assert.equal(calls.length, before)
+  await $('reroute').click()
+  await consent('yes')
+  await page.locator('#guide-status', { hasText: 'New route ready' }).waitFor()
+  assert.equal(calls.length, before + 1)
+  const reroute = JSON.parse(calls.at(-1).body)
+  assert.deepEqual(Object.keys(reroute.locations[0]).sort(), ['lat', 'lon'])
+  assert.ok(Math.abs(reroute.locations[0].lon - away.at(-1)[1]) < 1e-9, 'Reroute starts from the last fix')
+  // Follow the new route to the end.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(rerouted.path, 0, Infinity, 25)])
+  const end = rerouted.path.at(-1)
+  await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
+  await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
+  assert.deepEqual(geo, { live: 0, cleared: 1 }, 'Arrival stops location')
+  assert.equal(calls.length, before + 1)
+  await $('stop').click()
+  await $('routes').waitFor({ state: 'visible' })
+  console.log('Guidance, deviation, opt-in reroute, arrival and location stop passed')
+
+  // Denied permission keeps the directions usable.
+  await $('start').click()
+  await $('guide').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => window.__geo.starts === 2)
+  await page.evaluate(() => window.__deny())
+  await page.locator('#guide-status', { hasText: 'permission denied' }).waitFor()
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 0)
+  await $('stop').click()
+
+  // Cold restart without a connection: the saved journey still guides.
+  offline = true
+  await context.setOffline(true)
+  await page.reload()
+  await page.waitForSelector('body[data-ready=true]')
+  await $('saved').waitFor({ state: 'visible' })
+  assert.match(await $('saved-name').textContent(), /Senedd|CF99/)
+  await $('open-saved').click()
+  await $('routes').waitFor({ state: 'visible' })
+  assert.match(await $('step-list').textContent(), /Westgate Street/)
+  await $('start').click()
+  await consent('yes')
+  await page.waitForFunction(() => window.__geo.starts === 1)
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 900, 30)])
+  assert.match(await $('turn-text').textContent(), /onto/)
+  assert.match(await $('left').textContent(), /left$/)
+  await $('stop').click()
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 0, 'Stop clears the watch')
+  // Finding a new route explains that it needs a connection.
+  await $('back').click()
+  await $('to').fill('51.4643, -3.1631')
+  await page.locator('#to-results button').first().click()
+  await $('from').fill('51.4821, -3.1811')
+  await page.locator('#from-results button').first().click()
+  await $('find').click()
+  await consent('yes')
+  await page.locator('#status', { hasText: 'offline' }).waitFor()
+  await context.setOffline(false)
+  offline = false
+  console.log('Offline cold restart, saved guidance and offline routing notice passed')
+
+  // Deleting the saved journey removes it from the device.
+  await $('forget-saved').click()
+  await $('saved').waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(async () => (await caches.keys()).includes('navigation-journey-v1')), false)
+
+  assert.deepEqual(unexpected, [], 'Only the ForgeSworn service paths were contacted')
+  assert.ok(!calls.some((c) => /CF99\s*1SN/i.test(decodeURIComponent(c.url) + (c.body ?? ''))), 'The full postcode never left the device')
+  assert.deepEqual(errors, [])
+  console.log(calls.length, 'service requests in total, all after consent:', [...new Set(calls.map((c) => c.url))].join(', '))
+  await context.close()
+
+  // Layout in other shapes: no sideways scrolling and large touch targets.
+  for (const [width, height] of [[320, 640], [844, 390], [1280, 800]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+    await ctx.addInitScript(devices)
+    await ctx.route(service + 'api/route', (r) => r.fulfill({ json: response }))
+    const p = await ctx.newPage()
+    await p.goto(server.site)
+    await p.waitForSelector('body[data-ready=true]')
+    await p.fill('#to', '51.4643, -3.1631')
+    await p.locator('#to-results button').first().click()
+    await p.fill('#from', '51.4821, -3.1811')
+    await p.locator('#from-results button').first().click()
+    await p.click('#find')
+    await p.locator('#consent button[value=yes]').click()
+    await p.locator('#routes').waitFor({ state: 'visible' })
+    const layout = await p.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth - innerWidth,
+      small: [...document.querySelectorAll('#routes button')].filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.id || b.textContent),
+      map: document.getElementById('canvas').getBoundingClientRect().height,
+    }))
+    assert.ok(layout.overflow <= 0, width + 'x' + height + ' scrolls sideways')
+    assert.deepEqual(layout.small, [], width + 'x' + height + ' small targets')
+    assert.ok(layout.map > 150, width + 'x' + height + ' map too small: ' + layout.map)
+    if (process.env.CAPTURE) await p.screenshot({ path: process.env.CAPTURE + '/routes-' + width + 'x' + height + '.png' })
+    await ctx.close()
+    console.log(width + 'x' + height, 'layout passed')
+  }
+} catch (e) {
+  failures++
+  console.error(e)
+  console.error('Page errors:', errors)
+} finally {
+  await browser.close()
+  await server.close()
+}
+process.exit(failures ? 1 : 0)
