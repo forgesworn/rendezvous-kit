@@ -100,8 +100,41 @@ final class Trip {
         work.async { plan?.close() }
     }
 
+    /// The route being followed, the last fresh position while following, and
+    /// whether this guidance has taken a new route.
+    var journey: String?
+    var lastFix: (lat: Double, lon: Double)?
+    var rerouted = false
+
+    /// The request for a new route from the last position to this route's end,
+    /// by the same mode and avoiding the same roads; nil without a position to
+    /// start from. Asked for every time, and never sent unasked.
+    func rerouteRequest() -> String? {
+        guard following, let here = lastFix, let journey,
+              let made = try? JSONSerialization.jsonObject(with: Data(journey.utf8)) as? [String: Any],
+              let path = made["path"] as? [[Double]], let end = path.last, end.count >= 2,
+              let mode = made["mode"] as? String else { return nil }
+        var request: [String: Any] = ["from": ["lat": here.lat, "lon": here.lon], "to": ["lat": end[0], "lon": end[1]], "mode": mode]
+        if let avoid = made["avoid"] as? [String], !avoid.isEmpty { request["avoid"] = avoid }
+        guard let data = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Ask the service for `request` and return its fastest route as a journey named `name`.
+    static func newRoute(_ request: String, name: String) async throws -> String {
+        let body = NavCore.routeRequest(request)
+        _ = try parsed(body)
+        let bytes = try await Service.request("api/route", body: body, limit: 16 << 20, timeout: 30)
+        let plan = try NavCore.plan(request: request, response: String(decoding: bytes, as: UTF8.self))
+        defer { plan.close() }
+        return try plan.journey(0, name: name)
+    }
+
     func stopGuidance() {
         following = false
+        journey = nil
+        lastFix = nil
+        rerouted = false
         locator.stop()
         locator.background(false)
         let session = self.session
