@@ -138,12 +138,16 @@ enum Service {
     }
 }
 
-/// Undo gzip when a static host serves the stored file as-is, within `limit` bytes.
+/// Undo gzip when a static host serves the stored file as-is, within `limit`
+/// bytes. One member only, checked against the length and CRC-32 in the last
+/// eight bytes: the app's own files are single members, so a second member or
+/// trailing bytes fail that check and count as damaged.
 func gunzip(_ data: Data, limit: Int = 32 << 20) throws -> Data {
     let bytes = [UInt8](data)
     guard bytes.count >= 18, bytes[0] == 0x1f, bytes[1] == 0x8b else { return data }
     let damaged = Service.Failed(message: "Damaged compressed data")
-    guard bytes[2] == 8 else { throw damaged }
+    // Deflate only, and no reserved flag bits.
+    guard bytes[2] == 8, bytes[3] & 0xE0 == 0 else { throw damaged }
     let flags = bytes[3]
     var at = 10
     func skipText() throws {
@@ -159,7 +163,6 @@ func gunzip(_ data: Data, limit: Int = 32 << 20) throws -> Data {
     if flags & 16 != 0 { try skipText() }
     if flags & 2 != 0 { at += 2 }
     guard at < bytes.count - 8 else { throw damaged }
-    let deflated = Array(bytes[at..<(bytes.count - 8)])
 
     // Apple's ZLIB stream is raw DEFLATE, the body of a gzip member.
     let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
@@ -170,20 +173,46 @@ func gunzip(_ data: Data, limit: Int = 32 << 20) throws -> Data {
     let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
     defer { buffer.deallocate() }
     var out = Data()
-    try deflated.withUnsafeBufferPointer { source in
-        stream.pointee.src_ptr = source.baseAddress!
-        stream.pointee.src_size = source.count
+    try bytes.withUnsafeBufferPointer { all in
+        stream.pointee.src_ptr = all.baseAddress! + at
+        stream.pointee.src_size = all.count - 8 - at
         var status: compression_status
         repeat {
+            let before = stream.pointee.src_size
             stream.pointee.dst_ptr = buffer
             stream.pointee.dst_size = size
             status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
             guard status != COMPRESSION_STATUS_ERROR else { throw damaged }
-            out.append(buffer, count: size - stream.pointee.dst_size)
+            let made = size - stream.pointee.dst_size
+            // Truncated input must not spin: no output and no input used is the end of it.
+            guard status == COMPRESSION_STATUS_END || made > 0 || stream.pointee.src_size < before else { throw damaged }
+            out.append(buffer, count: made)
             guard out.count <= limit else { throw Service.Failed(message: "Unpacked data too large") }
         } while status == COMPRESSION_STATUS_OK
     }
+    // The trailer: CRC-32 and length, little-endian.
+    let trailer = bytes.suffix(8).map(UInt32.init)
+    let crc = trailer[0] | trailer[1] << 8 | trailer[2] << 16 | trailer[3] << 24
+    let length = trailer[4] | trailer[5] << 8 | trailer[6] << 16 | trailer[7] << 24
+    guard length == UInt32(truncatingIfNeeded: out.count), crc == crc32(out) else { throw damaged }
     return out
+}
+
+/// CRC-32 as gzip uses it (IEEE 802.3, reflected).
+private let crcTable: [UInt32] = (0..<256).map { n in
+    var c = UInt32(n)
+    for _ in 0..<8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
+    return c
+}
+
+func crc32(_ data: Data) -> UInt32 {
+    var c: UInt32 = 0xFFFF_FFFF
+    crcTable.withUnsafeBufferPointer { table in
+        data.withUnsafeBytes { raw in
+            for byte in raw.bindMemory(to: UInt8.self) { c = table[Int((c ^ UInt32(byte)) & 0xFF)] ^ (c >> 8) }
+        }
+    }
+    return c ^ 0xFFFF_FFFF
 }
 
 /// Parse the core's JSON, turning its `{"error": ...}` into an error, as web/core.js does.
