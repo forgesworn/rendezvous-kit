@@ -116,7 +116,9 @@ if (gallery) writeFileSync(galleryFile, JSON.stringify(galleryFixtures()))
 else if (existsSync(galleryFile)) renameSync(galleryFile, join(homedir(), '.Trash', 'gallery-' + Date.now() + '.json'))
 run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
 run(join(tools, 'aapt2'), ['link', '-o', join(out, 'unsigned.apk'), '-I', androidJar, '--manifest', join(app, 'AndroidManifest.xml'),
-  '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35', join(out, 'res.zip')])
+  '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35',
+  // The check's own build is debuggable, so run-as can read the app's private folders; no other build is.
+  ...(check ? ['--debug-mode'] : []), join(out, 'res.zip')])
 const sources = [resolve(here, 'native/kotlin/NavCore.kt'), ...readdirSync(join(app, 'src/dev/forgesworn/navigation/app')).map((f) => join(app, 'src/dev/forgesworn/navigation/app', f)), join(out, 'gen/Config.kt')]
 run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
 // Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
@@ -172,6 +174,18 @@ async function tap(node) {
   const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number)
   await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
 }
+/** Scroll the screen up until [test] is on it. */
+async function scrolled(test, what) {
+  for (let i = 0; i < 8; i++) {
+    const hit = (await screen()).find(test)
+    if (hit) return hit
+    await adb('shell', 'input', 'swipe', '540', '1500', '540', '700', '300')
+  }
+  return waitFor(test, what, 3000)
+}
+// The saved route's file in the app's private no-backup folder, read as the app itself, or null.
+const savedFile = () => adb('shell', 'run-as', PACKAGE, 'cat', 'no_backup/saved-journey.json').then((t) => t, () => null)
+const listed = (dir) => adb('shell', 'run-as', PACKAGE, 'ls', dir).then((t) => t.trim().split(/\s+/).filter(Boolean), () => [])
 const service_calls = () => calls.filter((c) => c.path.startsWith('/rendezvous/'))
 // The app's location requests, from the location service's event log: the
 // ones still open, keyed by provider and listener, and every provider it
@@ -226,7 +240,7 @@ const night = async (on) => {
 async function runGallery() {
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,consent-route,consent-follow,consent-postcode,consent-location,routes-1,routes-2,routes-3,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-save,routes-1,routes-2,routes-3,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -302,7 +316,7 @@ async function runGallery() {
                   const cut = y1 <= 0 || x1 <= 0 || y2 >= shape[1] || x2 >= shape[0] || Math.abs(y2 - imeTop) <= 2
                   if (scale === '1.0' && (w < 47.5 || h < 47.5)) (cut ? clipped : targets).push(`${what} ${w.toFixed(0)}x${h.toFixed(0)} dp`)
                   // Only controls pinned in place must clear the navigation bar; a list scrolls clear of it.
-                  const pinned = /^(Start|Stop|Done)$/.test(n.text ?? '') || n['content-desc'] === 'Back' || /android:id\/button\d/.test(n['resource-id'] ?? '')
+                  const pinned = /^(Start|Stop|Done|Save for offline)$/.test(n.text ?? '') || n['content-desc'] === 'Back' || /android:id\/button\d/.test(n['resource-id'] ?? '')
                   if (pinned && frame && Math.min(x2, frame[2]) > Math.max(x1, frame[0]) && Math.min(y2, frame[3]) > Math.max(y1, frame[1]))
                     covered.push(`${state} ${orient} ${mode} ${scale} ${device}: ${n.class} "${n.text || n['content-desc']}" ${n.bounds} meets the navigation bar [${frame}]`)
                 }
@@ -405,6 +419,39 @@ try {
   await shot('3-routes')
   pass('the routes arrive on a screen rebuilt while they were requested, in light and dark')
   pass('one route request after consent, carrying only the two points, and every header is a fixed value')
+
+  // Saving is asked about every time. Refusing writes nothing and sends nothing;
+  // a save lands in the app's no-backup folder, and saving again says what it replaces.
+  // The destination was typed as coordinates, so that is its name.
+  const dest = '51.46430, -3.16310'
+  const beforeSave = calls.length
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent')
+  assert.ok(!(await screen()).some(withText('Replaces')), 'Nothing is replaced when nothing is saved')
+  await shot('3-consent-save')
+  await tap(await waitFor(isNo, 'Not now'))
+  await sleep(800)
+  assert.equal(await savedFile(), null, 'Refusing the save writes nothing')
+  assert.deepEqual(await listed('no_backup'), [], 'No file at all in the no-backup folder')
+  assert.equal(calls.length, beforeSave, 'Refusing the save sends nothing')
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline, again'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent, asked again')
+  assert.equal(await savedFile(), null, 'Nothing is written while the question is open')
+  await tap(await waitFor(isYes, 'Save'))
+  await waitFor(containing('Saved on this device. Open it from the start screen'), 'the saved status')
+  const kept = JSON.parse(await savedFile())
+  assert.equal(JSON.parse(kept.journey).name, `${dest}`, 'The file holds the chosen route, with its name')
+  assert.ok(Number.isFinite(kept.savedAt))
+  assert.deepEqual(await listed('no_backup'), ['saved-journey.json'], 'The route is in the no-backup folder, and only it')
+  assert.ok(!(await listed('files')).includes('saved-journey.json'), 'Not in the backed-up files folder')
+  assert.equal(calls.length, beforeSave, 'Saving sends nothing')
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline, a third time'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent, asked every time')
+  await waitFor(withText('Replaces'), 'the Replaces fact')
+  await waitFor(withText(`Your saved route to ${dest}`), 'what it replaces')
+  await shot('3-consent-save-replaces')
+  await tap(await waitFor(isNo, 'Not now, keeping the saved route'))
+  pass('saving asks every time; refusing writes and sends nothing; the file lands in no_backup; a second save names what it replaces')
 
   // Guidance asks for consent, then for location, and follows the drive.
   await tap(await waitFor(withText('Start'), 'Start'))
@@ -614,6 +661,52 @@ try {
   assert.deepEqual(service_calls().map((c) => c.path), Array(3).fill('/rendezvous/api/route'), 'Following sent nothing')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
   pass('following sent nothing; the only requests were the routes and the two new routes asked for')
+
+  // The saved route, on a cold start with the service unreachable: nothing is asked
+  // of the network, it opens, Start guides it, and Delete asks first.
+  await adb('reverse', '--remove', 'tcp:' + port)
+  const offlineCalls = calls.length
+  await adb('shell', 'am', 'force-stop', PACKAGE)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(withText('Find routes'), 'the plan screen after a cold start')
+  await scrolled(withText('Saved route'), 'the saved route card')
+  await scrolled(containing(`${dest}`), 'the saved route name')
+  await scrolled((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open')
+  await shot('7-plan-saved')
+  assert.equal(calls.length, offlineCalls, 'Launching with a saved route asks nothing of the network')
+  await tap(await waitFor((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open'))
+  await waitFor(withText(`Saved route to ${dest}`), 'the saved route opened')
+  await waitFor(withText('Saved on this device'), 'the saved card')
+  assert.ok(!(await screen()).some(withText('Save for offline')), 'A saved route is not saved again')
+  await shot('7-routes-saved')
+  await tap(await waitFor(withText('Start'), 'Start on the saved route'))
+  await waitFor(withText('Follow with your location'), 'the guidance consent, asked in the new visit')
+  await tap(await waitFor(isYes, 'Start guidance'))
+  await waitFor(containing('Waiting for your position'), 'guidance on the saved route')
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(startsWith('Turn right onto Westgate Street'), 'the saved route followed offline')
+  await tap(await waitFor(withText('Stop'), 'Stop'))
+  await waitFor(containing('Guidance stopped. Location is off.'), 'back on the saved route')
+  assert.equal(calls.length, offlineCalls, 'Opening and following the saved route sent nothing')
+  pass('a saved route opens on a cold start with the service unreachable, and Start guides it')
+  await tap(await waitFor(withBack, 'Back'))
+  await tap(await scrolled((n) => n['content-desc'] === 'Delete saved route', 'Delete'))
+  await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation')
+  await waitFor(withText(`The route to ${dest} is removed from this device.`), 'what Delete removes')
+  await shot('7-delete-confirm')
+  await tap(await waitFor((n) => n['resource-id'] === 'android:id/button2' && n.text?.toLowerCase() === 'cancel', 'Cancel'))
+  await sleep(600)
+  assert.ok(await savedFile(), 'Cancel keeps the file')
+  await tap(await scrolled((n) => n['content-desc'] === 'Delete saved route', 'Delete, again'))
+  await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation, again')
+  await tap(await waitFor((n) => n['resource-id'] === 'android:id/button1' && n.text?.toLowerCase() === 'delete', 'Delete'))
+  await scrolled(containing('Saved route deleted from this device.'), 'the deletion status')
+  assert.equal(await savedFile(), null, 'Delete removes the file')
+  assert.deepEqual(await listed('no_backup'), [], 'Nothing is left in the no-backup folder')
+  assert.ok(!(await screen()).some(withText('Saved route')), 'The card is gone')
+  assert.equal(calls.length, offlineCalls, 'Deleting sends nothing')
+  pass('Delete asks first: Cancel keeps the file, Delete removes it')
+  await adb('reverse', 'tcp:' + port, 'tcp:' + port)
   if (gallery) await runGallery()
   console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
 } finally {

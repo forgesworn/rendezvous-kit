@@ -19,6 +19,11 @@ object Gallery {
         val senedd = data.getJSONObject("places").getJSONObject("senedd")
         v.mode = "drive"
         v.allowed.clear()
+        // Every state starts with no saved route, so one state's card never shows in another.
+        Saved.forget(screen)
+        v.offline = false
+        v.planStatus = ""
+        v.refreshSaved()
 
         fun plan(key: String, to: String = names.getString("to")) {
             val route = data.getJSONObject("routes").getJSONObject(key)
@@ -41,6 +46,15 @@ object Gallery {
             }
         }
 
+        /** A route saved from the fixture plan, as the Save button would, and the plan closed again. */
+        fun saved(offline: Boolean = false) {
+            plan("routes-2")
+            Saved.write(screen, v.plan!!.journey(0, names.getString("to")))
+            v.closePlan()
+            v.offline = offline
+            v.refreshSaved()
+        }
+
         when (state) {
             "plan" -> {}
             "plan-matches" -> { v.toText = "Card"; v.fromText = ""; screen.typeInto("to") }
@@ -50,6 +64,11 @@ object Gallery {
             "consent-postcode" -> screen.showConsentFromGallery("postcode", "CF")
             "consent-location" -> screen.showConsentFromGallery("location", null)
             "consent-reroute" -> screen.showConsentFromGallery("reroute", null)
+            "plan-saved" -> saved()
+            "plan-offline-saved" -> saved(offline = true)
+            "consent-save" -> { saved(); plan("routes-2"); screen.showConsentFromGallery("save", v.saved?.name) }
+            "routes-saved" -> { saved(); v.openSaved() }
+            "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))

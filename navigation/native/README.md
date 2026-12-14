@@ -76,7 +76,7 @@ Steps 5 to 10 read the system's location log, counting every request this instal
 
 The check sees what reaches the mocked service and what the system's location log records; it does not watch the emulator's other network traffic. Removing the stop on arrival, or letting a rebuild restart location after arrival, makes it fail. It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
 
-Not yet: a base map (the route is drawn on a plain canvas), traffic reports, saving a route for offline use, checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
+Not yet: a base map (the route is drawn on a plain canvas), traffic reports, checking the postcode path and the voice on a device, TalkBack, store packaging and signing, and any physical phone.
 
 ## iOS app
 
