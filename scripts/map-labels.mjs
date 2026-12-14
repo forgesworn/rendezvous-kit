@@ -21,6 +21,18 @@ try {
         outside.push(r.url())
     })
     await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'geolocation', {
+        value: {
+          watchPosition(fn) {
+            window.fix = () =>
+              fn({ coords: { latitude: 53.9925, longitude: -1.54, accuracy: 5 }, timestamp: Date.now() })
+            return 1
+          },
+          clearWatch() {
+            window.fix = undefined
+          },
+        },
+      })
       const paint = CanvasRenderingContext2D.prototype.fillText
       window.names = []
       CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
@@ -86,6 +98,23 @@ try {
     const streets = await page.evaluate(() => window.names.filter((n) => n.id === 'guide-overview'))
     assert.ok(streets.every((n) => Math.abs(n.angle) <= Math.PI / 2 + 1e-6))
     assert.ok(streets.some((n) => /Road|Street|Parade|Way|Place|Avenue|Square|Station|Terrace/.test(n.text)))
+    await page.locator('#guide-start').click()
+    await page.locator('#consent [value=yes]').click()
+    await page.waitForFunction(() => window.fix !== undefined)
+    await page.evaluate(() => {
+      window.names = []
+      window.fix()
+    })
+    await page.waitForFunction(() =>
+      window.names.some((n) => n.id === 'guide-overview' && Math.abs(n.angle) > 0.01),
+    )
+    const turned = await page.evaluate(() => window.names.filter((n) => n.id === 'guide-overview'))
+    assert.ok(turned.every((n) => Math.abs(n.angle) <= Math.PI / 2 + 1e-6))
+    const north = await page
+      .locator('#guide-compass svg')
+      .evaluate((s) => new DOMMatrix(getComputedStyle(s).transform).b)
+    assert.ok(north < -0.93 && north > -0.99, String(north))
+    await shot('tilt')
     await page.locator('#guide-close').click()
     await page.locator('#guide').waitFor({ state: 'hidden' })
     await page.evaluate(() => {

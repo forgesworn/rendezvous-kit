@@ -7,9 +7,9 @@ const base = server.site
 let browser
 try {
   browser = await chromium.launch()
-  for (const width of [1280, 320, 393]) {
+  for (const width of [1280, 320, 740, 393]) {
     const context = await browser.newContext({
-      viewport: { width, height: 825 },
+      viewport: { width, height: width === 740 ? 360 : 825 },
       hasTouch: width < 500,
       reducedMotion: 'reduce',
     })
@@ -98,6 +98,12 @@ try {
     await click('guide-start')
     await page.locator('#consent [value=no]').click()
     assert.equal(await watches(), 0)
+    assert.ok(
+      await page
+        .locator('#guide-map .guide-past')
+        .evaluateAll((paths) => paths.every((p) => !p.getTotalLength())),
+      'No progress retained in preview',
+    )
     await click('guide-start')
     await page.locator('#consent [value=yes]').click()
     await page.waitForFunction(() => window.activeWatches.size === 1)
@@ -117,17 +123,107 @@ try {
         })
       }),
     )
+    const past = page.locator('#guide-map .guide-past')
+    assert.ok((await past.count()) > 0, 'Distinguish travelled road')
+    assert.ok(
+      await past.evaluateAll((lines) => {
+        const pin = document.querySelector('.my-position').getBoundingClientRect()
+        const dot = { x: pin.left + pin.width / 2, y: pin.top + pin.height / 2 }
+        return lines.some((path) => {
+          if (path.getTotalLength() < 20) return false
+          const at = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM())
+          return Math.hypot(at.x - dot.x, at.y - dot.y) < 2
+        })
+      }),
+      'The travelled stroke ends at the accepted route position',
+    )
     await shot('follow')
+    // The turn is east of the fix. Route up should put it above the
+    // traveller, with north to the left. Leave the planner map untouched.
+    const compass = el('guide-compass')
+    const position = () =>
+      page.evaluate(() => {
+        const rect = (s) => document.querySelector(s).getBoundingClientRect()
+        const dot = rect('.my-position')
+        const arrow = rect('.guide-arrow')
+        return {
+          dx: arrow.left + arrow.width / 2 - dot.left - dot.width / 2,
+          dy: arrow.top + arrow.height / 2 - dot.top - dot.height / 2,
+          above: dot.top - rect('#guide-banner').bottom,
+          below: rect('#guide-maptools').top - dot.bottom,
+        }
+      })
+    assert.ok(await compass.isVisible(), 'Missing orientation control')
+    assert.equal(await compass.getAttribute('aria-pressed'), 'true')
+    const facing = await position()
+    assert.ok(facing.dy < -40 && facing.dx < 0, JSON.stringify(facing))
+    assert.ok(facing.above > facing.below && facing.below > 0, JSON.stringify(facing))
+    await compass.click()
+    assert.equal(await compass.getAttribute('aria-pressed'), 'false')
+    const north = await position()
+    assert.ok(north.dx > 40 && north.dy < 0, JSON.stringify(north))
+    await shot('north')
+    await fix(51.513, -0.1279)
+    assert.ok((await position()).dx > 40)
+    await compass.click()
+    await click('guide-fit')
+    assert.ok(await compass.isHidden())
+    await fix(51.513, -0.1278)
+    assert.ok(await el('guide-centre').isVisible())
+    await click('guide-centre')
+    assert.ok((await position()).dy < -40)
+    assert.equal(await compass.getAttribute('aria-pressed'), 'true')
+    await page.locator('#guide-map .leaflet-control-zoom-out').click()
+    assert.ok(await el('guide-centre').isVisible(), 'Allow a manual zoom to persist')
+    const size = await position()
+    await fix(51.513, -0.1278)
+    assert.deepEqual(await position(), size)
+    assert.ok(
+      await page.evaluate(() => {
+        const tools = document.querySelector('#guide-maptools').getBoundingClientRect()
+        const zoom = document.querySelector('#guide-map .leaflet-control-zoom').getBoundingClientRect()
+        return tools.right < zoom.left
+      }),
+      'Map controls must not overlap',
+    )
+    assert.ok(
+      await page.evaluate(() => {
+        const pin = document.querySelector('.my-position').getBoundingClientRect()
+        return [...document.querySelectorAll('.guide-street')].every((el) => {
+          const label = el.getBoundingClientRect()
+          return (
+            label.right < pin.left - 6 ||
+            label.left > pin.right + 6 ||
+            label.bottom < pin.top - 6 ||
+            label.top > pin.bottom + 6
+          )
+        })
+      }),
+      'Street names should leave the position marker clear',
+    )
+    await shot('free')
+    await click('guide-centre')
+    assert.ok((await position()).dy < size.dy * 1.5)
+    await fix(51.513, -0.1278, 35)
+    assert.ok(await compass.isHidden(), 'Avoid rotation when position quality falls')
     await fix(51.515, -0.126, 120)
     assert.match(await el('guide-status').innerText(), /accuracy/i)
+    assert.ok(await compass.isHidden())
     await fix(51.516, -0.13)
     assert.match(await el('guide-status').innerText(), /off route/i)
+    assert.ok(await compass.isHidden())
     await fix(51.514, -0.126)
     assert.match(await el('guide-turn').innerText(), width === 393 ? /route ends/i : /arriv/i)
     assert.deepEqual(await page.evaluate(() => window._map.getCenter()), origin)
     assert.equal(contacts.length, initial)
     await click('guide-stop')
     assert.equal(await watches(), 0)
+    assert.ok(
+      await page
+        .locator('#guide-map .guide-past')
+        .evaluateAll((paths) => paths.every((p) => !p.getTotalLength())),
+      'No progress retained in preview',
+    )
     await click('guide-start')
     await page.locator('#consent [value=yes]').click()
     await page.waitForFunction(() => window.activeWatches.size === 1)
@@ -230,9 +326,19 @@ try {
       await page.evaluate(() => window.utterances.filter((t) => t.includes('Turn left')).length),
       1,
     )
+    // The second arm runs in the opposite direction. A held fix must not
+    // flip the camera. A confirmed return should turn it right round.
+    const dial = () => compass.locator('svg').evaluate((s) => new DOMMatrix(getComputedStyle(s).transform).b)
+    assert.ok((await dial()) < -0.98)
+    await move(245, 14)
+    assert.ok((await dial()) < -0.98)
+    await move(230, 14)
+    assert.ok((await dial()) > 0.98)
+    await shot('return')
     await close()
     await begin(false)
     await move(70, 0)
+    assert.ok(await compass.isVisible(), 'Route up must also work offline')
     assert.match(await el('guide-turn').innerText(), /Turn left.*4 m.*Take the path.*5 m.*Turn right/s)
     assert.match(
       await page.evaluate(() => window.utterances.at(-1)),

@@ -19,6 +19,13 @@ path[1][0] = 41
 close(track.lengthMetres, 333.585, 0.01)
 close(track.distanceAt(2), 222.39, 0.01)
 const mid = track.locate(0.0001, -180)
+assert.deepEqual(track.pointAt(-12), [0, 179.999])
+assert.deepEqual(track.pointAt(1e6), [0.001, -179.999])
+assert.deepEqual(track.pointAt(track.distanceAt(2)), [0, -179.999])
+close(Math.abs(track.pointAt(mid.metres)[1]), 180)
+close(track.pointAt(mid.metres / 2)[1], 179.9995)
+assert.throws(() => track.pointAt(NaN))
+assert.throws(() => track.pointAt(Infinity))
 assert.equal(mid.index, 1)
 close(mid.metres, 111.195, 0.01)
 close(mid.offsetMetres, 11.1195, 0.001)
@@ -90,6 +97,8 @@ function compare(points, queries) {
   for (const [lat, lon, previous, accuracy] of queries) {
     input.push([lat, lon, previous ?? '-', accuracy].join(' '))
     const m = road.locate(lat, lon, previous, accuracy)
+    const ahead = road.pointAt(m.metres + 17)
+    const behind = road.pointAt(m.metres - 6)
     expected.push([
       m.index,
       ...m.point,
@@ -98,6 +107,8 @@ function compare(points, queries) {
       m.remainingMetres,
       road.distanceAt(m.index),
       road.lengthMetres,
+      ...ahead,
+      ...behind,
     ])
   }
 }
@@ -159,6 +170,6 @@ assert.equal(rows.length, expected.length)
 for (const [i, row] of rows.entries()) {
   assert.equal(row.length, expected[i].length)
   assert.equal(row[0], expected[i][0])
-  for (let k = 1; k < row.length; k++) close(row[k], expected[i][k], k <= 2 ? 1e-10 : 1e-6)
+  for (let k = 1; k < row.length; k++) close(row[k], expected[i][k], k <= 2 || k >= 8 ? 1e-10 : 1e-6)
 }
-console.log('JavaScript and Rust agree on', rows.length, 'road matches')
+console.log('JavaScript and Rust agree on', rows.length, 'road matches and route samples')

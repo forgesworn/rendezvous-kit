@@ -176,7 +176,21 @@ export function overview(map, file, night, id = 'overview') {
     canvas.style.height = size.y + 'px'
     const ctx = canvas.getContext('2d')
     ctx.scale(ratio, ratio)
-    const origin = map.getPixelOrigin().add(top)
+    // Inverse-project all four corners to find the visible tile range.
+    // Rotate only the paths. Names are placed upright in screen coordinates.
+    const rotation = map.options.crs.rotation
+    const pixel = map.getPixelOrigin().add(top)
+    const origin = rotation ? rotation.world(pixel.x, pixel.y) : pixel
+    const bounds = L.bounds([0, 0], [0, 0])
+    if (rotation) {
+      const width = rotation.world(size.x, 0)
+      const height = rotation.world(0, size.y)
+      bounds.extend(width).extend(height).extend(width.add(height))
+      ctx.save()
+      ctx.rotate(-rotation.angle)
+    } else bounds.extend(size)
+    const min = origin.add(bounds.min)
+    const max = origin.add(bounds.max)
     const dark = night()
     const [paper, water, park, block, road, edge, main] = dark
       ? ['#203828', '#123557', '#27573a', '#354a46', '#587168', '#1a3126', '#c69251']
@@ -189,8 +203,8 @@ export function overview(map, file, night, id = 'overview') {
       if (zoom < z - 2 || (z > 12 && !local && !along)) continue
       const world = 2 ** z,
         span = 256 * 2 ** (zoom - z)
-      for (let i = Math.floor(origin.x / span); i * span < origin.x + size.x; i++) {
-        for (let j = Math.floor(origin.y / span); j * span < origin.y + size.y; j++) {
+      for (let i = Math.floor(min.x / span); i * span < max.x; i++) {
+        for (let j = Math.floor(min.y / span); j * span < max.y; j++) {
           const key = [z, ((i % world) + world) % world, j].join('/')
           const square = (local && neighbourhood[key]) || (along && route.get(key))
           const tile = square || tiles[key]
@@ -243,6 +257,7 @@ export function overview(map, file, night, id = 'overview') {
         }
       }
     }
+    if (rotation) ctx.restore()
     if (id === 'overview') canvas.dataset.footpaths = String(walkingDetail(map, ctx, visible, zoom, dark))
     drawNames(ctx, map, top, visible, zoom, dark, (box, name, x, y) => {
       const pin = document.createElement('button')

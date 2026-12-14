@@ -144,6 +144,24 @@ body:has(#guide[open]) {
   color: var(--ink);
   padding: 5px 10px;
 }
+#guide #guide-compass:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px 10px;
+  font-size: 13px;
+}
+#guide #guide-centre:not([hidden]) ~ #guide-compass {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+#guide-centre:not([hidden]) ~ #guide-compass span {
+  display: none;
+}
+.guide-arrow svg {
+  rotate: var(--guide-rotation, 0rad);
+}
 .guide-credit {
   bottom: 0;
   left: 0;

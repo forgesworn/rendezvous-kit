@@ -305,6 +305,7 @@ export function prepareGuide({
         until: step === hi ? until : 0,
         minutes,
         remaining: track.lengthMetres - progress,
+        confirmed: accepted,
         pos,
       }
     },

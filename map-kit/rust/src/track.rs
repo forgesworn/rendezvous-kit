@@ -116,6 +116,29 @@ impl Track {
     pub fn distance_at(&self, index: usize) -> Option<f64> {
         self.vertices.get(index).map(|v| v.metres)
     }
+    /// Latitude and longitude at a distance in metres. Finite distances are
+    /// clamped to the track. Seek in O(log n) without allocating.
+    pub fn point_at(&self, metres: f64) -> Option<[f64; 2]> {
+        if !metres.is_finite() {
+            return None;
+        }
+        let d = metres.clamp(0., self.length_metres());
+        let i = if d == self.length_metres() {
+            self.vertices.len() - 1
+        } else {
+            self.vertices.partition_point(|v| v.metres < d)
+        };
+        let b = &self.vertices[i];
+        if b.metres == d {
+            return Some([b.lat, b.lon]);
+        }
+        let a = &self.vertices[i - 1];
+        let t = (d - a.metres) / (b.metres - a.metres);
+        Some([
+            a.lat + t * (b.lat - a.lat),
+            wrap(a.lon + t * wrap(b.lon - a.lon)),
+        ])
+    }
     /// Project a fix. Pass the last accepted distance for continuity and use
     /// zero accuracy to request the original four-metre continuity preference.
     pub fn locate(
@@ -195,6 +218,10 @@ fn validate() {
     assert!(Track::new(&[[0., 0.], [0., 181.]]).is_err());
     let track = Track::new(&[[0., 0.], [0., 1.]]).unwrap();
     assert_eq!(track.distance_at(2), None);
+    assert_eq!(track.point_at(f64::NAN), None);
+    assert_eq!(track.point_at(-1.), Some([0., 0.]));
+    assert_eq!(track.point_at(track.length_metres() / 2.), Some([0., 0.5]));
+    assert_eq!(track.point_at(1e7), Some([0., 1.]));
     assert!(track.locate([0., 0.], None, -1.).is_err());
     assert!(track.locate([0., 0.], Some(f64::NAN), 5.).is_err());
     assert!(track.locate([95., 0.], None, 5.).is_err());

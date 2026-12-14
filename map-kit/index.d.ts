@@ -55,6 +55,8 @@ export interface TrackPosition {
 export function prepareTrack(path: readonly (readonly [number, number])[]): {
   readonly lengthMetres: number
   distanceAt(index: number): number
+  /** Latitude and longitude at a distance in metres, clamped to the track. */
+  pointAt(metres: number): [number, number]
   /** Optional progress and reported accuracy in metres help resolve ambiguous fixes. */
   locate(lat: number, lon: number, previousMetres?: number, accuracy?: number): TrackPosition
 }

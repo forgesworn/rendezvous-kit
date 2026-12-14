@@ -44,10 +44,10 @@ export function areaNotice(count) {
 }
 
 /** Render the active areas on a local Leaflet layer without requesting any tiles. */
-export function drawAreas(layer, areas) {
+export function drawAreas(layer, areas, ring = L.circle) {
   for (const { lat, lon } of areas ?? []) {
     const point = [lat, lon]
-    L.circle(point, {
+    ring(point, {
       className: 'avoided-area',
       radius,
       interactive: false,
