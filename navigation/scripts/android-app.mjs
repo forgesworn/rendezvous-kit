@@ -9,8 +9,10 @@
 // --check installs the app on the device or emulator ANDROID_SERIAL names,
 // and only that one, then drives it with adb against a mocked service on
 // this machine: the journey from search to arrival, and the privacy
-// contract. It uninstalls the app afterwards. Use an emulator: the check
-// grants location and sends fake positions.
+// contract. It refuses a physical phone, since it grants location, sends fake
+// positions and changes the dark-mode setting; it puts that setting and the
+// location switch back, and uninstalls the app, afterwards. The check's APK
+// is kept apart from the normal one, as it calls the mocked service.
 import { execFile, execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -78,15 +80,16 @@ run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-
 // Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
 run(join(tools, 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', join(out, 'dex'), join(out, 'classes.jar')], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 256 << 20 })
 for (const abi of ['arm64-v8a', 'x86_64']) copyFileSync(resolve(here, 'native/build/android', abi, 'libnavjni.so'), join(out, 'stage/lib', abi, 'libnavjni.so'))
-run('zip', ['-q', '-j', join(out, 'unsigned.apk'), join(out, 'dex/classes.dex')])
+// -X: no owner or extra timestamps from this machine in the entries.
+run('zip', ['-q', '-X', '-j', join(out, 'unsigned.apk'), join(out, 'dex/classes.dex')])
 // Stored, so Android maps the libraries from the APK at 16 KB pages.
-run('zip', ['-q', '-0', '-r', join(out, 'unsigned.apk'), 'lib'], { cwd: join(out, 'stage') })
+run('zip', ['-q', '-X', '-0', '-r', join(out, 'unsigned.apk'), 'lib'], { cwd: join(out, 'stage') })
 run(join(tools, 'zipalign'), ['-f', '-P', '16', '4', join(out, 'unsigned.apk'), join(out, 'aligned.apk')])
 const keystore = join(out, 'debug.keystore')
 if (!existsSync(keystore))
   run('keytool', ['-genkeypair', '-keystore', keystore, '-storepass', 'android', '-keypass', 'android', '-alias', 'debug', '-keyalg', 'RSA',
     '-keysize', '2048', '-validity', '3650', '-dname', 'CN=Android Debug,O=Android,C=US'], { stdio: 'ignore' })
-const apk = join(out, 'navigate-debug.apk')
+const apk = join(out, check ? 'navigate-check.apk' : 'navigate-debug.apk')
 run(join(tools, 'apksigner'), ['sign', '--ks', keystore, '--ks-pass', 'pass:android', '--out', apk, join(out, 'aligned.apk')])
 run(join(tools, 'apksigner'), ['verify', apk])
 for (const file of [join(out, 'dex/classes.dex'), join(out, 'unsigned.apk')]) {
@@ -121,17 +124,25 @@ async function tap(node) {
   await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
 }
 const service_calls = () => calls.filter((c) => c.path.startsWith('/rendezvous/'))
-// The app's latest GPS registration event in the location service's log since
-// this launch: '+' while it holds a request, '-' once removed, '' if none.
-// The log keeps earlier installs' events, stamped with the device clock.
-let since = ''
-const gpsState = async () =>
-  (await adb('shell', 'dumpsys', 'location'))
+// The app's location requests, from the location service's event log: the
+// ones still open, keyed by provider and listener, and every provider it
+// used. Events are matched by this install's uid, which no earlier install
+// shares, so the device clock is not needed.
+let uid = ''
+async function registrations() {
+  const events = (await adb('shell', 'dumpsys', 'location'))
     .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.slice(0, 14) >= since && l.includes('gps provider') && l.includes('/' + PACKAGE + '/') && /[+-]registration/.test(l))
-    .at(-1)
-    ?.match(/([+-])registration/)?.[1] ?? ''
+    .map((l) => l.trim().match(/^\S+ \S+: (\w+) provider ([+-])registration (\d+)\/([\w.]+)\/(\w+)/))
+    .filter((m) => m && m[3] === uid && m[4] === PACKAGE)
+  const open = new Set()
+  const providers = new Set()
+  for (const [, provider, sign, , , listener] of events) {
+    providers.add(provider)
+    if (sign === '+') open.add(provider + '/' + listener)
+    else open.delete(provider + '/' + listener)
+  }
+  return { open: [...open], providers: [...providers], events: events.length }
+}
 const port = String(server.address().port)
 
 // A screenshot of each stage, for reading the layout; kept in the build folder.
@@ -141,13 +152,22 @@ const shot = async (name) =>
   writeFileSync(join(shots, name + '.png'), (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout)
 const results = []
 const pass = (text) => (results.push(text), console.log('  ok  ' + text))
+// An emulator only, and its settings as they were before.
+if ((await adb('shell', 'getprop', 'ro.kernel.qemu')).trim() !== '1' && (await adb('shell', 'getprop', 'ro.boot.qemu')).trim() !== '1')
+  throw Error(process.env.ANDROID_SERIAL + ' is not an emulator; the check runs only on one')
+const wasNight = (await adb('shell', 'cmd', 'uimode', 'night')).trim().replace(/^Night mode: /, '')
+const wasLocation = (await adb('shell', 'cmd', 'location', 'is-location-enabled')).trim()
+const night = async (on) => {
+  await adb('shell', 'cmd', 'uimode', 'night', on ? 'yes' : 'no')
+  await sleep(1500)
+}
 try {
   await adb('reverse', 'tcp:' + port, 'tcp:' + port)
   await adb('uninstall', PACKAGE).catch(() => {})
   await adb('install', '-t', apk)
   await adb('shell', 'cmd', 'location', 'set-location-enabled', 'true').catch(() => {})
-  since = (await adb('shell', "date '+%m-%d %H:%M:%S'")).trim()
-  assert.match(since, /^\d\d-\d\d \d\d:\d\d:\d\d$/)
+  uid = (await adb('shell', 'cmd', 'package', 'list', 'packages', '-U', PACKAGE)).match(/uid:(\d+)/)?.[1] ?? ''
+  assert.match(uid, /^\d+$/, 'The installed app has a uid')
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
 
   // Launch: our screen, no permission prompt, no request, no location granted.
@@ -155,7 +175,7 @@ try {
   assert.ok(nodes.every((n) => !n.package || n.package === PACKAGE), 'Only the app is on screen at launch, with no permission prompt')
   assert.equal(calls.length, 0, 'Nothing is requested at launch')
   assert.match(await adb('shell', 'dumpsys', 'package', PACKAGE), /ACCESS_FINE_LOCATION: granted=false/)
-  assert.equal(await gpsState(), '', 'No location request at launch')
+  assert.equal((await registrations()).events, 0, 'No location request at launch')
   await shot('1-plan')
   pass('launch shows the plan screen with no request and no location prompt')
 
@@ -176,39 +196,39 @@ try {
   await waitFor(withText('Find routes online'), 'the route consent')
   await shot('2-consent')
   assert.equal(service_calls().length, 0, 'Nothing is sent before consent')
-  await tap(await waitFor((n) => n.text?.toLowerCase() === 'allow', 'Allow'))
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue'))
   await waitFor(containing('Routes to '), 'the routes screen')
   const sent = service_calls()
   assert.equal(sent.length, 1, 'One route request')
   assert.equal(sent[0].path, '/rendezvous/api/route')
   const body = JSON.parse(sent[0].body)
   assert.deepEqual(body.locations, [{ lat: castle.lat, lon: castle.lon }, { lat: senedd.lat, lon: senedd.lon }], 'Only the two points are sent')
-  assert.equal(sent[0].headers.cookie, undefined, 'No cookie')
-  assert.equal(sent[0].headers.referer, undefined, 'No referrer')
-  assert.equal(sent[0].headers['user-agent'], 'Navigate', 'The User-Agent names no device')
-  assert.equal(sent[0].headers['x-requested-with'], undefined)
+  // Every header, pinned: none may vary with the device, its language or its user.
+  const { host, 'content-length': length, ...headers } = sent[0].headers
+  assert.deepEqual(headers, {
+    'user-agent': 'Navigate',
+    'content-type': 'application/json',
+    connection: 'Keep-Alive',
+    'accept-encoding': 'gzip',
+  }, 'Only fixed headers are sent')
+  assert.equal(Number(length), Buffer.byteLength(sent[0].body))
   const options = (await screen()).filter((n) => /^\d+ min · /.test(n.text ?? ''))
   assert.equal(options.length, 2, 'Both routes are offered')
   await shot('3-routes')
-  // Dark mode recreates the screen; the routes must survive it.
-  await adb('shell', 'cmd', 'uimode', 'night', 'yes')
-  try {
-    await sleep(1500)
-    await waitFor(containing('Routes to '), 'the routes after switching to dark mode')
-    assert.equal((await screen()).filter((n) => /^\d+ min · /.test(n.text ?? '')).length, 2, 'Both routes survive recreation')
-    await shot('3-routes-dark')
-  } finally {
-    await adb('shell', 'cmd', 'uimode', 'night', 'no')
-  }
-  await sleep(1500)
+  // Dark mode rebuilds the screen; the routes must survive it.
+  await night(true)
+  await waitFor(containing('Routes to '), 'the routes after switching to dark mode')
+  assert.equal((await screen()).filter((n) => /^\d+ min · /.test(n.text ?? '')).length, 2, 'Both routes survive recreation')
+  await shot('3-routes-dark')
+  await night(false)
   await waitFor(containing('Routes to '), 'the routes after switching back')
   pass('the routes survive the screen being recreated, in light and dark')
-  pass('one route request after consent, carrying only the two points, no cookie, referrer or device name')
+  pass('one route request after consent, carrying only the two points, and every header is a fixed value')
 
   // Guidance asks for consent, then for location, and follows the drive.
   await tap(await waitFor(withText('Start'), 'Start'))
   await waitFor(withText('Follow with your location'), 'the guidance consent')
-  await tap(await waitFor((n) => n.text?.toLowerCase() === 'allow', 'Allow'))
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue'))
   await tap(await waitFor((n) => /permission_allow_foreground_only_button|permission_allow_one_time_button/.test(n['resource-id'] ?? ''), 'the location permission prompt'))
   await waitFor(containing('Waiting for your position'), 'the guidance screen')
   const track = prepareTrack(bayDrives().paths[0])
@@ -222,17 +242,42 @@ try {
   await waitFor((n) => /^\d+ m$/.test(n.text ?? ''), 'the distance to the turn')
   await waitFor(containing(' left'), 'the remaining distance')
   await shot('4-guidance')
+  // Rebuilding the screen mid-guidance must neither lose the guidance nor
+  // leave location tied to the old screen.
+  await night(true)
+  await waitFor(containing('Turn right onto Westgate Street'), 'the guidance after switching to dark mode')
+  await shot('4-guidance-dark')
   for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
-  await waitFor(containing('take the 2nd exit onto Bute Street'), 'the roundabout')
-  assert.equal(await gpsState(), '+', 'Location is requested while following')
-  pass('guidance follows positions and names the next turn')
+  await waitFor(containing('take the 2nd exit onto Bute Street'), 'the roundabout on the rebuilt screen')
+  await night(false)
+  await waitFor(containing('take the 2nd exit onto Bute Street'), 'the guidance after switching back')
+  const following = await registrations()
+  assert.deepEqual(following.providers, ['gps'], 'Satellite positioning only')
+  assert.equal(following.open.length, 1, 'One location request while following, across screen rebuilds')
+  pass('guidance follows positions and names the next turn, through screen rebuilds')
+  // Leaving the app stops location; returning resumes it.
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(1500)
+  assert.deepEqual((await registrations()).open, [], 'No location request while the app is in the background')
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(containing('take the 2nd exit onto Bute Street'), 'the guidance on returning')
+  assert.equal((await registrations()).open.length, 1, 'Location resumes on returning')
+  pass('leaving the app stops location, and returning resumes guidance')
   for (let m = 360; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
   for (let i = 0; i < 3; i++) await fix(bayDrives().paths[0].at(-1))
   await waitFor(withText('Arrived'), 'arrival')
   await shot('5-arrived')
   await waitFor(containing('Location stopped'), 'location stopping on arrival')
-  assert.equal(await gpsState(), '-', 'The location request is removed on arrival')
-  pass('arrival stops location')
+  assert.deepEqual((await registrations()).open, [], 'The location request is removed on arrival')
+  // A rebuild after arrival must not start location again.
+  await night(true)
+  await waitFor(withText('Arrived'), 'arrival after switching to dark mode')
+  await night(false)
+  await waitFor(withText('Arrived'), 'arrival after switching back')
+  const after = await registrations()
+  assert.deepEqual(after.open, [], 'No location request after arrival, through screen rebuilds')
+  assert.deepEqual(after.providers, ['gps'], 'Satellite positioning only')
+  pass('arrival stops location, and a screen rebuild does not start it again')
 
   await tap(await waitFor(withText('Stop'), 'Stop'))
   await waitFor(containing('Guidance stopped. Location is off.'), 'the stopped message')
@@ -241,6 +286,8 @@ try {
   pass('following sent nothing; one request in all')
   console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
 } finally {
+  await adb('shell', 'cmd', 'uimode', 'night', wasNight).catch(() => {})
+  if (wasLocation === 'false') await adb('shell', 'cmd', 'location', 'set-location-enabled', 'false').catch(() => {})
   await adb('uninstall', PACKAGE).catch(() => {})
   await adb('reverse', '--remove', 'tcp:' + port).catch(() => {})
   server.close()

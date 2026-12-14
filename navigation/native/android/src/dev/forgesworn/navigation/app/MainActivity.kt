@@ -3,8 +3,7 @@ package dev.forgesworn.navigation.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.pm.PackageManager
-import android.content.res.Configuration
+import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -37,49 +36,344 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.floor
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** A chosen start or destination. */
-data class Place(val name: String, val lat: Double, val lon: Double)
+/** A chosen start or destination; [at] is when a location fix gave it, else 0. */
+data class Place(val name: String, val lat: Double, val lon: Double, val at: Long = 0)
+
+/** What the guidance screen shows, kept so a rebuilt screen can repaint it. */
+class GuideText {
+    var distance = ""
+    var turn = ""
+    var then = ""
+    var eta = ""
+    var remaining = ""
+    var status = ""
+}
+
+// ---------- Formatting ----------
+fun distance(m: Double) =
+    if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
+    else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
+
+fun duration(minutes: Double): String {
+    val total = max(1, minutes.roundToInt())
+    val h = total / 60
+    return if (h > 0) "$h h ${total % 60} min" else "$total min"
+}
+
+fun clock(ms: Long): String = SimpleDateFormat("HH:mm", Locale.UK).format(Date(ms))
 
 /**
- * What one visit holds, for the life of the process only. Nothing is written
- * to storage, and a refusal is never remembered as consent.
+ * What one visit holds, for the life of the process only, and the guidance
+ * itself. Nothing is written to storage, and a refusal is never remembered as
+ * consent. Screens come and go (a theme or language change rebuilds them);
+ * they draw from here and never own a request or the location.
  */
 object Visit {
+    val main = Handler(Looper.getMainLooper())
+    /** Requests and route decoding, in turn. */
     val work = Executors.newSingleThreadExecutor()
+    /** The town directory, never waiting behind a request. */
+    val lookup = Executors.newSingleThreadExecutor()
+    var screen: MainActivity? = null
+
+    var toText = ""
+    var fromText = ""
     var to: Place? = null
     var from: Place? = null
     var mode = "drive"
     val avoid = linkedSetOf<String>()
     var towns: NavCore.Towns? = null
     var plan: NavCore.Plan? = null
-    var request: JSONObject? = null
+    var planTo = ""
     var summary = JSONArray()
     var selected = 0
-    var journey: String? = null
-    var session: NavCore.Guide? = null
-    var info: JSONObject? = null
-    var locator: Locator? = null
-    var voice: Voice? = null
-    var voiceOn = false
     var view = "plan"
     val allowed = HashSet<String>()
+    var planStatus = ""
+    var routesStatus = ""
+    var finding = false
+
+    var session: NavCore.Guide? = null
+    var info: JSONObject? = null
+    var following = false
+    var arrived = false
+    val guide = GuideText()
+    /** The step waiting for Android's permission answer: "location" or "follow". */
+    var waitingFor: String? = null
+    /** The route to follow once permission is given. */
+    var journey: String? = null
+    lateinit var locator: Locator
+    var voice: Voice? = null
+    /** off, checking, on or none (no on-device English voice). */
+    var voiceState = "off"
+    /** When the app last went to the background, for ending a long-idle visit. */
+    var leftAt = 0L
+
+    private fun render() {
+        screen?.render()
+    }
+
+    private fun renderGuide() {
+        screen?.renderGuide()
+    }
+
+    /** The location service, made once for the process. */
+    fun attach(context: Context) {
+        if (!::locator.isInitialized) locator = Locator(context.applicationContext)
+    }
+
+    fun choose(which: String, place: Place) {
+        if (which == "to") {
+            to = place
+            toText = place.name
+        } else {
+            from = place
+            fromText = place.name
+        }
+    }
+
+    /** A new visit after a long absence: consent is asked again and a location start is dropped. */
+    fun expire() {
+        allowed.clear()
+        if ((from?.at ?: 0) > 0) {
+            from = null
+            fromText = ""
+        }
+    }
+
+    fun findRoutes(req: JSONObject) {
+        finding = true
+        planStatus = "Finding routes…"
+        val name = to?.name ?: "destination"
+        work.execute {
+            val outcome = runCatching {
+                val body = NavCore.routeRequest(req.toString())
+                parsed(body)
+                val bytes = Service.request("api/route", body, limit = 16 shl 20, timeout = 30_000)
+                NavCore.plan(req.toString(), String(bytes, Charsets.UTF_8))
+            }
+            main.post {
+                finding = false
+                outcome.onSuccess { openPlan(it, name) }
+                outcome.onFailure {
+                    planStatus = if (it is Service.Offline) "${it.message} Finding a route needs a connection." else "No route: ${reason(it)}"
+                }
+                render()
+            }
+        }
+    }
+
+    private fun openPlan(made: NavCore.Plan, name: String) {
+        stopGuidance()
+        plan?.close()
+        plan = made
+        planTo = name
+        summary = parsed(made.summary()) as JSONArray
+        selected = 0
+        planStatus = ""
+        routesStatus = ""
+        view = "routes"
+    }
+
+    fun closePlan() {
+        stopGuidance()
+        plan?.close()
+        plan = null
+        routesStatus = ""
+        view = "plan"
+    }
+
+    fun lookUpPostcode(which: String, area: String, q: String) {
+        planStatus = "Looking up the postcode…"
+        work.execute {
+            val outcome = runCatching {
+                val pack = gunzip(Service.request("postal/$area.json.gz", limit = 8 shl 20))
+                parsed(NavCore.postcodeMatch(String(pack, Charsets.UTF_8), q)) as JSONArray
+            }
+            main.post {
+                outcome.onFailure { planStatus = "Postcode lookup failed: ${it.message}" }
+                outcome.onSuccess { hits ->
+                    if (hits.length() == 0) planStatus = "That postcode is not in the list."
+                    else {
+                        val hit = hits.getJSONObject(0)
+                        choose(which, Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon")))
+                        planStatus = ""
+                    }
+                }
+                render()
+            }
+        }
+    }
+
+    /** One position for the start, labelled with its time so an old one is recognisable. */
+    fun locate() {
+        planStatus = "Finding your position…"
+        locator.once { lat, lon, ok ->
+            if (!ok) planStatus = "No position available. Search for a start instead."
+            else {
+                val now = System.currentTimeMillis()
+                choose("from", Place("Your location at ${clock(now)}", lat, lon, at = now))
+                planStatus = "Start set to your location."
+            }
+            render()
+        }
+    }
+
+    // ---------- Guidance ----------
+    private val noFix = Runnable {
+        guide.status = "Waiting for a fresh position. Directions are still listed after you stop."
+        renderGuide()
+    }
+
+    /** Start following [journey]; returns why it cannot, or null. */
+    fun startGuidance(journey: String): String? {
+        stopGuidance()
+        val made = runCatching { NavCore.guide(journey) }.getOrElse { return reason(it) }
+        val details = parsed(made.info()) as JSONObject
+        session = made
+        info = details
+        following = true
+        arrived = false
+        planStatus = ""
+        routesStatus = ""
+        guide.distance = ""
+        guide.turn = details.getJSONArray("steps").getJSONObject(0).getString("text")
+        guide.then = ""
+        guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
+        guide.remaining = distance(details.getDouble("metres"))
+        guide.status = "Waiting for your position…"
+        view = "guide"
+        watch()
+        return null
+    }
+
+    /** Follow the position; also used to resume after the app returns to the foreground. */
+    fun watch() {
+        if (!locator.watch(::onFix)) {
+            guide.status = "Location is unavailable. Stop guidance to read the directions."
+            return
+        }
+        waitForFix()
+    }
+
+    private fun waitForFix() {
+        main.removeCallbacks(noFix)
+        main.postDelayed(noFix, 20_000)
+    }
+
+    private fun say(text: String) {
+        if (voiceState == "on") voice?.say(text)
+    }
+
+    private fun onFix(lat: Double, lon: Double, accuracy: Double, time: Double) {
+        // A fix still queued when location stopped is ignored.
+        val active = session ?: return
+        if (!following || !locator.watching) return
+        if (!time.isFinite() || abs(System.currentTimeMillis() - time) > 20_000) {
+            guide.status = "Waiting for a fresh position."
+            return renderGuide()
+        }
+        waitForFix()
+        val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
+        if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
+        if (arrived) render() else renderGuide()
+    }
+
+    private fun follow(out: JSONObject) {
+        when (out.getString("state")) {
+            "uncertain" -> {
+                guide.status = "Low accuracy. Waiting for a clearer position."
+                if (out.has("prompt")) say("Waiting for a clearer position.")
+            }
+            "away" -> {
+                val direction = out.getString("direction")
+                guide.distance = "Off route"
+                guide.turn = "Head $direction to rejoin the route."
+                guide.then = ""
+                guide.status = "Head back to the route. A new route is not available in this version."
+                if (out.optBoolean("deviation")) say("Off route. Head $direction to rejoin.")
+            }
+            else -> {
+                val until = out.getDouble("until")
+                guide.distance = if (until > 0) distance(until) else ""
+                guide.turn = out.getString("text")
+                guide.then = out.optJSONObject("next")?.let { "Then " + it.getString("text") } ?: ""
+                guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
+                guide.remaining = distance(out.getDouble("remaining")) + " left"
+                guide.status = ""
+                if (out.has("prompt")) say(out.getString("speech"))
+                if (out.getString("state") == "arrived") arrive()
+            }
+        }
+    }
+
+    private fun arrive() {
+        stopLocation()
+        following = false
+        arrived = true
+        val gap = info?.optInt("endGap", 0) ?: 0
+        guide.distance = "Arrived"
+        guide.turn = if (gap > 0) "The road route ends here. The destination is about $gap m away. Check access." else "You have arrived."
+        guide.then = ""
+        guide.status = "Location stopped. Nothing about this trip was uploaded or kept."
+        say("You have arrived.")
+    }
+
+    fun stopLocation() {
+        locator.stop()
+        main.removeCallbacks(noFix)
+    }
+
+    fun stopGuidance() {
+        stopLocation()
+        following = false
+        arrived = false
+        session?.close()
+        session = null
+        voice?.stop()
+    }
+
+    fun toggleVoice(context: Context) {
+        when (voiceState) {
+            "checking" -> return
+            "on" -> {
+                voiceState = "off"
+                voice?.stop()
+            }
+            else -> {
+                val ready = voice?.takeIf { it.usable }
+                if (ready != null) voiceState = "on"
+                else {
+                    // Look again: a voice may have been installed since.
+                    voice?.close()
+                    voiceState = "checking"
+                    voice = Voice(context.applicationContext) { usable ->
+                        main.post {
+                            voiceState = if (usable) "on" else "none"
+                            if (!usable) guide.status = "This device has no English on-device voice, so directions stay on screen."
+                            renderGuide()
+                        }
+                    }
+                }
+            }
+        }
+        renderGuide()
+    }
 }
 
 /**
- * Android host for the navigation core. It wires the screen, consent and
- * platform services to the core and makes no routing or guidance decisions.
+ * Android host for the navigation core: it draws what [Visit] holds and
+ * passes the person's choices to it. It makes no routing or guidance
+ * decisions, and holds no request or location of its own.
  */
 class MainActivity : Activity() {
-    private val main = Handler(Looper.getMainLooper())
     private val v = Visit
-    private lateinit var locator: Locator
 
     // Plan
-    private lateinit var planView: View
     private lateinit var toField: EditText
     private lateinit var fromField: EditText
     private lateinit var toResults: LinearLayout
@@ -89,14 +383,12 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
 
     // Routes
-    private lateinit var routesView: View
     private lateinit var routesTo: TextView
     private lateinit var routeList: LinearLayout
     private lateinit var stepList: LinearLayout
     private lateinit var routesStatus: TextView
 
     // Guidance
-    private lateinit var guideView: View
     private lateinit var turnDistance: TextView
     private lateinit var turnText: TextView
     private lateinit var then: TextView
@@ -105,13 +397,17 @@ class MainActivity : Activity() {
     private lateinit var guideStatus: TextView
     private lateinit var voiceButton: Button
 
+    private lateinit var planView: View
+    private lateinit var routesView: View
+    private lateinit var guideView: View
     private var quiet = false
-    private var afterPermission: ((Boolean) -> Unit)? = null
-    private val noFix = Runnable { guideStatus.text = "Waiting for a fresh position. Directions are still listed after you stop." }
+    private var dialog: AlertDialog? = null
+    /** The plan and selection the routes screen last drew, to redraw only on change. */
+    private var drawn: Pair<NavCore.Plan?, Int>? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        locator = v.locator ?: Locator(applicationContext).also { v.locator = it }
+        v.attach(this)
         val root = FrameLayout(this)
         planView = scroll(buildPlan())
         routesView = scroll(buildRoutes())
@@ -128,21 +424,51 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(root)
-        restore()
+        v.screen = this
+        render()
+        // Matches are not kept; look again for a field still being typed.
+        if (v.to == null && v.toText.trim().length >= 2) search("to")
+        if (v.from == null && v.fromText.trim().length >= 2) search("from")
     }
 
-    // ---------- Formatting ----------
-    private fun distance(m: Double) =
-        if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
-        else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
-
-    private fun duration(minutes: Double): String {
-        val total = max(1, minutes.roundToInt())
-        val h = total / 60
-        return if (h > 0) "$h h ${total % 60} min" else "$total min"
+    override fun onStart() {
+        super.onStart()
+        if (v.leftAt > 0 && System.currentTimeMillis() - v.leftAt > IDLE_VISIT) v.expire()
+        v.leftAt = 0
+        // Guidance resumes in the foreground; there is no background guidance yet.
+        if (v.following && !v.locator.watching) v.watch()
+        render()
     }
 
-    private fun clock(ms: Long) = SimpleDateFormat("HH:mm", Locale.UK).format(Date(ms))
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            v.leftAt = System.currentTimeMillis()
+            // No location in the background: guidance pauses, and a pending "Use my location" ends.
+            if (v.following) {
+                v.stopLocation()
+                v.guide.status = "Paused while the app was in the background."
+            } else if (v.locator.watching) {
+                v.locator.stop()
+                v.planStatus = ""
+            }
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        dialog?.dismiss()
+        dialog = null
+        if (v.screen === this) v.screen = null
+        if (isFinishing && !isChangingConfigurations) {
+            // Leaving the app ends guidance and releases the voice.
+            v.stopGuidance()
+            if (v.view == "guide") v.view = if (v.plan != null) "routes" else "plan"
+            v.voice?.close()
+            v.voice = null
+            v.voiceState = "off"
+        }
+        super.onDestroy()
+    }
 
     // ---------- Views ----------
     private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
@@ -174,6 +500,11 @@ class MainActivity : Activity() {
 
     private fun live(view: TextView) = view.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
 
+    /** Set text only when it changes, so a live region is not announced again. */
+    private fun TextView.update(value: String) {
+        if (text.toString() != value) text = value
+    }
+
     /** A colour from the theme, light or dark. */
     private fun colour(attr: Int): Int {
         val value = TypedValue()
@@ -193,14 +524,22 @@ class MainActivity : Activity() {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         minHeight = dp(48)
+        isSaveEnabled = false
         val pending = Runnable { search(which) }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (quiet) return
-                main.removeCallbacks(pending)
-                main.postDelayed(pending, 120)
+                if (which == "to") {
+                    v.toText = s.toString()
+                    v.to = null
+                } else {
+                    v.fromText = s.toString()
+                    v.from = null
+                }
+                v.main.removeCallbacks(pending)
+                v.main.postDelayed(pending, 120)
             }
         })
     }
@@ -218,8 +557,11 @@ class MainActivity : Activity() {
         addView(button("Use my location") { useLocation() })
         fromResults = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         addView(fromResults)
-        addView(label("Travel by", bold = true))
-        val modes = RadioGroup(context).apply { orientation = RadioGroup.HORIZONTAL }
+        val modes = RadioGroup(context).apply {
+            orientation = RadioGroup.HORIZONTAL
+            id = View.generateViewId()
+        }
+        addView(label("Travel by", bold = true).also { it.labelFor = modes.id })
         for ((value, text) in listOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")) {
             modes.addView(RadioButton(context).apply {
                 id = View.generateViewId()
@@ -255,6 +597,12 @@ class MainActivity : Activity() {
             13f,
             quiet = true,
         ))
+        addView(label(
+            "Town names and postcodes from GeoNames (CC BY 4.0); contains Royal Mail data © Royal Mail copyright and database right 2022. " +
+                "Road routes are calculated by Valhalla from © OpenStreetMap contributors data (ODbL 1.0). App code is MIT licensed.",
+            12f,
+            quiet = true,
+        ))
     }
 
     private fun buildRoutes(): View = column().apply {
@@ -281,221 +629,68 @@ class MainActivity : Activity() {
         for (view in listOf(turnDistance, turnText, then, eta, remaining, guideStatus)) addView(view)
         addView(View(context), LinearLayout.LayoutParams(MATCH, 0, 1f))
         val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        voiceButton = button(if (v.voiceOn) "Voice on" else "Voice off") { toggleVoice() }
+        voiceButton = button("Voice off") { v.toggleVoice(this@MainActivity) }
         buttons.addView(voiceButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         buttons.addView(button("Stop") { stop() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(buttons)
     }
 
-    private fun show(screen: String) {
-        v.view = screen
+    // ---------- Drawing ----------
+    private fun setQuietly(field: EditText, value: String) {
+        if (field.text.toString() == value) return
+        quiet = true
+        field.setText(value)
+        field.setSelection(value.length)
+        quiet = false
+    }
+
+    /** Draw everything the visit holds. */
+    fun render() {
+        setQuietly(toField, v.toText)
+        setQuietly(fromField, v.fromText)
+        if (v.to != null) toResults.removeAllViews()
+        if (v.from != null) fromResults.removeAllViews()
+        driveOptions.visibility = if (v.mode == "drive") View.VISIBLE else View.GONE
+        find.isEnabled = !v.finding
+        status.update(v.planStatus)
+        routesStatus.update(v.routesStatus)
+        val screen = when {
+            v.view == "guide" && v.session != null -> "guide"
+            v.view == "routes" && v.plan != null -> "routes"
+            else -> "plan"
+        }
         planView.visibility = if (screen == "plan") View.VISIBLE else View.GONE
         routesView.visibility = if (screen == "routes") View.VISIBLE else View.GONE
         guideView.visibility = if (screen == "guide") View.VISIBLE else View.GONE
-        if (screen == "guide") window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (screen == "routes") renderRoutes()
+        renderGuide()
+    }
+
+    /** Draw the guidance; called on every position. */
+    fun renderGuide() {
+        val g = v.guide
+        turnDistance.update(g.distance)
+        turnText.update(g.turn)
+        then.update(g.then)
+        eta.update(g.eta)
+        remaining.update(g.remaining)
+        guideStatus.update(g.status)
+        voiceButton.text = when (v.voiceState) {
+            "on" -> "Voice on"
+            "checking" -> "Checking voices…"
+            "none" -> "No offline voice"
+            else -> "Voice off"
+        }
+        // The screen stays on only while following.
+        if (v.view == "guide" && v.following) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    /** Draw what the visit holds after the activity is recreated. */
-    private fun restore() {
-        quiet = true
-        v.to?.let { toField.setText(it.name) }
-        v.from?.let { fromField.setText(it.name) }
-        quiet = false
-        driveOptions.visibility = if (v.mode == "drive") View.VISIBLE else View.GONE
-        when {
-            v.view == "guide" && v.session != null -> {
-                show("guide")
-                if (!locator.watching) startWatching()
-            }
-            v.view == "routes" && v.plan != null -> {
-                show("routes")
-                renderRoutes()
-            }
-            else -> show("plan")
-        }
-    }
-
-    // ---------- Consent ----------
-    private fun disclosure(kind: String, arg: String?) = when (kind) {
-        "postcode" -> "Look up a postcode" to "Download the postcode list for area $arg from ${Service.host}. Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address."
-        "location" -> "Use your location" to "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point."
-        "route" -> "Find routes online" to "Send the start and destination to ${Service.host} to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device."
-        "follow" -> "Follow with your location" to "Use this device’s position to guide you. Positions are processed on this device and never uploaded. Location stops when you press Stop or arrive."
-        else -> error(kind)
-    }
-
-    /** Explain each kind of disclosure before its first use in this visit. */
-    private fun ask(kind: String, arg: String? = null, then: () -> Unit) {
-        val key = if (kind == "postcode") "$kind:$arg" else kind
-        if (key in v.allowed) return then()
-        val (title, text) = disclosure(kind, arg)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(text)
-            .setPositiveButton("Allow") { _, _ ->
-                v.allowed.add(key)
-                then()
-            }
-            .setNegativeButton("Not now") { _, _ -> refused(kind) }
-            .setOnCancelListener { refused(kind) }
-            .show()
-    }
-
-    private fun refused(kind: String) {
-        when (kind) {
-            "postcode" -> status.text = "Postcode not looked up. Try a town or coordinates."
-            "route" -> status.text = "No request sent. Routes need a connection to ${Service.host}."
-            "follow" -> routesStatus.text = "Location not used. You can still read the directions below."
-        }
-    }
-
-    /** Ask Android for precise location only when it is first needed. */
-    private fun withLocation(then: (Boolean) -> Unit) {
-        if (locator.permitted()) return then(true)
-        afterPermission = then
-        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
-        val then = afterPermission ?: return
-        afterPermission = null
-        then(locator.permitted())
-    }
-
-    // ---------- Search ----------
-    private fun results(which: String) = if (which == "to") toResults else fromResults
-
-    private fun choose(which: String, place: Place) {
-        if (which == "to") v.to = place else v.from = place
-        quiet = true
-        (if (which == "to") toField else fromField).setText(place.name)
-        quiet = false
-        results(which).removeAllViews()
-    }
-
-    private fun search(which: String) {
-        val input = if (which == "to") toField else fromField
-        val list = results(which)
-        val q = input.text.toString().trim()
-        if (which == "to") v.to = null else v.from = null
-        list.removeAllViews()
-        if (q.length < 2) return
-        val area = parsed(NavCore.postcodeArea(q)) as? String
-        if (area != null) {
-            list.addView(button("Look up postcode ${q.uppercase(Locale.UK)}") { lookUpPostcode(which, area, q) })
-            return
-        }
-        Visit.work.execute {
-            val outcome = runCatching { directory().search(q) }
-            main.post {
-                if (input.text.toString().trim() != q) return@post
-                outcome.onFailure { status.text = it.message ?: "The town list could not be loaded." }
-                outcome.onSuccess { text ->
-                    val hits = parsed(text) as JSONArray
-                    list.removeAllViews()
-                    if (hits.length() == 0) list.addView(label("No match in the local directory.", 14f))
-                    for (i in 0 until hits.length()) {
-                        val hit = hits.getJSONObject(i)
-                        val place = Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon"))
-                        val hint = hit.optString("hint", "")
-                        list.addView(button(if (hint.isEmpty()) place.name else "${place.name}\n$hint") { choose(which, place) })
-                    }
-                }
-            }
-        }
-    }
-
-    /** The town directory shipped with the app, indexed on first use. */
-    private fun directory(): NavCore.Towns = synchronized(Visit) {
-        v.towns ?: NavCore.towns(String(gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "The town list is too large") }), Charsets.UTF_8))
-            .also { v.towns = it }
-    }
-
-    private fun lookUpPostcode(which: String, area: String, q: String) = ask("postcode", area) {
-        status.text = "Looking up the postcode…"
-        Visit.work.execute {
-            val outcome = runCatching {
-                val pack = gunzip(Service.request("postal/$area.json.gz", limit = 8 shl 20))
-                parsed(NavCore.postcodeMatch(String(pack, Charsets.UTF_8), q)) as JSONArray
-            }
-            main.post {
-                outcome.onFailure { status.text = "Postcode lookup failed: ${it.message}" }
-                outcome.onSuccess { hits ->
-                    if (hits.length() == 0) status.text = "That postcode is not in the list."
-                    else {
-                        val hit = hits.getJSONObject(0)
-                        choose(which, Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon")))
-                        status.text = ""
-                    }
-                }
-            }
-        }
-    }
-
-    private fun useLocation() = ask("location") {
-        withLocation { granted ->
-            if (!granted) return@withLocation run { status.text = "Precise location was not allowed. Search for a start instead." }
-            if (!locator.available) return@withLocation run { status.text = "Location is switched off. Search for a start instead." }
-            status.text = "Finding your position…"
-            locator.once { fix ->
-                if (fix == null) status.text = "No position available. Search for a start instead."
-                else {
-                    choose("from", Place("Current location", fix.latitude, fix.longitude))
-                    status.text = "Start set to your current location."
-                }
-            }
-        }
-    }
-
-    // ---------- Routes ----------
-    private fun findRoutes() {
-        val to = v.to ?: return run { status.text = "Choose a destination from the matches first." }
-        val from = v.from ?: return run { status.text = "Choose a start, or use your location." }
-        ask("route") {
-            val req = JSONObject()
-                .put("from", JSONObject().put("lat", from.lat).put("lon", from.lon))
-                .put("to", JSONObject().put("lat", to.lat).put("lon", to.lon))
-                .put("mode", v.mode)
-                .put("alternates", true)
-            if (v.mode == "drive" && v.avoid.isNotEmpty()) req.put("avoid", JSONArray(v.avoid.toList()))
-            status.text = "Finding routes…"
-            find.isEnabled = false
-            Visit.work.execute {
-                val outcome = runCatching {
-                    val body = NavCore.routeRequest(req.toString())
-                    parsed(body)
-                    val bytes = Service.request("api/route", body, limit = 16 shl 20, timeout = 30_000)
-                    NavCore.plan(req.toString(), String(bytes, Charsets.UTF_8))
-                }
-                main.post {
-                    find.isEnabled = true
-                    outcome.onSuccess {
-                        status.text = ""
-                        openPlan(req, it)
-                    }
-                    outcome.onFailure {
-                        status.text = if (it is Service.Offline) "${it.message} Finding a route needs a connection." else "No route: ${reason(it)}"
-                    }
-                }
-            }
-        }
-    }
-
-    private fun openPlan(req: JSONObject, plan: NavCore.Plan) {
-        v.plan?.close()
-        v.plan = plan
-        v.request = req
-        v.summary = parsed(plan.summary()) as JSONArray
-        v.selected = 0
-        routesStatus.text = ""
-        show("routes")
-        renderRoutes()
     }
 
     private fun renderRoutes() {
         val plan = v.plan ?: return
-        routesTo.text = "Routes to ${v.to?.name ?: "destination"}"
+        routesTo.update("Routes to ${v.planTo}")
+        if (drawn == plan to v.selected) return
+        drawn = plan to v.selected
         routeList.removeAllViews()
         for (i in 0 until v.summary.length()) {
             val route = v.summary.getJSONObject(i)
@@ -509,7 +704,8 @@ class MainActivity : Activity() {
                 if (route.optBoolean("motorway")) "Motorway" else null,
                 if (route.optBoolean("ferry")) "Ferry" else null,
             )
-            val lines = listOf(duration(route.getDouble("seconds") / 60) + " · " + distance(route.getDouble("metres"))) + extra.joinToString(" · ").ifEmpty { null }.let { listOfNotNull(it) } + tags.joinToString(" · ").ifEmpty { null }.let { listOfNotNull(it) }
+            val lines = listOf(duration(route.getDouble("seconds") / 60) + " · " + distance(route.getDouble("metres"))) +
+                listOf(extra.joinToString(" · "), tags.joinToString(" · ")).filter { it.isNotEmpty() }
             val option = button(lines.joinToString("\n")) {
                 v.selected = i
                 renderRoutes()
@@ -522,9 +718,8 @@ class MainActivity : Activity() {
             option.setPadding(dp(16), dp(12), dp(16), dp(12))
             routeList.addView(option, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(4), 0, dp(4)) })
         }
-        val journey = plan.journey(v.selected, v.to?.name ?: "Destination")
         stepList.removeAllViews()
-        val guide = runCatching { NavCore.guide(journey) }.getOrNull() ?: return
+        val guide = runCatching { NavCore.guide(plan.journey(v.selected, v.planTo)) }.getOrNull() ?: return
         try {
             val steps = (parsed(guide.info()) as JSONObject).getJSONArray("steps")
             for (i in 0 until steps.length()) {
@@ -536,174 +731,191 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- Consent ----------
+    private fun disclosure(kind: String, arg: String?) = when (kind) {
+        "postcode" -> "Look up a postcode" to "Download the postcode list for area $arg from ${Service.host}. Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address."
+        "location" -> "Use your location" to "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point."
+        "route" -> "Find routes online" to "Send the start and destination to ${Service.host} to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device."
+        "follow" -> "Follow with your location" to "Use this device’s position to guide you. Positions are processed on this device and never uploaded. Location stops when you press Stop, arrive or leave the app."
+        else -> error(kind)
+    }
+
+    /** Explain each kind of disclosure before its first use in this visit. */
+    private fun ask(kind: String, arg: String? = null, then: () -> Unit) {
+        val key = if (kind == "postcode") "$kind:$arg" else kind
+        if (key in v.allowed) return then()
+        val (title, text) = disclosure(kind, arg)
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(text)
+            .setPositiveButton("Continue") { _, _ ->
+                v.allowed.add(key)
+                then()
+            }
+            .setNegativeButton("Not now") { _, _ -> refused(kind) }
+            .setOnCancelListener { refused(kind) }
+            .show()
+    }
+
+    private fun refused(kind: String) {
+        when (kind) {
+            "postcode" -> v.planStatus = "Postcode not looked up. Try a town or coordinates."
+            "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
+            "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
+        }
+        render()
+    }
+
+    /** Ask Android for precise location only when it is first needed. */
+    private fun withLocation(kind: String) {
+        if (v.locator.permitted()) return proceed(kind, true)
+        v.waitingFor = kind
+        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        val kind = v.waitingFor ?: return
+        v.waitingFor = null
+        proceed(kind, v.locator.permitted())
+    }
+
+    /** Continue a step once Android has answered for location. */
+    private fun proceed(kind: String, granted: Boolean) {
+        val available = v.locator.available
+        when (kind) {
+            "location" -> when {
+                !granted -> v.planStatus = "Precise location was not allowed. Search for a start instead."
+                !available -> v.planStatus = "Location is switched off. Search for a start instead."
+                else -> v.locate()
+            }
+            "follow" -> {
+                val journey = v.journey ?: return
+                when {
+                    !granted -> v.routesStatus = "Precise location was not allowed. You can still read the directions below."
+                    !available -> v.routesStatus = "Location is switched off. You can still read the directions below."
+                    else -> v.startGuidance(journey)?.let { v.routesStatus = it }
+                }
+            }
+        }
+        render()
+    }
+
+    // ---------- Search ----------
+    private fun results(which: String) = if (which == "to") toResults else fromResults
+
+    private fun choose(which: String, place: Place) {
+        v.choose(which, place)
+        results(which).removeAllViews()
+        render()
+    }
+
+    private fun search(which: String) {
+        val input = if (which == "to") toField else fromField
+        val list = results(which)
+        val q = input.text.toString().trim()
+        list.removeAllViews()
+        if (q.length < 2) return
+        val area = parsed(NavCore.postcodeArea(q)) as? String
+        if (area != null) {
+            list.addView(button("Look up postcode ${q.uppercase(Locale.UK)}") { lookUpPostcode(which, area, q) })
+            return
+        }
+        val assets = assets
+        Visit.lookup.execute {
+            val outcome = runCatching { directory(assets).search(q) }
+            v.main.post { v.screen?.showMatches(which, q, outcome) }
+        }
+    }
+
+    private fun showMatches(which: String, q: String, outcome: Result<String>) {
+        val input = if (which == "to") toField else fromField
+        if (input.text.toString().trim() != q || (if (which == "to") v.to else v.from) != null) return
+        val list = results(which)
+        list.removeAllViews()
+        outcome.onFailure { status.update(it.message ?: "The town list could not be loaded.") }
+        outcome.onSuccess { text ->
+            val hits = parsed(text) as JSONArray
+            if (hits.length() == 0) list.addView(label("No match in the local directory.", 14f))
+            for (i in 0 until hits.length()) {
+                val hit = hits.getJSONObject(i)
+                val place = Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon"))
+                val hint = hit.optString("hint", "")
+                list.addView(button(if (hint.isEmpty()) place.name else "${place.name}\n$hint") { choose(which, place) })
+            }
+        }
+    }
+
+    /** The town directory shipped with the app, indexed on first use. */
+    private fun directory(assets: android.content.res.AssetManager): NavCore.Towns = synchronized(Visit) {
+        v.towns ?: NavCore.towns(String(gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "The town list is too large") }), Charsets.UTF_8))
+            .also { v.towns = it }
+    }
+
+    private fun lookUpPostcode(which: String, area: String, q: String) = ask("postcode", area) {
+        v.lookUpPostcode(which, area, q)
+        render()
+    }
+
+    private fun useLocation() = ask("location") { withLocation("location") }
+
+    // ---------- Routes ----------
+    private fun findRoutes() {
+        val to = v.to ?: return run { v.planStatus = "Choose a destination from the matches first."; render() }
+        val from = v.from ?: return run { v.planStatus = "Choose a start, or use your location."; render() }
+        if (from.at > 0 && System.currentTimeMillis() - from.at > STALE_START) {
+            v.from = null
+            v.fromText = ""
+            v.planStatus = "Your location from ${clock(from.at)} is out of date. Use your location again, or search for a start."
+            return render()
+        }
+        ask("route") {
+            val req = JSONObject()
+                .put("from", JSONObject().put("lat", from.lat).put("lon", from.lon))
+                .put("to", JSONObject().put("lat", to.lat).put("lon", to.lon))
+                .put("mode", v.mode)
+                .put("alternates", true)
+            if (v.mode == "drive" && v.avoid.isNotEmpty()) req.put("avoid", JSONArray(v.avoid.toList()))
+            v.findRoutes(req)
+            render()
+        }
+    }
+
     private fun back() {
-        stopGuidance()
-        v.plan?.close()
-        v.plan = null
-        show("plan")
+        v.closePlan()
+        render()
     }
 
     // ---------- Guidance ----------
     private fun start() {
         val plan = v.plan ?: return
-        val journey = plan.journey(v.selected, v.to?.name ?: "Destination")
-        if (runCatching { parsed(journey) }.isFailure) return run { routesStatus.text = "This route cannot be followed." }
-        ask("follow") {
-            withLocation { granted ->
-                if (!granted) return@withLocation run { routesStatus.text = "Precise location was not allowed. You can still read the directions below." }
-                if (!locator.available) return@withLocation run { routesStatus.text = "Location is switched off. You can still read the directions below." }
-                startGuidance(journey)
-            }
-        }
-    }
-
-    private fun startGuidance(journey: String) {
-        stopGuidance()
-        val session = runCatching { NavCore.guide(journey) }.getOrElse { return run { routesStatus.text = reason(it) } }
+        val journey = plan.journey(v.selected, v.planTo)
+        if (runCatching { parsed(journey) }.isFailure) return run { v.routesStatus = "This route cannot be followed."; render() }
         v.journey = journey
-        v.session = session
-        val info = parsed(session.info()) as JSONObject
-        v.info = info
-        show("guide")
-        turnDistance.text = ""
-        turnText.text = info.getJSONArray("steps").getJSONObject(0).getString("text")
-        then.text = ""
-        eta.text = "Arrive about " + clock(System.currentTimeMillis() + (info.getDouble("minutes") * 60_000).toLong())
-        remaining.text = distance(info.getDouble("metres"))
-        guideStatus.text = "Waiting for your position…"
-        startWatching()
-    }
-
-    private fun startWatching() {
-        if (!locator.watch(::onFix)) {
-            guideStatus.text = "Location is unavailable. Stop guidance to read the directions."
-            return
-        }
-        waitForFix()
-    }
-
-    private fun waitForFix() {
-        main.removeCallbacks(noFix)
-        main.postDelayed(noFix, 20_000)
-    }
-
-    private fun say(text: String) {
-        if (v.voiceOn) v.voice?.say(text)
-    }
-
-    private fun onFix(lat: Double, lon: Double, accuracy: Double, time: Double) {
-        // A fix still queued when location stopped is ignored.
-        val session = v.session ?: return
-        if (!locator.watching) return
-        if (!time.isFinite() || kotlin.math.abs(System.currentTimeMillis() - time) > 20_000) return run { guideStatus.text = "Waiting for a fresh position." }
-        waitForFix()
-        val out = runCatching { parsed(session.fix(lat, lon, accuracy, time)) as JSONObject }.getOrElse { return run { guideStatus.text = "Waiting for a fresh position." } }
-        runCatching { follow(out) }.onFailure { guideStatus.text = "Waiting for a fresh position." }
-    }
-
-    private fun follow(out: JSONObject) {
-        when (out.getString("state")) {
-            "uncertain" -> {
-                guideStatus.text = "Low accuracy. Waiting for a clearer position."
-                if (out.has("prompt")) say("Waiting for a clearer position.")
-            }
-            "away" -> {
-                val direction = out.getString("direction")
-                turnDistance.text = "Off route"
-                turnText.text = "Head $direction to rejoin the route."
-                then.text = ""
-                guideStatus.text = "Head back to the route. A new route is not available in this version."
-                if (out.optBoolean("deviation")) say("Off route. Head $direction to rejoin.")
-            }
-            else -> {
-                val until = out.getDouble("until")
-                turnDistance.text = if (until > 0) distance(until) else ""
-                turnText.text = out.getString("text")
-                then.text = out.optJSONObject("next")?.let { "Then " + it.getString("text") } ?: ""
-                eta.text = "Arrive about " + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
-                remaining.text = distance(out.getDouble("remaining")) + " left"
-                guideStatus.text = ""
-                if (out.has("prompt")) say(out.getString("speech"))
-                if (out.getString("state") == "arrived") arrive()
-            }
-        }
-    }
-
-    private fun arrive() {
-        stopLocation()
-        val gap = v.info?.optInt("endGap", 0) ?: 0
-        turnDistance.text = "Arrived"
-        turnText.text = if (gap > 0) "The road route ends here. The destination is about $gap m away. Check access." else "You have arrived."
-        then.text = ""
-        guideStatus.text = "Location stopped. Nothing about this trip was uploaded or kept."
-        say("You have arrived.")
-    }
-
-    private fun stopLocation() {
-        locator.stop()
-        main.removeCallbacks(noFix)
-    }
-
-    private fun stopGuidance() {
-        stopLocation()
-        v.session?.close()
-        v.session = null
-        v.voice?.stop()
+        ask("follow") { withLocation("follow") }
     }
 
     private fun stop() {
-        stopGuidance()
-        if (v.plan != null) {
-            show("routes")
-            renderRoutes()
-        } else show("plan")
-        routesStatus.text = "Guidance stopped. Location is off."
-    }
-
-    private fun toggleVoice() {
-        if (v.voiceOn) {
-            v.voiceOn = false
-            v.voice?.stop()
-            voiceButton.text = "Voice off"
-            return
-        }
-        val ready = { usable: Boolean ->
-            if (!usable) {
-                voiceButton.text = "No offline voice"
-                guideStatus.text = "This device has no English on-device voice, so directions stay on screen."
-            } else {
-                v.voiceOn = true
-                voiceButton.text = "Voice on"
-            }
-        }
-        v.voice?.let { return ready(it.usable) }
-        voiceButton.text = "Checking voices…"
-        v.voice = Voice(applicationContext) { usable -> main.post { ready(usable) } }
+        v.stopGuidance()
+        v.view = if (v.plan != null) "routes" else "plan"
+        v.routesStatus = "Guidance stopped. Location is off."
+        render()
     }
 
     @Deprecated("Back handling for every supported Android version")
     override fun onBackPressed() {
-        when (v.view) {
-            "guide" -> stop()
-            "routes" -> back()
+        when {
+            v.view == "guide" && v.session != null -> stop()
+            v.view == "routes" && v.plan != null -> back()
             else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-    }
-
-    override fun onDestroy() {
-        // Leaving the app ends guidance; a recreated screen picks it up again.
-        if (isFinishing) {
-            stopGuidance()
-            v.view = if (v.plan != null) "routes" else "plan"
-        }
-        super.onDestroy()
-    }
-
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        /** A start from the device's position is refused after this long. */
+        const val STALE_START = 5 * 60_000L
+        /** After this long in the background, the next return starts a new visit. */
+        const val IDLE_VISIT = 30 * 60_000L
     }
 }
