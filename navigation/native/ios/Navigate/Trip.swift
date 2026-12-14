@@ -60,8 +60,9 @@ final class Trip {
      * nothing resumes location without consent. Then screens may resume.
      */
     func returned() {
-        // Time spent guiding in the background is not an absence.
-        if following { leftAt = nil }
+        // Time spent guiding in the background is not an absence; guidance
+        // whose location was turned off meanwhile is not guiding.
+        if following, locator.watching { leftAt = nil }
         if let leftAt, Date().timeIntervalSince(leftAt) > Limits.idleVisit {
             allowed.removeAll()
             if from?.at != nil { from = nil }

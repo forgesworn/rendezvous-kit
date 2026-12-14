@@ -140,8 +140,10 @@ enum Service {
 
 /// Undo gzip when a static host serves the stored file as-is, within `limit`
 /// bytes. One member only, checked against the length and CRC-32 in the last
-/// eight bytes: the app's own files are single members, so a second member or
-/// trailing bytes fail that check and count as damaged.
+/// eight bytes: the app's own files are single members. Apple's decoder does
+/// not say where the first member ends, so a differing second member or
+/// trailing bytes fail the check, but an exact repeat of the first member
+/// would pass with the first member's data.
 func gunzip(_ data: Data, limit: Int = 32 << 20) throws -> Data {
     let bytes = [UInt8](data)
     guard bytes.count >= 18, bytes[0] == 0x1f, bytes[1] == 0x8b else { return data }
@@ -287,7 +289,11 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         guard manager.authorizationStatus != .notDetermined, let done = onAnswer else { return }
         onAnswer = nil
         let allowed = [CLAuthorizationStatus.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus)
-        done(allowed && manager.accuracyAuthorization == .fullAccuracy)
+        guard allowed, manager.accuracyAuthorization != .fullAccuracy else { return done(allowed) }
+        // Precise was turned off in the first prompt: ask for it for this use.
+        manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "Guidance") { [weak self] _ in
+            DispatchQueue.main.async { done(self?.manager.accuracyAuthorization == .fullAccuracy) }
+        }
     }
 
     /// Follow the position until `stop`, replacing any earlier watch or pending `once`.
@@ -338,9 +344,11 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Location turned off for the app: stop asking. Guidance then shows it is waiting.
+    /// Location turned off for the app: stop asking. A pending `once` answers
+    /// at once with whatever it has; guidance then shows it is waiting.
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if (error as? CLError)?.code == .denied { stop() }
+        guard (error as? CLError)?.code == .denied else { return }
+        if let expiry { expiry.perform() } else { stop() }
     }
 }
 

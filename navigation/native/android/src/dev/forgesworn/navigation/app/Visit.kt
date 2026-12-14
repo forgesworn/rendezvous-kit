@@ -147,10 +147,44 @@ object Visit {
             fromText = ""
         }
         if (session != null) {
+            val ended = !arrived
             stopGuidance()
             view = if (plan != null) "routes" else "plan"
-            routesStatus = "Guidance ended after a long time away. Start again when you are ready."
+            routesStatus = if (ended) "Guidance ended after a long time away. Start again when you are ready." else ""
         }
+    }
+
+    /**
+     * The app went out of sight. The time away counts towards a new visit.
+     * Guidance carries on only under a notification that can still show, so
+     * turning notifications off mid-guidance pauses it; a pending "Use my
+     * location" ends.
+     */
+    fun away() {
+        leftAt = System.currentTimeMillis()
+        if (following && background && !GuidanceService.allowed(app)) {
+            background = false
+            GuidanceService.stop(app)
+        }
+        if (following && !background) {
+            stopLocation()
+            guide.status = "Paused while the app was out of sight. Allow notifications for Navigate to keep guiding with the screen locked."
+        } else if (!following && locator.watching) {
+            locator.stop()
+            planStatus = ""
+        }
+    }
+
+    /** The app is in sight again: a long absence ends the visit, then paused guidance resumes. */
+    fun back() {
+        if (leftAt > 0 && System.currentTimeMillis() - leftAt > Config.IDLE_VISIT_MS) expire()
+        leftAt = 0
+        if (!following) return
+        // Notifications allowed since guidance paused: it may now carry on out of sight.
+        if (!background && GuidanceService.allowed(app)) {
+            background = runCatching { GuidanceService.start(app) }.isSuccess
+        }
+        if (!locator.watching) watch()
     }
 
     fun findRoutes(req: JSONObject) {
@@ -242,6 +276,7 @@ object Visit {
     // ---------- Guidance ----------
     private val noFix = Runnable {
         guide.status = "Waiting for a fresh position. Directions are still listed after you stop."
+        GuidanceService.update(app)
         renderGuide()
     }
 
@@ -296,6 +331,7 @@ object Visit {
         if (!following || !locator.watching) return
         if (!time.isFinite() || abs(System.currentTimeMillis() - time) > 20_000) {
             guide.status = "Waiting for a fresh position."
+            GuidanceService.update(app)
             return renderGuide()
         }
         waitForFix()

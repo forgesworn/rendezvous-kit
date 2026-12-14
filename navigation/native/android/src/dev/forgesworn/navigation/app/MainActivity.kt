@@ -101,26 +101,12 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (v.leftAt > 0 && System.currentTimeMillis() - v.leftAt > Config.IDLE_VISIT_MS) v.expire()
-        v.leftAt = 0
-        if (v.following && !v.locator.watching) v.watch()
+        v.back()
         render()
     }
 
     override fun onStop() {
-        // The time away counts towards a new visit. Guidance under its
-        // notification carries on; without one it pauses, and a pending
-        // "Use my location" ends.
-        if (!isChangingConfigurations) {
-            v.leftAt = System.currentTimeMillis()
-            if (v.following && !v.background) {
-                v.stopLocation()
-                v.guide.status = "Paused while the app was out of sight. Allow notifications for Navigate to keep guiding with the screen locked."
-            } else if (!v.following && v.locator.watching) {
-                v.locator.stop()
-                v.planStatus = ""
-            }
-        }
+        if (!isChangingConfigurations) v.away()
         super.onStop()
     }
 

@@ -22,9 +22,19 @@ class GuidanceService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            Visit.stopFromOutside(this, "Guidance stopped. Location is off.")
-            return START_NOT_STICKY
+        when (intent?.action) {
+            STOP -> {
+                Visit.stopFromOutside(this, "Guidance stopped. Location is off.")
+                if (!foreground) stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            // Swiped away (Android 14 and later allow it): location is still
+            // running, so the notification and its Stop come straight back.
+            SHOW -> {
+                if (foreground && wanted) getSystemService(NotificationManager::class.java).notify(ID, notification(this))
+                else if (!foreground) stopSelf(startId)
+                return START_NOT_STICKY
+            }
         }
         // Android requires this promptly after every start, even one that was
         // cancelled while the service was starting; then it may stop.
@@ -50,6 +60,9 @@ class GuidanceService : Service() {
         private const val ID = 1
         private const val CHANNEL = "guidance"
         private const val STOP = "dev.forgesworn.navigation.STOP"
+        private const val SHOW = "dev.forgesworn.navigation.SHOW"
+        private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        private var later: Runnable? = null
         private var shown = ""
         /** Whether guidance wants the service; it may still be starting. */
         private var wanted = false
@@ -78,26 +91,41 @@ class GuidanceService : Service() {
             if (!wanted) return
             wanted = false
             shown = ""
-            if (foreground) context.stopService(Intent(context, GuidanceService::class.java))
+            later?.let(handler::removeCallbacks)
+            later = null
+            if (foreground) {
+                foreground = false
+                context.stopService(Intent(context, GuidanceService::class.java))
+            }
         }
 
         private var shownAt = 0L
 
-        /** Show the latest turn, only when what it shows changes, and at most once a second. */
+        /**
+         * Show the latest turn, only when what it shows changes, and at most
+         * once a second; a change inside that second shows when it ends.
+         */
         fun update(context: Context) {
             if (!foreground) return
             val text = Visit.guide.let { title(it) + it.turn }
+            if (text == shown) return
             val now = android.os.SystemClock.elapsedRealtime()
-            if (text == shown || now - shownAt < 1000) return
+            if (now - shownAt < 1000) {
+                if (later == null) {
+                    val app = context.applicationContext
+                    later = Runnable { later = null; update(app) }.also { handler.postDelayed(it, 1000 - (now - shownAt)) }
+                }
+                return
+            }
             shown = text
             shownAt = now
             context.getSystemService(NotificationManager::class.java).notify(ID, notification(context))
         }
 
         private fun title(g: GuideText) = when {
-            g.distance.isNotEmpty() -> g.distance
             g.status.startsWith("Low accuracy") -> "Position unclear"
-            else -> "Waiting for your position"
+            g.status.startsWith("Waiting") || g.distance.isEmpty() -> "Waiting for your position"
+            else -> g.distance
         }
 
         private fun notification(context: Context): Notification {
@@ -128,6 +156,8 @@ class GuidanceService : Service() {
                 .setPublicVersion(hidden)
                 .setContentIntent(open)
                 .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .setDeleteIntent(PendingIntent.getService(context, 2, Intent(context, GuidanceService::class.java).setAction(SHOW),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 .build()
         }
     }
