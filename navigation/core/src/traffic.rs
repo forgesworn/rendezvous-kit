@@ -48,6 +48,16 @@ impl Source {
             Source::Scotland => SCOTLAND_NEAR_METRES,
         }
     }
+    /// Whether a point lies in the area this source reports on. The outlines
+    /// are coarse and generous; they only decide whether "no reports nearby"
+    /// can be said of a route at all.
+    pub fn covers(self, lat: f64, lon: f64) -> bool {
+        let outline: &[[f64; 2]] = match self {
+            Source::Wales => &WALES,
+            Source::Scotland => &SCOTLAND,
+        };
+        inside(outline, lat, lon)
+    }
     /// Parse a snapshot from this source as it stands at `now_ms`.
     pub fn parse(self, data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> {
         match self {
@@ -55,6 +65,32 @@ impl Source {
             Source::Scotland => parse_scotland(data, now_ms),
         }
     }
+}
+
+/// Coarse outline of Wales, [lat, lon], drawn a little outside the border.
+const WALES: [[f64; 2]; 18] = [
+    [53.45, -4.75], [53.47, -3.05], [53.22, -2.93], [52.99, -2.70], [52.85, -3.02], [52.56, -2.98],
+    [52.34, -3.03], [52.08, -3.08], [51.94, -2.88], [51.80, -2.63], [51.60, -2.63], [51.45, -2.98],
+    [51.36, -3.30], [51.52, -4.35], [51.57, -5.35], [52.02, -5.25], [52.50, -4.15], [52.78, -4.85],
+];
+/// Coarse outline of Scotland and its islands, [lat, lon].
+const SCOTLAND: [[f64; 2]; 18] = [
+    [54.60, -5.20], [54.93, -3.60], [54.97, -3.04], [55.05, -2.84], [55.17, -2.60], [55.30, -2.33],
+    [55.45, -2.18], [55.65, -2.24], [55.82, -2.02], [56.10, -1.80], [57.70, -1.55], [58.70, -2.30],
+    [59.40, -2.20], [60.00, -0.80], [61.00, -0.50], [61.00, -9.00], [56.70, -8.10], [55.30, -6.40],
+];
+
+fn inside(outline: &[[f64; 2]], lat: f64, lon: f64) -> bool {
+    let mut odd = false;
+    let mut j = outline.len() - 1;
+    for i in 0..outline.len() {
+        let ([ya, xa], [yb, xb]) = (outline[i], outline[j]);
+        if (ya > lat) != (yb > lat) && lon < (xb - xa) * (lat - ya) / (yb - ya) + xa {
+            odd = !odd;
+        }
+        j = i;
+    }
+    odd
 }
 
 /// One mapped report.
@@ -368,6 +404,25 @@ mod tests {
         let data = Source::Scotland.parse(&scotland(NOW, &[beside, side_street].join(",")), NOW).unwrap();
         let near = alerts_within(&track, &data.reports, Source::Scotland.near_metres());
         assert_eq!(near.iter().map(|a| a.report).collect::<Vec<_>>(), [0], "{near:?}");
+    }
+
+    #[test]
+    fn coverage_is_per_source() {
+        for (place, lat, lon, wales, scotland) in [
+            ("Cardiff", 51.48, -3.18, true, false),
+            ("Rhayader", 52.30, -3.51, true, false),
+            ("Bristol", 51.45, -2.59, false, false),
+            ("Liverpool", 53.41, -2.98, false, false),
+            ("Edinburgh", 55.95, -3.19, false, true),
+            ("Lerwick", 60.15, -1.15, false, true),
+            ("Kirkwall", 58.98, -2.96, false, true),
+            ("Peterhead", 57.50, -1.78, false, true),
+            ("Stornoway", 58.21, -6.39, false, true),
+            ("Carlisle", 54.89, -2.93, false, false),
+            ("Newcastle", 54.97, -1.61, false, false),
+        ] {
+            assert_eq!((Source::Wales.covers(lat, lon), Source::Scotland.covers(lat, lon)), (wales, scotland), "{place}");
+        }
     }
 
     #[test]

@@ -99,7 +99,9 @@ const disclosures = {
   ],
 }
 function ask(kind, ...args) {
-  if (state.allowed.has(kind)) return Promise.resolve(true)
+  // A postcode lookup names its area, so each area is asked about separately.
+  const key = kind === 'postcode' ? kind + ':' + args[0] : kind
+  if (state.allowed.has(key)) return Promise.resolve(true)
   const [title, text] = disclosures[kind](...args)
   const dialog = $('consent')
   $('consent-title').textContent = title
@@ -111,7 +113,7 @@ function ask(kind, ...args) {
       () => {
         const yes = dialog.returnValue === 'yes'
         // Saving and rerouting are confirmed every time.
-        if (yes && !['save', 'reroute'].includes(kind)) state.allowed.add(kind)
+        if (yes && !['save', 'reroute'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -253,13 +255,16 @@ function openPlan(req, plan) {
 }
 
 function alertLabel(r) {
+  if (r.source === 'scotland' && r.status === 'planned') return r.kind === 'closure' ? 'Planned closure' : 'Planned road works'
   if (r.source === 'scotland') return r.kind === 'closure' ? 'Road closed' : 'Road works'
   return r.kind === 'works' ? 'Roadworks' : 'Incident'
 }
 function alertTimes(r) {
   if (r.times) return ' (' + r.times + ')'
   if (r.start === undefined) return ''
-  return r.start > Date.now() ? ' (from ' + when(r.start) + ' until ' + when(r.end) + ')' : ' (until ' + when(r.end) + ')'
+  if (r.start > Date.now()) return ' (planned from ' + when(r.start) + ' until ' + when(r.end) + ')'
+  if (r.status === 'planned') return ' (planned from ' + when(r.start) + ', not confirmed as started; until ' + when(r.end) + ')'
+  return ' (until ' + when(r.end) + ')'
 }
 
 function renderRoutes() {
@@ -357,6 +362,7 @@ function judgeTraffic() {
   clearTimeout(state.trafficTimer)
   const now = Date.now()
   const routes = state.summary.map(() => [])
+  const covered = state.summary.map(() => false)
   const notes = []
   let next = Infinity
   let usable = false
@@ -369,6 +375,7 @@ function judgeTraffic() {
     try {
       const result = state.plan.traffic(held.bytes, now, source.name)
       result.routes.forEach((list, i) => routes[i].push(...list))
+      result.covered.forEach((yes, i) => (covered[i] ||= yes))
       notes.push(result.credit + ' Published ' + ago(result.asOf) + '.')
       next = Math.min(next, result.expires, result.nextChange ?? Infinity)
       usable = true
@@ -380,8 +387,10 @@ function judgeTraffic() {
     held.seen = true
   }
   for (const list of routes) list.sort((a, b) => a.metres - b.metres)
-  // With no usable source, routes are shown as if never checked.
-  state.traffic.routes = usable ? routes : []
+  // A route no usable source reports on is shown as if never checked, so
+  // it is never told "no reports nearby".
+  state.traffic.routes = usable ? routes.map((list, i) => (covered[i] ? list : undefined)) : []
+  if (usable && !covered.some(Boolean)) notes.push('No current official reports cover these routes.')
   $('traffic-note').textContent = notes.join(' ') + ' Open Government Licence v3.0. Reports are advisory and never change a route time.'
   if (next < Infinity)
     state.trafficTimer = setTimeout(() => {

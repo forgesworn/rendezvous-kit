@@ -14,12 +14,13 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler
 import zipfile
 
 DAILY = 'https://downloads.srwr.scot/disruptions-export/api/v1/daily/'
-BLOB = re.compile(r'https://srwrexport\.blob\.core\.windows\.net/prod-disruptions-export/'
-                  r'SRWRDisruptionsExport\d{8}\.zip\?[\w%=&.:-]+')
+BLOB_HOST = 'srwrexport.blob.core.windows.net'
+BLOB_PATH = re.compile(r'/prod-disruptions-export/SRWRDisruptionsExport\d{8}\.zip')
 LIFETIME = 30 * 3600          # a missed daily export makes the snapshot stale
 HORIZON = LIFETIME            # works starting within the snapshot's life
 MAX_ZIP = 32 << 20
@@ -53,17 +54,24 @@ REFERENCE = re.compile(r'[A-Za-z0-9][A-Za-z0-9/. \\-]{2,39}')
 DAY = 86400
 
 
+def export_file(url):
+    """The publisher's export file, with whatever signed query it carries."""
+    parts = urlsplit(url)
+    return (parts.scheme == 'https' and parts.hostname == BLOB_HOST and parts.port is None
+            and not parts.username and BLOB_PATH.fullmatch(parts.path) is not None and not parts.fragment)
+
+
 class OneBlob(HTTPRedirectHandler):
     """Follow only the publisher's redirect to its own export file."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if req.full_url != DAILY or not BLOB.fullmatch(newurl):
+        if req.full_url != DAILY or not export_file(newurl):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def fetch():
     with build_opener(OneBlob).open(DAILY, timeout=60) as response:
-        if response.status != 200 or not BLOB.fullmatch(response.url):
+        if response.status != 200 or not export_file(response.url):
             raise ValueError('Unexpected export location')
         date = parsedate_to_datetime(response.headers['Last-Modified'])
         if not date.tzinfo:
@@ -79,8 +87,9 @@ def moment(text):
 
 
 def clean(text, limit=160):
+    """Limits count UTF-16 units, as the client does."""
     text = ' '.join(text.split())
-    return text if text and len(text) <= limit and not CONTACT.search(text) else ''
+    return text if text and len(text.encode('utf-16-le')) // 2 <= limit and not CONTACT.search(text) else ''
 
 
 def rows(archive, name, needed):

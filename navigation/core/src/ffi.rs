@@ -178,6 +178,8 @@ pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len
         let bulletin = source.parse(&data, now_ms)?;
         let near = source.near_metres();
         let routes = plan.tracks.iter().map(|t| alerts_json(&bulletin, &alerts_within(t, &bulletin.reports, near))).collect();
+        // Whether "no reports nearby" can be said of each route from this source.
+        let covered = plan.routes.iter().map(|r| Value::Bool(r.path.iter().any(|p| source.covers(p[0], p[1])))).collect();
         Ok(obj(vec![
             ("source", Some(Value::Str(source.name().into()))),
             ("asOf", Some(Value::Num(bulletin.as_of))),
@@ -185,6 +187,7 @@ pub unsafe extern "C" fn nav_plan_traffic(plan: *const Plan, ptr: *const u8, len
             ("expires", Some(Value::Num(bulletin.expires))),
             ("nextChange", bulletin.next_change.map(Value::Num)),
             ("routes", Some(Value::Arr(routes))),
+            ("covered", Some(Value::Arr(covered))),
         ]))
     }))
 }

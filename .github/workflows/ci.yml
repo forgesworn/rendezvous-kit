@@ -37,6 +37,7 @@ jobs:
         run: |
           node navigation/scripts/conformance.mjs
           node navigation/scripts/mutate.mjs
+          node navigation/scripts/scotland-contract.mjs
           rustup target add wasm32-unknown-unknown
           node navigation/scripts/build.mjs --wasm
           node navigation/scripts/conformance.mjs

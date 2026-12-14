@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from scotland import snapshot, publish, LIFETIME
+from scotland import snapshot, publish, export_file, LIFETIME
 
 NOW = 1797229907  # 2026-12-14T05:11:47Z
 HOUR = 3600
@@ -120,6 +120,22 @@ class Scotland(unittest.TestCase):
                 activity('A-DUP', Street='Older Road', LastUpdatedDateTimeUTC=stamp(NOW - 9 * HOUR))]
         data = snapshot(source(export(rows)), NOW)
         self.assertEqual([r['title'] for r in data['reports']], ['New Road, Edinburgh: road closed'])
+
+    def test_lengths_count_utf16_units_like_the_client(self):
+        wide = '\U0001D504' * 45  # 45 characters, 90 UTF-16 units
+        data = snapshot(source(export([activity('A-WIDE', Street=wide, Location=wide * 2)])), NOW)
+        self.assertEqual(data['reports'][0]['title'], 'Unnamed road, Edinburgh: road closed')
+        self.assertNotIn('detail', data['reports'][0])
+
+    def test_only_the_publishers_export_file_is_followed(self):
+        good = ('https://srwrexport.blob.core.windows.net/prod-disruptions-export/SRWRDisruptionsExport20261214.zip'
+                '?se=2026-12-14T12%3A06%3A40Z&sp=r&sv=2026-10-06&sr=b&sig=a%2Bb%2Fc+d%3D')
+        self.assertTrue(export_file(good))
+        for bad in [good.replace('https:', 'http:'), good.replace('srwrexport.', 'evil.'),
+                    good.replace('.net/', '.net.evil.org/'), good.replace('20261214', '2026121'),
+                    good.replace('.zip', '.exe'), good.replace('srwrexport.blob', 'user@srwrexport.blob'),
+                    good.replace('.windows.net', '.windows.net:8443'), good + '#x']:
+            self.assertFalse(export_file(bad), bad)
 
     def test_empty_export(self):
         self.assertEqual(snapshot(source(export([])), NOW)['reports'], [])

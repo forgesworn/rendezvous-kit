@@ -154,6 +154,11 @@ try {
   await consent('yes')
   await page.waitForFunction(() => document.getElementById('to').value === 'CF99 1SN, Cardiff')
   assert.equal(count('postal/CF.json.gz'), 1)
+  // Another postcode area is a new disclosure and is asked about again.
+  await $('from').fill('NP20 1AA')
+  await page.getByRole('button', { name: 'Look up postcode NP20 1AA' }).click()
+  await consent('no')
+  assert.equal(calls.filter((c) => c.url.startsWith('postal/NP')).length, 0, 'A new area is not fetched without asking')
 
   // Start from the local directory; declining location reads no position.
   await $('here').click()
@@ -207,13 +212,14 @@ try {
   await $('check-traffic').click()
   await page.locator('#traffic-note', { hasText: 'No current Welsh reports' }).waitFor()
   assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register/, 'Scotland is judged on its own')
-  assert.doesNotMatch(await options.nth(0).textContent(), /1 report/)
+  assert.match(await $('traffic-note').textContent(), /No current official reports cover these routes/)
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/, 'A Cardiff route is not told "no reports" from Scottish data')
   // A current snapshot expires on the device without another request.
   mock.traffic = () => bulletin(Date.now() - 20 * 60000 + 3000)
   await $('check-traffic').click()
   await page.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
   await page.locator('#traffic-note', { hasText: 'Welsh reports have expired' }).waitFor({ timeout: 10000 })
-  assert.doesNotMatch(await options.nth(0).textContent(), /1 report/)
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
   assert.equal(count('traffic/wales-v1.json'), 3)
   assert.equal(count('traffic/scotland-v1.json'), 3)
   console.log('Search, consent, route comparison and Welsh reports passed')
@@ -408,6 +414,8 @@ try {
     scottishWorks(Date.now() - 3 * 3600000, [
       { id: 'EX002-SYNTHETIC/1', lat: 55.9519, lon: -3.1994, kind: 'closure', title: 'Princes Street, Edinburgh: road closed', detail: 'between Hanover Street and Frederick Street', status: 'active', start: Date.now() - 3600000, end: closureEnds },
       { id: 'EX003-SYNTHETIC/1', lat: 55.9580, lon: -3.1994, kind: 'works', title: 'Queen Street, Edinburgh: lane closure', status: 'active', start: Date.now() - 3600000, end: Date.now() + 3600000 },
+      // Scheduled to have started, but not reported as started.
+      { id: 'EX004-SYNTHETIC/1', lat: 55.9504, lon: -3.2070, kind: 'works', title: 'Princes Street, Edinburgh: temporary traffic lights', status: 'planned', start: Date.now() - 2 * 3600000, end: Date.now() + 5 * 3600000 },
     ])
   mock.traffic = () => bulletin(Date.now() - 60000)
   const scot = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
@@ -428,13 +436,14 @@ try {
   const scotBefore = calls.filter((c) => c.url === 'traffic/scotland-v1.json').length
   await e.click('#check-traffic')
   await e.locator('#consent button[value=yes]').click()
-  await e.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
+  await e.locator('#route-list .route', { hasText: '2 reports nearby' }).waitFor()
   const closure = await e.textContent('#alerts')
   assert.match(closure, /Road closed · .* along Princes Street, Edinburgh: road closed, between Hanover Street and Frederick Street \(until /)
+  assert.match(closure, /Planned road works · .* along Princes Street, Edinburgh: temporary traffic lights \(planned from .*, not confirmed as started; until /)
   assert.doesNotMatch(closure, /Queen Street/, 'Works on a parallel street are not on this drive')
-  await e.locator('#route-list .route', { hasText: 'No reports nearby' }).waitFor({ timeout: 15000 })
+  await e.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor({ timeout: 15000 })
   assert.ok(Date.now() >= closureEnds, 'The closure dropped out when it ended')
-  assert.equal(await e.textContent('#alerts'), '')
+  assert.doesNotMatch(await e.textContent('#alerts'), /Road closed/)
   assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/, 'Welsh reports are still current')
   assert.equal(calls.filter((c) => c.url === 'traffic/scotland-v1.json').length, scotBefore + 1, 'No new download')
   mock.scotland = () => scottishWorks(Date.now() - 31 * 3600000)
