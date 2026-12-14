@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createTraffic } from '../traffic-kit/index.js'
 import { fairerWithTraffic } from '../docs/traffic-fairness.js'
+import { compareJourneys } from '../docs/lib/planner.js'
 
 const kit = await createTraffic(readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url)))
 const NOW = 1_800_000_000_000
@@ -49,6 +50,7 @@ const times = (ranked, venue) => ranked.find((r) => r.venue === venue).travelTim
   assert.equal(result.winner.baseline, A)
   assert.equal(result.winner.live, B)
   assert.equal(result.winner.changed, true)
+  assert.deepEqual([result.winner.baselineIndex, result.winner.liveIndex], [0, 1])
   assert.deepEqual(result.changes, [{ venue: A, person: 'Driver 2', baseline: 20, minutes: 35, delay: 15, reason: 'A483 closed at Howey' }])
   assert.deepEqual(times(result.live, A), { 'Driver 1': 10, 'Driver 2': 35, Walker: 10 })
   assert.deepEqual(times(result.live, B), { 'Driver 1': 18, 'Driver 2': 24, Walker: 12 })
@@ -86,10 +88,31 @@ for (const over of [{ verified: false }, { source: 'community' }, { person: 'Wal
   assert.equal(weighted.winner.live, A)
 }
 
-// Damaged input is refused rather than ignored.
+// Unreachable journeys are skipped as compareJourneys skips them, and only
+// delayed journeys reach the kit, so large groups are not capped by it.
+{
+  const unreachable = [...records, { venue: { name: 'Rhayader' }, travelTimes: { 'Driver 1': Infinity, 'Driver 2': 30, Walker: 40 } }]
+  const result = plan({ records: unreachable })
+  assert.deepEqual(result.baseline, compareJourneys(unreachable, budgets))
+  assert.equal(result.winner.live, B)
+  assert.throws(() => plan({ records: unreachable, delays: [delay({ venue: 2, person: 'Driver 1' })] }), /without a time/)
+  const crowd = Array.from({ length: 40 }, (_, i) => 'Person ' + i)
+  const many = Array.from({ length: 30 }, (_, v) => ({ venue: { name: 'Place ' + v }, travelTimes: Object.fromEntries(crowd.map((p, i) => [p, 10 + v + i])) }))
+  const big = fairerWithTraffic(kit, { records: many, budgets: Object.fromEntries(crowd.map((p) => [p, 120])), modes: Object.fromEntries(crowd.map((p) => [p, 'drive'])) }, NOW)
+  assert.equal(big.winner.baselineIndex, 0)
+  // Two records sharing one venue object are still told apart.
+  const shared = [records[0], { venue: A, travelTimes: { 'Driver 1': 18, 'Driver 2': 24, Walker: 12 } }]
+  const twice = plan({ records: shared })
+  assert.deepEqual([twice.winner.baselineIndex, twice.winner.liveIndex, twice.winner.changed], [0, 1, true])
+}
+
+// Damaged input is refused rather than ignored, and a delay cannot name its
+// own journey id to move to another place or person.
 assert.throws(() => plan({ delays: [delay({ person: 'Nobody' })] }), /unknown journey/)
+assert.throws(() => plan({ delays: [delay({ venue: 5 })] }), /unknown journey/)
 assert.throws(() => plan({ delays: [delay({ minutes: 0 })] }), /Invalid journeys or delays/)
-assert.throws(() => plan({ modes: { 'Driver 1': 'drive', 'Driver 2': 'drive' } }), /needs a mode/)
+assert.throws(() => plan({ modes: { 'Driver 1': 'drive', Walker: 'walk' } }), /needs a mode/)
 assert.throws(() => plan({}, Number.NaN), /finite/)
+assert.deepEqual(plan({ delays: [delay({ journey: '1/0' })] }).changes.map((c) => [c.venue, c.person]), [[A, 'Driver 2']])
 
 console.log('Traffic-aware fairness: a verified 15-minute delay moves the meeting from A to B, the walk is unchanged and expiry restores A')

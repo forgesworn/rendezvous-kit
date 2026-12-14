@@ -19,8 +19,11 @@ export interface TrafficAlert {
   /** When the restriction applies, in milliseconds (Scotland). */
   start?: number
   end?: number
+  /** The report's centre. */
   lat: number
   lon: number
+  /** The report's point nearest the route, [lat, lon]: its centre, or the nearest point on its own geometry. Pin it here. */
+  at: [number, number]
   /** The works' own points, lines or rings (Scotland), when matched by them. */
   geometry?: [number, number][][]
 }

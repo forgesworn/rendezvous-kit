@@ -79,7 +79,9 @@ export function drawMap(svg, { land, routes = [], selected = 0, start, end, aler
     layers.push(node('polyline', { points: line(routes[selected]), class: 'route-main' }))
   }
   for (const a of alerts) {
-    const [px, py] = [x(a.lon), y(a.lat)]
+    // Pin where the report meets the route, not at the middle of long works.
+    const [lat, lon] = a.at ?? [a.lat, a.lon]
+    const [px, py] = [x(lon), y(lat)]
     layers.push(node('path', { d: `M${px},${py - 11}L${px + 10},${py + 7}L${px - 10},${py + 7}Z`, class: 'alert-mark ' + a.kind }))
   }
   if (start) layers.push(node('circle', { cx: x(start.lon), cy: y(start.lat), r: 7, class: 'start-mark' }))

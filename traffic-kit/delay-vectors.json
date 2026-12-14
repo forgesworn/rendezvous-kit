@@ -654,6 +654,157 @@
    }
   },
   {
+   "name": "a delay applies from the moment it starts",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1800000000000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "A470 closed northbound"
+    }
+   }
+  },
+  {
+   "name": "of two equal delays, the first listed gives the reason",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "First report"
+     },
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "Second report"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "First report"
+    }
+   }
+  },
+  {
    "name": "no delays at all leaves every time as it was",
    "now": 1800000000000,
    "input": {

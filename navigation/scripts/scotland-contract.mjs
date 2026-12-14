@@ -63,6 +63,10 @@ if (live) {
   const hanover = result.routes[0].find((r) => r.title.startsWith('Hanover Street'))
   assert.ok(hanover && hanover.offset < 30, 'Hanover Street is matched by its line: ' + JSON.stringify(hanover))
   assert.equal(hanover.geometry[0].length, 2)
+  // Its pin is where the line meets the drive, about 490 m south of its centre.
+  const metres = (a, b) => Math.hypot((a[0] - b[0]) * 111195, (a[1] - b[1]) * 111195 * Math.cos((a[0] * Math.PI) / 180))
+  assert.ok(metres(hanover.at, [hanover.lat, hanover.lon]) > 400, 'Hanover Street pin: ' + JSON.stringify(hanover.at))
+  for (const r of result.routes[0].filter((r) => !r.geometry)) assert.deepEqual(r.at, [r.lat, r.lon])
   assert.deepEqual(result.routes[0].map((r) => r.title).sort(), [
     'Hanover Street, Edinburgh: road closed',
     'Princes Street, Edinburgh: lane closure',

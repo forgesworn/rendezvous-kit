@@ -343,6 +343,9 @@ pub struct Alert {
     pub report: usize,
     pub metres: f64,
     pub offset: f64,
+    /// The report's point nearest the route: its centre, or the nearest
+    /// point sampled on its own geometry. Pin the report here.
+    pub at: [f64; 2],
 }
 
 /// Order nearby reports by progress along the drive. A nearby report is
@@ -363,7 +366,7 @@ pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
         .filter_map(|(i, r)| {
             let centre = track.locate([r.lat, r.lon], None, 0.).ok()?;
             if r.geometry.is_empty() {
-                return (centre.offset_metres <= near).then_some(Alert { report: i, metres: centre.metres, offset: centre.offset_metres });
+                return (centre.offset_metres <= near).then_some(Alert { report: i, metres: centre.metres, offset: centre.offset_metres, at: [r.lat, r.lon] });
             }
             // Every geometry point is within `reach` of the centre, so none can be
             // close enough. The route measures offsets on a local flat map, not
@@ -372,8 +375,8 @@ pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
                 return None;
             }
             nearest(track, &r.geometry)
-                .filter(|p| p.offset_metres <= close)
-                .map(|p| Alert { report: i, metres: p.metres, offset: p.offset_metres })
+                .filter(|(p, _)| p.offset_metres <= close)
+                .map(|(p, at)| Alert { report: i, metres: p.metres, offset: p.offset_metres, at })
         })
         .collect();
     hits.sort_by(|a, b| a.metres.total_cmp(&b.metres));
@@ -382,14 +385,14 @@ pub fn alerts_on(track: &Track, bulletin: &Bulletin) -> Vec<Alert> {
 
 /// The point of the geometry nearest the route, sampled every SAMPLE_METRES
 /// or, for long geometry, MAX_SAMPLES times in all.
-fn nearest(track: &Track, geometry: &[Vec<[f64; 2]>]) -> Option<forgesworn_map::track::TrackPosition> {
+fn nearest(track: &Track, geometry: &[Vec<[f64; 2]>]) -> Option<(forgesworn_map::track::TrackPosition, [f64; 2])> {
     let length: f64 = geometry.iter().flat_map(|part| part.windows(2)).map(|p| crate::distance(p[0][0], p[0][1], p[1][0], p[1][1])).sum();
     let spacing = SAMPLE_METRES.max(length / MAX_SAMPLES);
-    let mut best: Option<forgesworn_map::track::TrackPosition> = None;
+    let mut best: Option<(forgesworn_map::track::TrackPosition, [f64; 2])> = None;
     let mut consider = |p: [f64; 2]| {
         if let Ok(at) = track.locate(p, None, 0.) {
-            if best.as_ref().is_none_or(|b| at.offset_metres < b.offset_metres) {
-                best = Some(at);
+            if best.as_ref().is_none_or(|(b, _)| at.offset_metres < b.offset_metres) {
+                best = Some((at, p));
             }
         }
     };
@@ -416,7 +419,7 @@ pub fn alerts_within(track: &Track, reports: &[Report], near: f64) -> Vec<Alert>
         .enumerate()
         .filter_map(|(i, r)| {
             let pos = track.locate([r.lat, r.lon], None, 0.).ok()?;
-            (pos.offset_metres <= near).then_some(Alert { report: i, metres: pos.metres, offset: pos.offset_metres })
+            (pos.offset_metres <= near).then_some(Alert { report: i, metres: pos.metres, offset: pos.offset_metres, at: [r.lat, r.lon] })
         })
         .collect();
     hits.sort_by(|a, b| a.metres.total_cmp(&b.metres));
@@ -486,6 +489,7 @@ pub fn alerts_json(bulletin: &Bulletin, alerts: &[Alert]) -> Value {
                     ("end", r.window.map(|w| Value::Num(w.1))),
                     ("lat", Some(Value::Num(r.lat))),
                     ("lon", Some(Value::Num(r.lon))),
+                    ("at", Some(Value::Arr(vec![Value::Num(a.at[0]), Value::Num(a.at[1])]))),
                     ("geometry", (!r.geometry.is_empty()).then(|| geometry_json(&r.geometry))),
                 ])
             })

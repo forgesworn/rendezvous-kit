@@ -33,6 +33,12 @@ for (const c of vectors.cases) {
   assert.equal(got.expires, c.expect.expires, c.name)
   assert.equal(got.nextChange ?? null, c.expect.nextChange, c.name)
   assert.deepEqual(got.alerts.map((a) => a.title), c.expect.alerts, c.name)
+  for (const a of got.alerts) {
+    assert.ok(Array.isArray(a.at) && a.at.length === 2, c.name)
+    if (!a.geometry) assert.deepEqual(a.at, [a.lat, a.lon], c.name)
+    else assert.ok(a.geometry.flat().length && a.offset <= 30, c.name)
+    if (c.expect.maxOffset !== undefined) assert.ok(a.offset <= c.expect.maxOffset, c.name + ': ' + a.offset)
+  }
   if (Array.isArray(c.expect.coverage)) assert.ok(got.coverage >= c.expect.coverage[0] && got.coverage <= c.expect.coverage[1], c.name + ': ' + got.coverage)
   else assert.equal(got.coverage, c.expect.coverage, c.name)
 }

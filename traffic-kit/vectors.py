@@ -126,12 +126,13 @@ for metres, matched in [(27, True), (33, False)]:
 # The crossings are off-centre, so sampling only each segment's midpoint
 # would miss them.
 crossing = [north(*mid, 100), north(*mid, -217)]
+# maxOffset: sampled every 10 m, the nearest sample is within 5 m of the crossing.
 case('scotland: a closed road crossing the drive is matched between its far-apart points', 'scotland',
      scotland([sr('Hanover Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[crossing])]),
-     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Hanover Street, Edinburgh: road closed'], 'coverage': 1}, 'edinburgh')
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Hanover Street, Edinburgh: road closed'], 'maxOffset': 6, 'coverage': 1}, 'edinburgh')
 case('scotland: works are matched when only their second part meets the drive', 'scotland',
      scotland([sr('Frederick Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 500), north(*mid, 600)], crossing])]),
-     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Frederick Street, Edinburgh: road closed'], 'coverage': 1}, 'edinburgh')
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Frederick Street, Edinburgh: road closed'], 'maxOffset': 6, 'coverage': 1}, 'edinburgh')
 case('scotland: works are not matched when none of their parts comes near the drive', 'scotland',
      scotland([sr('Frederick Street, Edinburgh: road closed', north(*mid, 150), NOW - HOUR, NOW + HOUR, geometry=[[north(*mid, 500), north(*mid, 600)], [north(*mid, -150), north(*mid, -140)]])]),
      {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': [], 'coverage': 1}, 'edinburgh')
@@ -139,7 +140,7 @@ ring_ends = [[55.9514, -3.2023], [55.9524, -3.1965]]
 ring = [north(*ring_ends[0], -217 / k), north(*ring_ends[1], -217 / k), north(*ring_ends[1], 100 / k), north(*ring_ends[0], 100 / k), north(*ring_ends[0], -217 / k)]
 case('scotland: an outline the drive passes through is matched where the drive crosses its edge', 'scotland',
      scotland([sr('Princes Street Gardens, Edinburgh: works area', north(*mid, 150 / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[ring])]),
-     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Princes Street Gardens, Edinburgh: works area'], 'coverage': 1}, 'edinburgh')
+     {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Princes Street Gardens, Edinburgh: works area'], 'maxOffset': 6, 'coverage': 1}, 'edinburgh')
 case('scotland: point works 20 m from the drive are matched', 'scotland',
      scotland([sr('Princes Street, Edinburgh: lane closure', north(*mid, 20 / k), NOW - HOUR, NOW + HOUR, kind='works', geometry=[[north(*mid, 20 / k)]])]),
      {'reports': 1, 'expires': S + 30 * HOUR, 'nextChange': NOW + HOUR, 'alerts': ['Princes Street, Edinburgh: lane closure'], 'coverage': 1}, 'edinburgh')

@@ -45,8 +45,11 @@ fn shared_vectors() {
         assert_eq!(bulletin.expires, expect.get("expires").and_then(Value::num).unwrap(), "{name}");
         assert_eq!(bulletin.next_change, field(expect, "nextChange").and_then(Value::num), "{name}");
         let track = Track::new(&route).unwrap();
-        let titles: Vec<&str> =
-            alerts_on(&track, &bulletin).iter().map(|a| bulletin.reports[a.report].title.as_str()).collect();
+        let alerts = alerts_on(&track, &bulletin);
+        let titles: Vec<&str> = alerts.iter().map(|a| bulletin.reports[a.report].title.as_str()).collect();
+        if let Some(most) = expect.get("maxOffset").and_then(Value::num) {
+            assert!(alerts.iter().all(|a| a.offset <= most), "{name}: {:?}", alerts.iter().map(|a| a.offset).collect::<Vec<_>>());
+        }
         let wanted: Vec<&str> = expect.get("alerts").and_then(Value::arr).unwrap().iter().map(|t| t.str().unwrap()).collect();
         assert_eq!(titles, wanted, "{name}");
         let share = coverage(source, &route);
