@@ -103,19 +103,20 @@ class MainActivity : Activity() {
         super.onStart()
         if (v.leftAt > 0 && System.currentTimeMillis() - v.leftAt > Config.IDLE_VISIT_MS) v.expire()
         v.leftAt = 0
-        // Guidance resumes in the foreground; there is no background guidance yet.
         if (v.following && !v.locator.watching) v.watch()
         render()
     }
 
     override fun onStop() {
+        // The time away counts towards a new visit. Guidance under its
+        // notification carries on; without one it pauses, and a pending
+        // "Use my location" ends.
         if (!isChangingConfigurations) {
             v.leftAt = System.currentTimeMillis()
-            // No location in the background: guidance pauses, and a pending "Use my location" ends.
-            if (v.following) {
+            if (v.following && !v.background) {
                 v.stopLocation()
-                v.guide.status = "Paused while the app was in the background."
-            } else if (v.locator.watching) {
+                v.guide.status = "Paused while the app was out of sight. Allow notifications for Navigate to keep guiding with the screen locked."
+            } else if (!v.following && v.locator.watching) {
                 v.locator.stop()
                 v.planStatus = ""
             }
@@ -344,16 +345,22 @@ class MainActivity : Activity() {
         eta.update(g.eta)
         remaining.update(g.remaining)
         guideStatus.update(g.status)
-        voiceButton.text = when (v.voiceState) {
+        voiceButton.update(when (v.voiceState) {
             "on" -> "Voice on"
             "checking" -> "Checking voices…"
             "none" -> "No offline voice"
             else -> "Voice off"
+        })
+        // The screen stays on only while following; the window is told only on a change.
+        val awake = v.view == "guide" && v.following
+        if (awake != keptAwake) {
+            keptAwake = awake
+            if (awake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        // The screen stays on only while following.
-        if (v.view == "guide" && v.following) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
+
+    private var keptAwake = false
 
     private fun renderRoutes() {
         val plan = v.plan ?: return
@@ -405,7 +412,12 @@ class MainActivity : Activity() {
         "postcode" -> "Look up a postcode" to "Download the postcode list for area $arg from ${Service.host}. Only the area letters are sent; the full postcode is matched on this device. The server also sees your IP address."
         "location" -> "Use your location" to "Read this device’s position to set the start. It stays on this device unless you then ask for routes, which sends the start point."
         "route" -> "Find routes online" to "Send the start and destination to ${Service.host} to calculate road routes. The server receives your IP address and these two points. Repeated requests can reveal your movement. Comparing the routes then happens on this device."
-        "follow" -> "Follow with your location" to "Use this device’s position to guide you. Positions are processed on this device and never uploaded. Location stops when you press Stop, arrive or leave the app."
+        "follow" -> "Follow with your location" to "Your position guides you turn by turn.\n\n" +
+            "On this device: your position is used here and is not sent while you follow the route.\n\n" +
+            "Positioning: satellites only, with no Wi-Fi or mobile network lookup.\n\n" +
+            "In the background: guidance continues if you switch apps or lock the screen. A notification shows the next turn and a Stop button. " +
+            "With notifications off, guidance pauses while the app is out of sight.\n\n" +
+            "Stops: when you arrive or press Stop, or close the app from recent apps."
         else -> error(kind)
     }
 
@@ -436,11 +448,21 @@ class MainActivity : Activity() {
         render()
     }
 
-    /** Ask Android for precise location only when it is first needed. */
+    /**
+     * Ask Android for precise location only when it is first needed, and for
+     * the guidance notification once, when guidance first starts.
+     */
     private fun withLocation(kind: String) {
-        if (v.locator.permitted()) return proceed(kind, true)
+        val wanted = mutableListOf<String>()
+        if (!v.locator.permitted()) wanted += listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (kind == "follow" && Build.VERSION.SDK_INT >= 33 && !v.askedNotifications &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            v.askedNotifications = true
+            wanted += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (wanted.isEmpty()) return proceed(kind, v.locator.permitted())
         v.waitingFor = kind
-        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
+        requestPermissions(wanted.toTypedArray(), 1)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
@@ -529,16 +551,25 @@ class MainActivity : Activity() {
     private fun useLocation() = ask("location") { withLocation("location") }
 
     // ---------- Routes ----------
-    private fun findRoutes() {
-        val to = v.to ?: return run { v.planStatus = "Choose a destination from the matches first."; render() }
-        val from = v.from ?: return run { v.planStatus = "Choose a start, or use your location."; render() }
+    /** The chosen points, if both are set and the start is not an old position. */
+    private fun points(): Pair<Place, Place>? {
+        val to = v.to ?: return run { v.planStatus = "Choose a destination from the matches first."; render(); null }
+        val from = v.from ?: return run { v.planStatus = "Choose a start, or use your location."; render(); null }
         if (from.at > 0 && System.currentTimeMillis() - from.at > Config.STALE_START_MS) {
             v.from = null
             v.fromText = ""
             v.planStatus = "Your location from ${clock(from.at)} is out of date. Use your location again, or search for a start."
-            return render()
+            render()
+            return null
         }
+        return from to to
+    }
+
+    private fun findRoutes() {
+        points() ?: return
         ask("route") {
+            // The points may have changed, or aged, while the question was open.
+            val (from, to) = points() ?: return@ask
             val req = JSONObject()
                 .put("from", JSONObject().put("lat", from.lat).put("lon", from.lon))
                 .put("to", JSONObject().put("lat", to.lat).put("lon", to.lon))

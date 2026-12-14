@@ -140,6 +140,15 @@ const service_calls = () => calls.filter((c) => c.path.startsWith('/rendezvous/'
 // used. Events are matched by this install's uid, which no earlier install
 // shares, so the device clock is not needed.
 let uid = ''
+/** The title and text of the app's guidance notification, or null when none is shown. */
+async function notified() {
+  const records = (await adb('shell', 'dumpsys', 'notification', '--noredact')).split('NotificationRecord(')
+  const ours = records.find((r) => r.includes('pkg=' + PACKAGE) && r.includes('android.title='))
+  if (!ours) return null
+  const field = (name) => ours.match(new RegExp('android\\.' + name + '=String \\((.*)\\)'))?.[1] ?? ''
+  return field('title') + ' · ' + field('text')
+}
+
 async function registrations() {
   const events = (await adb('shell', 'dumpsys', 'location'))
     .split('\n')
@@ -244,6 +253,8 @@ try {
   await waitFor(withText('Follow with your location'), 'the guidance consent')
   await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue'))
   await tap(await waitFor((n) => /permission_allow_foreground_only_button|permission_allow_one_time_button/.test(n['resource-id'] ?? ''), 'the location permission prompt'))
+  // Refuse notifications this time: guidance must then pause out of sight.
+  await tap(await waitFor((n) => /permission_deny_button$/.test(n['resource-id'] ?? ''), 'the notification permission prompt'))
   await waitFor(containing('Waiting for your position'), 'the guidance screen')
   const track = prepareTrack(bayDrives().paths[0])
   const fix = async ([lat, lon]) => {
@@ -269,14 +280,27 @@ try {
   assert.deepEqual(following.providers, ['gps'], 'Satellite positioning only')
   assert.equal(following.open.length, 1, 'One location request while following, across screen rebuilds')
   pass('guidance follows positions and names the next turn, through screen rebuilds')
-  // Leaving the app stops location; returning resumes it.
+  // Without notifications, leaving the app pauses location; returning resumes it.
   await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
   await sleep(1500)
-  assert.deepEqual((await registrations()).open, [], 'No location request while the app is in the background')
+  assert.deepEqual((await registrations()).open, [], 'No location out of sight without the notification')
+  assert.equal(await notified(), null, 'No notification without permission')
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
   await waitFor(containing('take the 2nd exit onto Bute Street'), 'the guidance on returning')
   assert.equal((await registrations()).open.length, 1, 'Location resumes on returning')
-  pass('leaving the app stops location, and returning resumes guidance')
+  pass('without notifications, leaving the app pauses location, and returning resumes guidance')
+  // Paused guidance does not outlive a long absence (8 seconds in the check's
+  // build): it ends, rather than taking location again, and consent is asked afresh.
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(9500)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(containing('Guidance ended after a long time away'), 'paused guidance ending after a long absence')
+  assert.deepEqual((await registrations()).open, [], 'No location after a long absence')
+  await tap(await waitFor(withText('Start'), 'Start after the absence'))
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue, asked again'))
+  await waitFor(withText('Stop'), 'guidance again')
+  assert.equal((await registrations()).open.length, 1, 'Following again')
+  pass('paused guidance ends after a long absence, and consent is asked again')
   for (let m = 360; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
   for (let i = 0; i < 3; i++) await fix(bayDrives().paths[0].at(-1))
   await waitFor(withText('Arrived'), 'arrival')
@@ -296,23 +320,43 @@ try {
   await tap(await waitFor(withText('Stop'), 'Stop'))
   await waitFor(containing('Guidance stopped. Location is off.'), 'the stopped message')
 
-  // A long absence ends the visit: guidance stops rather than taking
-  // location again, and consent is asked afresh. The check's build counts
-  // 8 seconds as long.
+  // With notifications allowed, guidance carries on out of sight, and the
+  // notification follows the next turn.
+  await adb('shell', 'pm', 'grant', PACKAGE, 'android.permission.POST_NOTIFICATIONS')
   await tap(await waitFor(withText('Start'), 'Start again'))
   await waitFor(withText('Stop'), 'guidance without asking again in the same visit')
-  assert.equal((await registrations()).open.length, 1, 'Following again')
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(containing('Turn right onto Westgate Street'), 'guidance from the start again')
   await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(1500)
+  assert.equal((await registrations()).open.length, 1, 'Location carries on out of sight')
+  assert.match(await notified() ?? '', /Westgate Street/, 'The notification names the next turn')
+  for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
+  await sleep(1000)
+  assert.match(await notified() ?? '', /Bute Street/, 'The notification follows the drive out of sight')
+  await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+  await shot('6-notification')
+  pass('with notifications allowed, guidance carries on out of sight and the notification names the next turn')
+  // The notification's Stop ends guidance and location.
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true', 'the notification Stop'))
+  await sleep(1500)
+  await adb('shell', 'cmd', 'statusbar', 'collapse')
+  assert.deepEqual((await registrations()).open, [], 'Stop in the notification ends location')
+  assert.equal(await notified(), null, 'The notification goes with guidance')
+  pass('the notification Stop ends guidance and location')
+
+  // A long absence starts a new visit, so consent is asked afresh. The
+  // check's build counts 8 seconds as long, from when guidance ended.
   await sleep(9500)
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
-  await waitFor(containing('Guidance ended after a long time away'), 'guidance ending after a long absence')
+  await waitFor(containing('Guidance stopped. Location is off.'), 'the routes after the notification Stop')
   assert.deepEqual((await registrations()).open, [], 'No location after a long absence')
   await tap(await waitFor(withText('Start'), 'Start after the absence'))
   await waitFor(withText('Follow with your location'), 'consent asked again')
   await tap(await waitFor((n) => n.text?.toLowerCase() === 'not now', 'Not now'))
   await waitFor(containing('Location not used'), 'the refusal')
   assert.deepEqual((await registrations()).open, [], 'Refusing takes no location')
-  pass('a long absence ends guidance and asks for consent again')
+  pass('a long absence asks for consent again')
 
   // A start from the device's position is named with its time and refused
   // once old (10 seconds in the check's build), before anything is sent.

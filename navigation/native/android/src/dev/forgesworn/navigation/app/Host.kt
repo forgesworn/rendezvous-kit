@@ -220,10 +220,10 @@ class Voice(context: Context, ready: (Boolean) -> Unit) {
             engine?.setAudioAttributes(attributes)
             engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
-                override fun onDone(id: String?) = release()
+                override fun onDone(id: String?) = finished(id)
                 @Deprecated("Required by the interface")
-                override fun onError(id: String?) = release()
-                override fun onStop(id: String?, interrupted: Boolean) = release()
+                override fun onError(id: String?) = finished(id)
+                override fun onStop(id: String?, interrupted: Boolean) = finished(id)
             })
             ready(voice != null)
         }
@@ -243,7 +243,16 @@ class Voice(context: Context, ready: (Boolean) -> Unit) {
         // Speak only with the chosen on-device voice; the engine's default could need a connection.
         if (engine.setVoice(v) != TextToSpeech.SUCCESS || engine.voice?.isNetworkConnectionRequired != false) return
         if (Build.VERSION.SDK_INT >= 26) audio?.requestAudioFocus(focus as AudioFocusRequest)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "prompt")
+        latest = "prompt-" + (++spoken)
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, latest)
+    }
+
+    private var spoken = 0
+    @Volatile private var latest = ""
+
+    /** A prompt cut short by the next one must not hand focus back while the next is speaking. */
+    private fun finished(id: String?) {
+        if (id == latest) release()
     }
 
     private fun release() {

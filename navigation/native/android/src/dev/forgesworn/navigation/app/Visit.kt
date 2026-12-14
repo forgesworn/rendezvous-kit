@@ -76,6 +76,8 @@ object Visit {
     var session: NavCore.Guide? = null
     var info: JSONObject? = null
     var following = false
+    /** Whether guidance carries on out of sight, under the guidance notification. */
+    var background = false
     var arrived = false
     val guide = GuideText()
     /** The step waiting for Android's permission answer: "location" or "follow". */
@@ -97,9 +99,29 @@ object Visit {
         screen?.renderGuide()
     }
 
+    private lateinit var app: Context
+    /** Whether the notification permission was asked for in this process, so it is asked once. */
+    var askedNotifications = false
+
     /** The location service, made once for the process. */
     fun attach(context: Context) {
         if (!::locator.isInitialized) locator = Locator(context.applicationContext)
+        app = context.applicationContext
+    }
+
+    /** Guidance ended from the notification or by swiping the app away. */
+    fun stopFromOutside(context: Context, message: String) {
+        if (session == null) return GuidanceService.stop(context)
+        stopGuidance()
+        endedAway()
+        if (view == "guide") view = if (plan != null) "routes" else "plan"
+        routesStatus = message
+        render()
+    }
+
+    /** Guidance that ends while the app is away starts the clock on a new visit from then. */
+    private fun endedAway() {
+        if (leftAt > 0) leftAt = System.currentTimeMillis()
     }
 
     fun choose(which: String, place: Place) {
@@ -113,10 +135,12 @@ object Visit {
     }
 
     /**
-     * A new visit after a long absence: consent is asked again, a location
-     * start is dropped, and guidance ends rather than taking location again.
+     * A new visit after a long absence: consent is asked again and a location
+     * start is dropped. Guidance running out of sight under its notification
+     * is not an absence; paused guidance ends rather than taking location again.
      */
     fun expire() {
+        if (following && background) return
         allowed.clear()
         if ((from?.at ?: 0) > 0) {
             from = null
@@ -173,12 +197,18 @@ object Visit {
 
     fun lookUpPostcode(which: String, area: String, q: String) {
         planStatus = "Looking up the postcode…"
+        // A late answer must not replace what has been typed or chosen since.
+        val typed = if (which == "to") toText else fromText
         work.execute {
             val outcome = runCatching {
                 val pack = gunzip(Service.request("postal/$area.json.gz", limit = 8 shl 20))
                 parsed(NavCore.postcodeMatch(String(pack, Charsets.UTF_8), q)) as JSONArray
             }
             main.post {
+                if ((if (which == "to") toText else fromText) != typed) {
+                    planStatus = ""
+                    return@post render()
+                }
                 outcome.onFailure { planStatus = "Postcode lookup failed: ${it.message}" }
                 outcome.onSuccess { hits ->
                     if (hits.length() == 0) planStatus = "That postcode is not in the list."
@@ -196,8 +226,10 @@ object Visit {
     /** One position for the start, labelled with its time so an old one is recognisable. */
     fun locate() {
         planStatus = "Finding your position…"
+        val typed = fromText
         locator.once { lat, lon, ok ->
-            if (!ok) planStatus = "No position available. Search for a start instead."
+            if (fromText != typed) planStatus = ""
+            else if (!ok) planStatus = "No position available. Search for a start instead."
             else {
                 val now = System.currentTimeMillis()
                 choose("from", Place("Your location at ${clock(now)}", lat, lon, at = now))
@@ -232,6 +264,11 @@ object Visit {
         guide.status = "Waiting for your position…"
         view = "guide"
         watch()
+        // With notifications allowed, guidance carries on with the screen
+        // locked, and the notification shows the next turn. Without them it
+        // pauses whenever the app is out of sight.
+        background = GuidanceService.allowed(app)
+        if (background) GuidanceService.start(app)
         return null
     }
 
@@ -264,6 +301,7 @@ object Visit {
         waitForFix()
         val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
         if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
+        if (following) GuidanceService.update(app)
         if (arrived) render() else renderGuide()
     }
 
@@ -299,22 +337,25 @@ object Visit {
         stopLocation()
         following = false
         arrived = true
+        endedAway()
         val gap = info?.optInt("endGap", 0) ?: 0
         guide.distance = "Arrived"
-        guide.turn = if (gap > 0) "The road route ends here. The destination is about $gap m away. Check access." else "You have arrived."
+        guide.turn = if (gap > 0) "The road ends about $gap m from the destination. Check the way in." else "You have arrived."
         guide.then = ""
-        guide.status = "Location stopped. Nothing about this trip was uploaded or kept."
+        guide.status = "Location stopped. Your position was not sent while you followed the route."
         say("You have arrived.")
     }
 
     fun stopLocation() {
         locator.stop()
         main.removeCallbacks(noFix)
+        if (::app.isInitialized) GuidanceService.stop(app)
     }
 
     fun stopGuidance() {
         stopLocation()
         following = false
+        background = false
         arrived = false
         session?.close()
         session = null
