@@ -169,6 +169,7 @@ pub fn parse_wales(data: &Value, now_ms: f64) -> Result<Bulletin, &'static str> 
     let credit = field(data, "credit").and_then(Value::str).ok_or(fail)?;
     let reports = field(data, "reports").and_then(Value::arr).ok_or(fail)?;
     if field(data, "version").and_then(Value::num) != Some(1.)
+        || !now_ms.is_finite()
         || as_of.fract() != 0.
         || as_of.abs() > 9_007_199_254_740_991.
         || as_of > now_ms + 120000.
@@ -486,6 +487,13 @@ mod tests {
             ("Gretna", 55.00, -3.06, false, true),
         ] {
             assert_eq!((Source::Wales.covers(lat, lon), Source::Scotland.covers(lat, lon)), (wales, scotland), "{place}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_clock_refuses_every_snapshot() {
+        for now in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(parse_wales(&bulletin(NOW, ""), now).is_err());
         }
     }
 

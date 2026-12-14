@@ -1,0 +1,49 @@
+/** A source with its own snapshot contract and freshness policy. */
+export type TrafficSource = 'wales' | 'scotland'
+/** A report matched to the route. Coordinates are WGS84 degrees. */
+export interface TrafficAlert {
+  /** Metres along the route to the nearest point. */
+  metres: number
+  /** Metres between the report and the route. */
+  offset: number
+  source: TrafficSource
+  /** 'event' or 'works' for Wales; 'closure' or 'works' for Scotland. */
+  kind: string
+  title: string
+  /** The publisher's times as text (Wales); empty for Scotland. */
+  times: string
+  /** Where on the street (Scotland). */
+  detail?: string
+  /** 'active' or 'planned' (Scotland). */
+  status?: string
+  /** When the restriction applies, in milliseconds (Scotland). */
+  start?: number
+  end?: number
+  lat: number
+  lon: number
+}
+export interface TrafficMatch {
+  source: TrafficSource
+  asOf: number
+  credit: string
+  /** When the snapshot stops being usable. */
+  expires: number
+  /** The next start or end within the snapshot's life, if any. */
+  nextChange?: number
+  /** Reports current at the given time. */
+  reports: number
+  /** Matched reports in order along the route. Advisory only. */
+  alerts: TrafficAlert[]
+  /** Share of the route's length, 0 to 1, in the area the source covers. */
+  coverage: number
+}
+export interface Traffic {
+  match(
+    source: TrafficSource,
+    snapshot: string | Uint8Array | object,
+    route: ReadonlyArray<readonly [number, number]>,
+    now: number,
+  ): TrafficMatch
+}
+/** Load the kit from the bytes of traffic.wasm. */
+export declare function createTraffic(wasmBytes: BufferSource): Promise<Traffic>

@@ -9,6 +9,10 @@ description = "Official traffic snapshots: strict reading, freshness, area cover
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+# The C ABI for the WebAssembly build. Crates that link the kit leave it off.
+ffi = []
+
 [dependencies]
 forgesworn-map = { path = "../../map-kit/rust" }
 

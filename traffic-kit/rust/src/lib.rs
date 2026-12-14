@@ -7,6 +7,8 @@
 //! Coordinates are WGS84 `[lat, lon]` in degrees, distances are metres and
 //! times are milliseconds since the Unix epoch.
 
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod json;
 mod traffic;
 

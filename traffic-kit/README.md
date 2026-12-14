@@ -1,6 +1,6 @@
 # Traffic Kit
 
-A Rust crate for reading official traffic snapshots and matching them to a route. It performs no I/O and reads no clock: the caller supplies the snapshot bytes, the route and the time. A matched report is advisory. Nothing here closes a road or changes a journey time.
+A Rust crate, also built as WebAssembly with a small JavaScript binding, for reading official traffic snapshots and matching them to a route. It performs no I/O and reads no clock: the caller supplies the snapshot bytes, the route and the time. A matched report is advisory. Nothing here closes a road or changes a journey time.
 
 ## Units
 
@@ -42,8 +42,25 @@ for alert in alerts_within(&track, &bulletin.reports, Source::Scotland.near_metr
 let share = coverage(Source::Scotland, &path);
 ```
 
+## Web
+
+`traffic.wasm` is the same crate built for WebAssembly with its C ABI, and `index.js` is a thin binding with no other code. The binding makes no requests, so the host fetches the snapshot itself.
+
+```js
+import { createTraffic } from '@forgesworn/traffic-kit'
+
+const traffic = await createTraffic(wasmBytes)
+const result = traffic.match('scotland', snapshotText, [[55.9496, -3.2105], [55.9533, -3.1883]], Date.now())
+// result.alerts in order along the route, result.coverage from 0 to 1,
+// result.expires and result.nextChange for when to judge again
+```
+
+`match` throws on an unknown source, a time that is not a finite number, a route that is not at least two `[lat, lon]` pairs, or a snapshot that is refused.
+
+To rebuild, run `node traffic-kit/build.mjs`. It builds with the `ffi` feature, maps the checkout and home directory to fixed names, and refuses a binary that names a local path. Then run `node traffic-kit/test.mjs`. Crates that link the kit leave `ffi` off, so they do not export its symbols.
+
 ## Shared vectors
 
-`vectors.json` holds 42 cases with hand-written expectations: acceptance and refusal, freshness edges, report limits, matching distances and coverage. The crate's tests read them, and so does the planner's check (`scripts/traffic.test.mjs`) for the Wales contract it shares.
+`vectors.json` holds 42 cases with hand-written expectations: acceptance and refusal, freshness edges, report limits, matching distances and coverage. The crate's tests, the WebAssembly build's test (`test.mjs`) and the planner's check (`scripts/traffic.test.mjs`, for the Wales contract it shares) all read them.
 
-From the repository root, run `cargo test --manifest-path traffic-kit/rust/Cargo.toml` and `node scripts/traffic.test.mjs`.
+From the repository root, run `cargo test --manifest-path traffic-kit/rust/Cargo.toml`, `node traffic-kit/test.mjs` and `node scripts/traffic.test.mjs`.

@@ -1,0 +1,11 @@
+{
+  "name": "@forgesworn/traffic-kit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Official traffic snapshots read strictly, judged for freshness and matched to a route, in Rust and WebAssembly",
+  "exports": "./index.js",
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "traffic.wasm", "README.md", "LICENSE"],
+  "sideEffects": false,
+  "license": "MIT"
+}

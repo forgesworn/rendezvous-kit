@@ -43,6 +43,9 @@ jobs:
           node navigation/scripts/build.mjs --wasm
           node navigation/scripts/conformance.mjs
           git checkout -- navigation/web/core.wasm
+          node traffic-kit/build.mjs
+          node traffic-kit/test.mjs
+          git checkout -- traffic-kit/traffic.wasm
       - run: npm run pack:standalone
       - name: Check the playground on desktop and mobile
         run: |
