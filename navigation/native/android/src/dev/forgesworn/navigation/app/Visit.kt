@@ -43,6 +43,14 @@ class GuideText {
     var arrival = ""
 }
 
+/** The report files fetched for the open routes, and how they were last judged. */
+class Traffic(val held: Map<ReportSource, Held>) {
+    var judged: Judged? = null
+}
+
+/** What the traffic note says before anything is checked. */
+const val TRAFFIC_NOTE = "Optional. Official reports for Wales and road works in Scotland."
+
 /**
  * What one visit holds, for the life of the process only, and the guidance
  * itself. The one thing written to storage is a route the person chose to
@@ -85,6 +93,20 @@ object Visit {
     var openedInfo: JSONObject? = null
     /** Whether the device reported no connection at launch. It is never found out by sending a request. */
     var offline = false
+    /** Traffic reports for the open routes; null until checked. Never kept past them. */
+    var traffic: Traffic? = null
+    var trafficNote = TRAFFIC_NOTE
+    var trafficBusy = false
+    /** Bumped whenever the traffic shown changes, so the cards are drawn again. */
+    var trafficRev = 0
+    private var trafficRound = 0
+    /** The time reports are judged at. Only the gallery pins it, so a shot never goes stale. */
+    var pinned: Long? = null
+    fun now(): Long = pinned ?: System.currentTimeMillis()
+    private val rejudge = Runnable {
+        judgeTraffic()
+        render()
+    }
     /** Routes to show: a plan from a request, or a saved route opened. */
     val hasRoutes get() = plan != null || opened != null
 
@@ -170,6 +192,7 @@ object Visit {
             return false
         }
         stopGuidance()
+        clearTraffic()
         plan?.close()
         plan = null
         opened = now
@@ -288,6 +311,7 @@ object Visit {
 
     private fun openPlan(made: NavCore.Plan, name: String) {
         stopGuidance()
+        clearTraffic()
         plan?.close()
         plan = made
         opened = null
@@ -302,12 +326,84 @@ object Visit {
 
     fun closePlan() {
         stopGuidance()
+        clearTraffic()
         plan?.close()
         plan = null
         opened = null
         openedInfo = null
         routesStatus = ""
         view = "plan"
+    }
+
+    // ---------- Traffic reports ----------
+    /** Forget the reports and anything still on its way. Called before the plan they were matched to is closed. */
+    fun clearTraffic(note: String = TRAFFIC_NOTE) {
+        trafficRound++
+        main.removeCallbacks(rejudge)
+        traffic = null
+        trafficNote = note
+        trafficBusy = false
+        trafficRev++
+    }
+
+    /** Say something under the traffic section, without touching the reports. */
+    fun noteTraffic(text: String) {
+        trafficNote = text
+        trafficRev++
+    }
+
+    /**
+     * Download the two shared files, each on its own so one failing never hides the other, then
+     * match them to the routes on this device. Called only after consent; nothing about the routes is sent.
+     */
+    fun checkTraffic() {
+        val asked = plan ?: return
+        val round = ++trafficRound
+        main.removeCallbacks(rejudge)
+        trafficBusy = true
+        trafficNote = "Checking…"
+        trafficRev++
+        work.execute {
+            val got = reportSources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
+            main.post {
+                // Answers for routes that have gone, or a newer check, are dropped.
+                if (round != trafficRound || plan !== asked) return@post
+                val held = LinkedHashMap<ReportSource, Held>()
+                reportSources.forEachIndexed { i, source ->
+                    held[source] = got[i].fold({ Held(bytes = it) }, { Held(error = source.label + " unavailable: " + (it.message ?: "no answer")) })
+                }
+                traffic = Traffic(held)
+                trafficBusy = false
+                judgeTraffic()
+                render()
+            }
+        }
+    }
+
+    /** Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download. */
+    fun judgeTraffic() {
+        val held = traffic ?: return
+        val current = plan ?: return
+        main.removeCallbacks(rejudge)
+        val at = now()
+        val judged = judge(current, held.held, summary.length(), at)
+        held.judged = judged
+        trafficNote = judged.note
+        trafficRev++
+        if (judged.due != Long.MAX_VALUE && pinned == null) main.postDelayed(rejudge, minOf(Int.MAX_VALUE.toLong(), maxOf(0L, judged.due - at) + 50))
+    }
+
+    /** Gallery: reports from fixture bytes, judged at [at]. */
+    fun galleryTraffic(wales: String, scotland: String, at: Long) {
+        pinned = at
+        traffic = Traffic(mapOf(reportSources[0] to Held(bytes = wales), reportSources[1] to Held(bytes = scotland)))
+        judgeTraffic()
+    }
+
+    /** Gallery: judge again at a later time, as the device would when reports have expired. */
+    fun galleryLater(at: Long) {
+        pinned = at
+        judgeTraffic()
     }
 
     fun lookUpPostcode(which: String, area: String, q: String) {

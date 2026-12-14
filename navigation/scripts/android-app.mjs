@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, castle, metres, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 import { gzipSync } from 'node:zlib'
@@ -82,6 +82,10 @@ if (check) {
       }
       return json(response)
     }
+    // The two shared traffic files, as the planner serves them.
+    const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
+    if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -240,7 +244,7 @@ const night = async (on) => {
 async function runGallery() {
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-save,routes-1,routes-2,routes-3,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -419,6 +423,53 @@ try {
   await shot('3-routes')
   pass('the routes arrive on a screen rebuilt while they were requested, in light and dark')
   pass('one route request after consent, carrying only the two points, and every header is a fixed value')
+
+  // Traffic reports: asked once a visit. Refusing sends nothing. After consent, exactly the two
+  // shared files are fetched, with no body and fixed headers; chips appear on the covered cards and
+  // the chosen route's reports are listed. Reports never change a time, an order or a reason.
+  const cards = async () => (await screen()).filter((n) => n.checkable === 'true' && /^\d+ min, /.test(n.text ?? '')).map((n) => n.text)
+  const toTop = async () => {
+    for (let i = 0; i < 3; i++) await adb('shell', 'input', 'swipe', '540', '1000', '540', '2100', '300')
+  }
+  const plain = await cards()
+  const beforeTraffic = calls.length
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports'))
+  await waitFor(dialogTitled('Check traffic reports'), 'the traffic consent')
+  await shot('3-consent-traffic')
+  await tap(await waitFor(isNo, 'Not now'))
+  await scrolled(withText('Not checked. Routes are compared without reports.'), 'the refusal note')
+  await sleep(800)
+  assert.equal(calls.length, beforeTraffic, 'Refusing the traffic check sends nothing')
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports, again'))
+  await waitFor(dialogTitled('Check traffic reports'), 'the traffic consent, asked again after a refusal')
+  assert.equal(calls.length, beforeTraffic, 'Nothing is sent while the question is open')
+  await tap(await waitFor(isYes, 'Check reports'))
+  await toTop()
+  await waitFor((n) => n.checkable === 'true' && /1 report nearby$/.test(n.text ?? ''), 'the traffic chip on the first route')
+  await waitFor((n) => n.checkable === 'true' && /No reports nearby$/.test(n.text ?? ''), 'the traffic chip on the second route')
+  const traffic = calls.slice(beforeTraffic)
+  assert.deepEqual(traffic.map((c) => c.path).sort(), ['/rendezvous/traffic/scotland-v1.json', '/rendezvous/traffic/wales-v1.json'], 'Exactly the two shared files')
+  for (const c of traffic) {
+    assert.equal(c.method, 'GET')
+    assert.equal(c.body, '', 'No body')
+    const { host: h, ...fixed } = c.headers
+    assert.deepEqual(fixed, { 'user-agent': 'Navigate', connection: 'Keep-Alive', 'accept-encoding': 'gzip' }, 'Only fixed headers are sent')
+  }
+  const tagged = await cards()
+  tagged.forEach((text, i) => assert.ok(text.startsWith(plain[i] + ', '), 'A report changes no time, order or reason: ' + text))
+  assert.match(tagged[0], /, 1 report nearby$/)
+  assert.match(tagged[1], /, No reports nearby$/)
+  await scrolled(containing('Bute Street: lane closed for resurfacing'), "the chosen route's report")
+  await scrolled((n) => /^Roadworks · [\d.]+ k?m along/.test(n.text ?? ''), 'its label and distance along')
+  await shot('3-routes-traffic')
+  await toTop()
+  // Checking again in the same visit asks nothing; the second route lists no reports.
+  await tap(await scrolled(withText('Check again'), 'Check again'))
+  await toTop()
+  await waitFor((n) => n.checkable === 'true' && /1 report nearby$/.test(n.text ?? ''), 'the chips after checking again')
+  assert.ok(!(await screen()).some((n) => n['resource-id'] === 'android:id/alertTitle'), 'Asked once a visit')
+  assert.equal(calls.length, beforeTraffic + 4, 'Four traffic requests in all, and nothing else')
+  pass('traffic: refusing sends nothing; after consent exactly the two shared files are fetched, with no body and fixed headers; chips and the chosen route reports appear, and no time, order or reason changes')
 
   // Saving is asked about every time. Refusing writes nothing and sends nothing;
   // a save lands in the app's no-backup folder, and saving again says what it replaces.
@@ -658,9 +709,14 @@ try {
   await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
   await waitFor(containing('is out of date'), 'the old start refused')
   pass('a start from the device names its time and is refused once old')
-  assert.deepEqual(service_calls().map((c) => c.path), Array(3).fill('/rendezvous/api/route'), 'Following sent nothing')
+  assert.deepEqual(service_calls().map((c) => c.path).sort(), [
+    ...Array(2).fill('/rendezvous/traffic/scotland-v1.json'),
+    ...Array(2).fill('/rendezvous/traffic/wales-v1.json'),
+    ...Array(3).fill('/rendezvous/api/route'),
+  ].sort(), 'Following sent nothing')
+  assert.deepEqual(service_calls().filter((c) => c.path.includes('/traffic/')).map((c) => c.method + c.body), Array(4).fill('GET'), 'The report files were fetched with GET and no body')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
-  pass('following sent nothing; the only requests were the routes and the two new routes asked for')
+  pass('following sent nothing; the only requests were the routes, the two new routes asked for, and the two shared report files twice')
 
   // The saved route, on a cold start with the service unreachable: nothing is asked
   // of the network, it opens, Start guides it, and Delete asks first.

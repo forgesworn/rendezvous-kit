@@ -1,7 +1,7 @@
 // Fixture data for the native state galleries: real router responses and the
 // positions to feed the core for each guidance state. The gallery builds
 // every state by giving these to the core, never by setting text on a view.
-import { bayDrives, castle, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const along = (path, from, to, step = 30) => {
@@ -33,6 +33,7 @@ export function galleryFixtures() {
   const one = { trip: response.trip }
   const slide = (n) => along(paths[0], 0, n)
   const stray = Array.from({ length: 6 }, (_, k) => ({ lat: slide(300).at(-1)[0], lon: slide(300).at(-1)[1] + (250 + k * 10) / 69000, accuracy: 8 }))
+  const now = Date.now()
   const track = (points, accuracy = 5) => points.map(([lat, lon]) => ({ lat, lon, accuracy }))
   return {
     names: { to: 'Senedd, Cardiff Bay', toLong: 'Senedd, Pierhead Street, Cardiff Bay, Cardiff, Wales', from: 'Cardiff Castle' },
@@ -52,6 +53,8 @@ export function galleryFixtures() {
       away: [...track(slide(300)), ...stray],
       arrived: [...track(along(paths[0], 0, Infinity, 60)), ...track([end, end, end], 4)],
     },
+    // The two shared traffic files, as they stood at `now`: Welsh reports a minute old and Scottish works four hours old.
+    traffic: { now, wales: bulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) },
     metres,
   }
 }

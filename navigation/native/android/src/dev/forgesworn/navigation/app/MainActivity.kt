@@ -80,6 +80,11 @@ class MainActivity : Activity() {
     private lateinit var routesStatus: TextView
     private lateinit var routesMap: RouteMapView
     private lateinit var saveButton: Button
+    private lateinit var trafficBox: LinearLayout
+    private lateinit var trafficHead: TextView
+    private lateinit var trafficButton: Button
+    private lateinit var trafficNote: TextView
+    private lateinit var alertList: LinearLayout
 
     // Guidance
     private lateinit var panel: LinearLayout
@@ -107,7 +112,7 @@ class MainActivity : Activity() {
     private var quiet = false
     private var dialog: AlertDialog? = null
     /** The plan and selection the routes screen last drew, to redraw only on change. */
-    private var drawn: Pair<NavCore.Plan?, Int>? = null
+    private var drawn: Triple<NavCore.Plan?, Int, Int>? = null
     private var insets = intArrayOf(0, 0, 0, 0)
     private var root: FrameLayout? = null
     private var shownScreen = ""
@@ -443,7 +448,7 @@ class MainActivity : Activity() {
         b.addView(status)
         b.addView(savedBox)
         b.addView(label(
-            "Postcodes and routes are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
+            "Postcodes, routes and traffic reports are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
                 "No account, ads, analytics or tracking.",
             14f, colour = "muted",
         ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
@@ -483,11 +488,24 @@ class MainActivity : Activity() {
         routesStatus = live(label("", 14f, colour = "muted"))
         routeList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         stepList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Traffic reports, for a car only: optional, asked about once a visit, and never changing a route.
+        trafficHead = section("Traffic")
+        trafficButton = plain("Check traffic reports") { checkTraffic() }
+        trafficNote = live(label(TRAFFIC_NOTE, 14f, colour = "muted"))
+        alertList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        trafficBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(trafficHead)
+            addView(trafficButton)
+            addView(trafficNote)
+            addView(alertList)
+        }
         val content = column().apply {
             addView(routesTo)
             addView(routesFrom)
             addView(routesStatus)
             addView(routeList)
+            addView(trafficBox)
             addView(section("Directions"))
             addView(stepList)
             addView(label("Routes © OpenStreetMap contributors", 12f, colour = "muted").apply { setPadding(0, dp(12), 0, dp(12)) })
@@ -577,14 +595,23 @@ class MainActivity : Activity() {
         routesTo.update("Routes to ${v.planTo}")
         routesFrom.update("From ${v.fromText} · " + modeNames[v.mode])
         val paths = (0 until v.summary.length()).map { flatten(v.summary.getJSONObject(it).getJSONArray("path")) }
+        val now = v.now()
+        val judged = v.traffic?.judged
+        // The chosen route's reports, listed below and pinned on the map.
+        val chosenReports = judged?.routes?.getOrNull(v.selected) ?: emptyList()
         routesMap.data = MapData(
             routes = paths,
             selected = v.selected,
             start = v.from?.let { doubleArrayOf(it.lat, it.lon) },
             end = v.to?.let { doubleArrayOf(it.lat, it.lon) },
+            pins = chosenReports.map { r ->
+                val at = r.optJSONArray("at")
+                Pin(at?.getDouble(0) ?: r.getDouble("lat"), at?.getDouble(1) ?: r.getDouble("lon"), r.optString("kind"))
+            },
         )
-        if (drawn == plan to v.selected && routeList.childCount > 0) return
-        drawn = plan to v.selected
+        if (drawn == Triple(plan, v.selected, v.trafficRev) && routeList.childCount > 0) return
+        drawn = Triple(plan, v.selected, v.trafficRev)
+        renderTraffic(chosenReports, now)
         routeList.removeAllViews()
         for (i in 0 until v.summary.length()) {
             val route = v.summary.getJSONObject(i)
@@ -600,7 +627,10 @@ class MainActivity : Activity() {
                 if (route.optBoolean("motorway")) "Motorway" else null,
                 if (route.optBoolean("ferry")) "Ferry" else null,
             )
-            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via)).joinToString(", ")
+            val reports = judged?.routes?.getOrNull(i) ?: emptyList()
+            val tag = judged?.let { reportTag(reports, it.cover.getOrNull(i), now) }
+            // The traffic tag is always last, in the card and in what it says.
+            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via, tag)).joinToString(", ")
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 isClickable = true
@@ -624,6 +654,17 @@ class MainActivity : Activity() {
                     for (f in flags) row.addView(chip(f, false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
                     chipsRow.addView(row)
                     body.addView(chipsRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                }
+                if (tag != null) {
+                    // Outlined like a flag, with the report's triangle when there are reports.
+                    val kind = reports.firstOrNull()?.optString("kind")
+                    val chip = chip(tag, false).apply {
+                        if (kind != null) {
+                            setCompoundDrawablesRelative(Triangle(col(reportColour(kind)), dp(12)).also { it.setBounds(0, 0, dp(12), dp(12)) }, null, null, null)
+                            compoundDrawablePadding = dp(6)
+                        }
+                    }
+                    body.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
                 }
                 addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 // One node for the whole card: a radio button, checked or not, with every fact in its text.
@@ -650,6 +691,42 @@ class MainActivity : Activity() {
     }
 
     private val modeNames = mapOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")
+
+    /** The Traffic section: its button and note, and the chosen route's reports. A saved route says its reports are not kept. */
+    private fun renderTraffic(reports: List<JSONObject>, now: Long) {
+        val saved = v.opened != null
+        trafficBox.visibility = if (saved || v.mode == "drive") View.VISIBLE else View.GONE
+        trafficHead.visibility = if (saved) View.GONE else View.VISIBLE
+        trafficButton.visibility = if (saved) View.GONE else View.VISIBLE
+        trafficButton.isEnabled = !v.trafficBusy
+        trafficButton.update(if (v.traffic != null) "Check again" else "Check traffic reports")
+        trafficNote.update(if (saved) "Saved route. Traffic reports are not stored with it." else v.trafficNote)
+        alertList.removeAllViews()
+        for (r in reports) {
+            val kind = r.optString("kind")
+            val text = SpannableStringBuilder(reportLabel(r, now) + " · " + distance(r.optDouble("metres", 0.0)) + " along").apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                append("\n" + reportText(r, now))
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, dp(8))
+                addView(View(context).apply { background = Triangle(col(reportColour(kind)), dp(14)) }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { topMargin = dp(5); marginEnd = dp(10) })
+                addView(label(text, 15f).also { it.setPadding(0, 0, 0, 0) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                // One node for the report.
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                contentDescription = text.toString().replace("\n", ". ")
+                for (k in 0 until childCount) getChildAt(k).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            alertList.addView(row)
+        }
+    }
+
+    /** Check the traffic reports: asked once a visit, and nothing is requested before the answer. */
+    private fun checkTraffic() = ask("traffic") {
+        v.checkTraffic()
+        render()
+    }
 
     /** The saved route opened: one card with no choice to make, its map and its directions. */
     private fun renderSavedRoute() {
@@ -679,6 +756,7 @@ class MainActivity : Activity() {
             for (k in 0 until childCount) getChildAt(k).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         routeList.addView(card, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
+        renderTraffic(emptyList(), v.now())
         drawSteps(saved.journey)
     }
 
@@ -1032,6 +1110,7 @@ class MainActivity : Activity() {
             "A postcode lookup sends only the area letters to ${Service.host}.",
             "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
             "A new route from where you are sends your current position and the destination.",
+            "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Every request shows ${Service.host} your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
@@ -1042,6 +1121,7 @@ class MainActivity : Activity() {
             "Town names and postcodes from GeoNames, CC BY 4.0.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
             "Land outline from Natural Earth (public domain).",
+            "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
             "App code is MIT licensed.",
         )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
         val back = ImageButton(this).apply {
@@ -1193,6 +1273,17 @@ class MainActivity : Activity() {
             ),
             "Find new route",
         )
+        "traffic" -> Disclosure(
+            "Check traffic reports",
+            "Two shared files, the same for everyone.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Nothing about your routes.",
+                "The server sees" to "Your IP address.",
+                "On this device" to "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.",
+            ),
+            "Check reports",
+        )
         // [arg] is the name of the route already saved, when there is one.
         "save" -> Disclosure(
             "Save for offline use",
@@ -1258,6 +1349,7 @@ class MainActivity : Activity() {
             "postcode" -> v.planStatus = "Postcode not looked up. Try a town or coordinates."
             "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
+            "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
         }
         render()
     }
