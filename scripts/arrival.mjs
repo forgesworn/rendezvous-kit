@@ -103,7 +103,8 @@ try {
             [51.51, -0.12 + i * 0.01],
           ],
           steps: [
-            { index: 0, text: 'Go east.', minutes: 5 },
+            // The planned first leg takes just over four minutes and displays as five.
+            { index: 0, text: 'Go east.', minutes: i === 0 ? 4.2 : 5 },
             { index: 1, text: 'Arrive.', minutes: 0 },
           ],
         }))

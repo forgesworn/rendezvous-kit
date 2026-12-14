@@ -1,3 +1,4 @@
+import { alongJourney } from './along.js'
 import { OfflineEngine } from './lib/index.js'
 import { unwrapLongitude } from './lib/geohash/geodesy.js'
 import { placeField } from './controls.js'
@@ -8,7 +9,7 @@ import { liveEngine, connection } from './services.js'
 import { walkingNotes, walkingMinutes, walkingKm, remainingGaps } from './approach.js'
 import { routerAvailable } from './recovery.js'
 import { accessNote } from './guidance.js'
-import { chooseAccess, selectedPoint, venueOutline } from './entrances.js'
+import { chooseAccess, selectedPoint, venueOutline, spreadMarkers } from './entrances.js'
 import { journeyChoices } from './choices.js'
 import { openJourney, openItinerary } from './journey.js'
 import { stopEditor, fasterOrder, roadParts, combineParts, showParts } from './stops.js'
@@ -517,57 +518,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       button.setAttribute('aria-pressed', String(viewing === i))
     }
   })
-  // The marker anchor stays on the mapped point. Move only the numbered
-  // button if two doors would share a tap target. A leader shows the offset.
-  function spreadDoors() {
-    if (!doorMarkers.length) return
-    leaders.clearLayers()
-    const seen = []
-    const anchors = doorMarkers.map((marker) => map.latLngToContainerPoint(marker.getLatLng()))
-    const { x: width, y: height } = map.getSize()
-    for (const marker of doorMarkers) {
-      const el = marker.getElement()
-      if (!el) continue
-      const origin = anchors[seen.length]
-      let target = origin
-      if (seen.some((p) => p.distanceTo(origin) < 40)) {
-        search: for (let radius = 42; radius <= 126; radius += 42) {
-          for (let n = 0; n < 16; n++) {
-            const angle = (n * Math.PI) / 8
-            const p = origin.add([Math.round(radius * Math.cos(angle)), Math.round(radius * Math.sin(angle))])
-            if (p.x < 22 || p.y < 62 || p.x > width - 22 || p.y > height - 70) continue
-            if (
-              seen.some((other) => other.distanceTo(p) < 40) ||
-              anchors.some((other) => other.distanceTo(p) < 36)
-            )
-              continue
-            target = p
-            break search
-          }
-        }
-      }
-      seen.push(target)
-      const { x, y } = target.subtract(origin)
-      el.style.translate = x + 'px ' + y + 'px'
-      if (x || y) {
-        const from = marker.getLatLng()
-        const colour = '#185b40'
-        L.polyline([from, map.containerPointToLatLng(target)], {
-          weight: 2,
-          color: colour,
-          interactive: false,
-        }).addTo(leaders)
-        L.circleMarker(from, {
-          radius: 3,
-          fillColor: colour,
-          fillOpacity: 1,
-          weight: 1,
-          color: 'white',
-          interactive: false,
-        }).addTo(leaders)
-      }
-    }
-  }
+  const spreadDoors = () => spreadMarkers(map, doorMarkers, leaders)
   map.on('moveend resize', spreadDoors)
   function drawDoors(i) {
     const place = ends[i]
@@ -684,6 +635,13 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         ? 'Try routes again'
         : 'Compare road routes'
     $('start-trip').hidden = !navigable
+    $('find-stop').hidden =
+      !navigable ||
+      loading ||
+      ends.length >= fields.length ||
+      viewing !== -1 ||
+      !!selectedPlan ||
+      !!transitRequest
     $('solo-arrival').hidden = !ready || !trip || trip.ferry || same
     $('use-place').hidden = !ends[1] || !!ends[1].personal || !canMeet()
     if (!basemap.live())
@@ -1022,6 +980,49 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       paint(false)
       status.textContent = error.message
     }
+  }
+  $('find-stop').onclick = () => {
+    if (!active || picking || loading || !roads || !trips[mode] || ends.length >= fields.length) return
+    const current = trips[mode],
+      token = revision
+    const parts = current.parts ?? [{ selected: current }]
+    const old = Object.entries(trips).map(([key, trip]) => [key, trip.parts])
+    alongJourney({
+      points: points(),
+      parts,
+      mode,
+      area: basemap.area(),
+      duration,
+      distance,
+      arriveBy: Date.parse($('solo-time').value),
+      stays: stays(),
+      modes: old.map(([key]) => key),
+      apply(index, place, stay, routes) {
+        if (!active || token !== revision || current !== trips[mode]) return
+        const rows = editor.read(ends)
+        rows.splice(index, 0, { point: place, text: place.name, stay })
+        const next = {}
+        for (const [key, existing] of old) {
+          if (!routes[key]) continue
+          const parts = existing?.slice() ?? []
+          parts.splice(index, 1, ...routes[key])
+          next[key] = combineParts(
+            parts,
+            rows.map((r) => Number(r.stay)),
+          )
+        }
+        boxes.forEach((b) => b.cancel())
+        invalidate()
+        editor.write(rows)
+        ends.splice(2, ends.length - 2, ...rows.map((r) => r.point))
+        target = 1
+        trips = next
+        roads = true
+        paint()
+        $('start-trip').focus({ preventScroll: true })
+        $('start-trip').scrollIntoView({ block: 'nearest' })
+      },
+    })
   }
   $('map-open').onclick = $('start-trip').onclick = () => openPart(0)
   function openPart(index) {

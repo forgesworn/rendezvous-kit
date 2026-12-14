@@ -1,3 +1,4 @@
+import { alongRoute } from './along-search.js'
 import { unpackRegion } from './regions.js'
 import { createNameIndex, foldName } from './map/names.js'
 import { streetKey, streetSearch } from './map/streets.js'
@@ -74,7 +75,9 @@ export async function openDirectory(buffer, kind = 'venues') {
   }
   const rows = JSON.parse(new TextDecoder().decode(raw))
   let find
-  return ({ query, centre, types, metres }) => {
+  return (options) => {
+    if (options.path) return alongRoute(rows, options)
+    const { query, centre, types, metres } = options
     if (query == null) return withinRadius(rows, centre, types, metres)
     find ??= createNameIndex(
       rows,

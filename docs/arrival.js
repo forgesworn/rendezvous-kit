@@ -6,11 +6,13 @@ import { walkTime } from './approach.js'
 function timing(part) {
   let road = 0
   for (let i = 0; i < part.steps.length - 1; i++) road += part.steps[i].minutes
+  // Ignore floating-point noise when adding fractional minutes from the steps.
+  road = Math.ceil(road - 1e-9)
   const last = walkTime(part.walk)
   return {
-    road: Math.ceil(road),
+    road,
     last,
-    total: walkTime(part.firstWalk) + Math.ceil(road) + last,
+    total: walkTime(part.firstWalk) + road + last,
     startGap: !!part.startGap && !part.firstWalk,
     endGap: !!part.endGap && !part.walk,
     ferry: part.steps.some((s) => s.ferry),
@@ -30,7 +32,7 @@ export function arrivalPlan(parts, stays, index) {
     if (crossing || ferry || (stage === 'firstWalk' && current.ferry)) return null
     const pauses = breaks.slice()
     if (resting) pauses[0] = Math.max(0, pauses[0] - Math.max(0, Math.floor((now - reached) / 1000)))
-    let remaining = resting ? 0 : Math.ceil(minutes * 60)
+    let remaining = resting ? 0 : Math.ceil(minutes * 60 - 1e-9)
     if (stage === 'firstWalk') remaining += current.road * 60
     if (stage === 'firstWalk' || stage === 'road') remaining += current.last * 60
     const plan = schedule([remaining, ...travel], pauses)
@@ -47,7 +49,9 @@ export function arrivalPlan(parts, stays, index) {
 
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
 const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' })
-const round = (stamp) => Math.round(stamp / 60000) * 60000
+// Match the planner's whole-minute arrival promise. Round the projected
+// instant once, retaining seconds while moving between minute boundaries.
+const round = (stamp) => Math.ceil(Math.floor(stamp / 1000) / 60) * 60000
 function clock(now, stamp) {
   const value = round(stamp)
   return (
@@ -141,7 +145,7 @@ export function arrivalBoard(parts, stays, index, target, signal) {
     write($('time'), delay ? ' · ' + (left ? left + ' min left' : 'Stay complete') : '')
     show(now, calculate(now, 'stop', 0, { reached }))
     const remaining = leave - now
-    const wait = remaining > 0 ? ((remaining - 1) % 60000) + 1 : 60000 - ((now + 30000) % 60000)
+    const wait = remaining > 0 ? ((remaining - 1) % 60000) + 1 : 60000 - ((now - 1000) % 60000)
     timer = setTimeout(refresh, wait + 20)
   }
   document.addEventListener('visibilitychange', refresh, { signal })

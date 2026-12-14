@@ -82,3 +82,71 @@ export function venueOutline(place) {
   }
   return parts.filter((part) => part.length > 1)
 }
+
+/** Separate overlapping tap targets while keeping leaders at the mapped points. */
+export function spreadMarkers(map, markers, leaders, along = false) {
+  leaders.clearLayers()
+  if (!markers.length) return
+  const seen = []
+  const anchors = markers.map((marker) => map.latLngToContainerPoint(marker.getLatLng()))
+  const { x: width, y: height } = map.getSize()
+  const obscured = (p) =>
+    along
+      ? p.x < 22 ||
+        p.x > width - 22 ||
+        p.y < 22 ||
+        p.y > height - 22 ||
+        (p.x > width - 68 && p.y < 102) ||
+        (p.x < 122 && p.y > height - 90)
+      : p.x < 22 || p.y < 62 || p.x > width - 22 || p.y > height - 70
+  for (const [i, marker] of markers.entries()) {
+    const el = marker.getElement()
+    if (!el) continue
+    const origin = anchors[i]
+    let target = origin
+    if (
+      (along &&
+        obscured(origin) &&
+        origin.x >= 0 &&
+        origin.x <= width &&
+        origin.y >= 0 &&
+        origin.y <= height) ||
+      seen.some((p) => p.distanceTo(origin) < 40)
+    ) {
+      search: for (let radius = 42; radius <= 126; radius += 42) {
+        for (let n = 0; n < 16; n++) {
+          const angle = (n * Math.PI) / 8
+          const p = origin.add([Math.round(radius * Math.cos(angle)), Math.round(radius * Math.sin(angle))])
+          if (obscured(p)) continue
+          if (
+            seen.some((other) => other.distanceTo(p) < 40) ||
+            anchors.some((other) => other.distanceTo(p) < 36)
+          )
+            continue
+          target = p
+          break search
+        }
+      }
+    }
+    seen.push(target)
+    const { x, y } = target.subtract(origin)
+    el.style.translate = x + 'px ' + y + 'px'
+    if (x || y) {
+      const from = marker.getLatLng()
+      const colour = '#185b40'
+      L.polyline([from, map.containerPointToLatLng(target)], {
+        weight: 2,
+        color: colour,
+        interactive: false,
+      }).addTo(leaders)
+      L.circleMarker(from, {
+        radius: 3,
+        fillColor: colour,
+        fillOpacity: 1,
+        weight: 1,
+        color: 'white',
+        interactive: false,
+      }).addTo(leaders)
+    }
+  }
+}

@@ -151,6 +151,18 @@ const date = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
 })
 
+/** Time the selected legs in the device time zone, counting each stay once. */
+export function legTimes(trip, stays, at) {
+  const timed = !trip.ferry && Number.isFinite(at)
+  const { legs, start, end } = schedule(
+    trip.parts.map((p) => minutes(p.selected)),
+    stays,
+    timed ? Math.floor(at / 60000) : undefined,
+  )
+  const fmt = new Date(start * 60000).toDateString() === new Date(end * 60000).toDateString() ? time : date
+  return { legs, fmt }
+}
+
 /** Show individual departures and arrivals, route choices and access gaps. */
 export function showParts(trip, points, stays, { duration, distance, choose, zoom, open }) {
   const list = $('road-legs')
@@ -159,12 +171,7 @@ export function showParts(trip, points, stays, { duration, distance, choose, zoo
   if (list.hidden) return
   const at = new Date($('solo-time').value).getTime()
   const timed = !trip.ferry && Number.isFinite(at)
-  const { legs, start, end } = schedule(
-    trip.parts.map((p) => minutes(p.selected)),
-    stays,
-    timed ? Math.floor(at / 60000) : undefined,
-  )
-  const fmt = new Date(start * 60000).toDateString() === new Date(end * 60000).toDateString() ? time : date
+  const { legs, fmt } = legTimes(trip, stays, at)
   trip.parts.forEach(({ selected, choices }, i) => {
     const item = document.createElement('li')
     const title = document.createElement('strong')
