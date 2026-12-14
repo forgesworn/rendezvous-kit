@@ -1,10 +1,11 @@
 // Builds the navigation core for this machine and replays the shared native
 // vectors through each host binding: C, then the JVM through JNI, then Swift.
 //
-//   node navigation/scripts/native.mjs [c] [jvm] [swift] [android] [ios] [device]
+//   node navigation/scripts/native.mjs [c] [jvm] [swift] [android] [ios] [device] [simulator]
 //
-// With no steps it runs all but device. jvm and swift run c first, whose
-// outputs they match; device runs android first, whose libraries it loads.
+// With no steps it runs all but device and simulator. jvm and swift run c
+// first, whose outputs they match; device runs android first, whose
+// libraries it loads.
 //
 // Needs clang; the JVM step needs a JDK with kotlinc, the Swift step a Swift
 // toolchain. The android step needs the Android SDK and NDK and the
@@ -13,6 +14,11 @@
 // The ios step needs Xcode and the aarch64-apple-ios target; it links the C
 // harness and the Swift binding for iPhone; it does not run them, which
 // needs a device or the aarch64-apple-ios-sim target.
+//
+// The simulator step runs the vectors on the booted iOS simulator that
+// IOS_SIMULATOR names, and only that one: the C harness through simctl, then
+// the Swift package's tests through xcodebuild against its outputs. It needs
+// the aarch64-apple-ios-sim target.
 //
 // The device step runs the vectors on the Android device or emulator that
 // ANDROID_SERIAL names, and only that one: the C harness on the device's own
@@ -33,12 +39,12 @@ const here = fileURLToPath(new URL('..', import.meta.url))
 const native = resolve(here, 'native')
 const build = resolve(native, 'build')
 const vectors = resolve(native, 'vectors.tsv')
-const steps = ['c', 'jvm', 'swift', 'android', 'ios', 'device']
+const steps = ['c', 'jvm', 'swift', 'android', 'ios', 'device', 'simulator']
 const asked = process.argv.slice(2)
 for (const step of asked) if (!steps.includes(step)) throw Error('Unknown step ' + step + '; choose from ' + steps.join(', '))
 const needs = { jvm: 'c', swift: 'c', device: 'android' }
 const want = (step) =>
-  asked.includes(step) || (!asked.length && step !== 'device') || asked.some((other) => needs[other] === step)
+  asked.includes(step) || (!asked.length && !['device', 'simulator'].includes(step)) || asked.some((other) => needs[other] === step)
 const run = (cmd, args, options = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...options })
 
 mkdirSync(build, { recursive: true })
@@ -205,4 +211,32 @@ if (want('ios')) {
   const symbols = execFileSync('xcrun', ['nm', '-gU', join(out, 'libNavCore.dylib')], { encoding: 'utf8' })
   if (!/_nav_plan_new/.test(symbols)) throw Error('The iOS library does not contain the core')
   console.log('iOS arm64: the C harness and the Swift binding link with the core (not run: no device or simulator target)')
+}
+
+// iOS simulator: the C harness and the Swift binding run there, not only link.
+if (want('simulator')) {
+  const sim = process.env.IOS_SIMULATOR
+  if (!sim) throw Error('Set IOS_SIMULATOR to the booted simulator to run on')
+  if (!execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' }).includes(sim)) throw Error('Simulator ' + sim + ' is not booted')
+  const lib = staticFor('aarch64-apple-ios-sim')
+  const out = resolve(build, 'ios-sim')
+  mkdirSync(out, { recursive: true })
+  const replay = join(out, 'replay')
+  run('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', 'arm64-apple-ios16.0-simulator', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1',
+    resolve(native, 'c/replay.c'), lib, '-o', replay])
+  const outputs = join(out, 'native.tsv')
+  const said = execFileSync('xcrun', ['simctl', 'spawn', sim, replay, vectors, outputs], { encoding: 'utf8' }).trim()
+  console.log(said + ' (iOS simulator)')
+  // The package's tests on the simulator, against the outputs just written.
+  const log = spawnSync('xcodebuild', ['test', '-scheme', 'NavCore', '-destination', 'id=' + sim, '-derivedDataPath', join(out, 'derived')], {
+    cwd: resolve(native, 'apple'),
+    env: { ...env, NAV_CORE_LIB: dirname(lib), TEST_RUNNER_NAV_NATIVE_TSV: outputs },
+    encoding: 'utf8',
+    maxBuffer: 256 << 20,
+  })
+  const line = (log.stdout + log.stderr).split('\n').find((l) => l.startsWith('Swift: '))
+  // The tests must have read this step's outputs, not the host's.
+  if (line && !line.endsWith('from ios-sim/native.tsv')) throw Error('The Swift tests on the simulator read the wrong outputs: ' + line)
+  if (log.status !== 0 || !line) throw Error('The Swift tests failed on the simulator:\n' + (log.stdout + log.stderr).split('\n').slice(-30).join('\n'))
+  console.log(line + ' (iOS simulator)')
 }

@@ -6,7 +6,9 @@ import XCTest
 /// which in turn agrees with the WebAssembly core.
 final class ReplayTests: XCTestCase {
     func testEveryCallMatchesTheCHarness() throws {
-        let path = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../build/native.tsv").standardized
+        // This platform's C outputs: NAV_NATIVE_TSV on a simulator, else the host's.
+        let path = ProcessInfo.processInfo.environment["NAV_NATIVE_TSV"].map(URL.init(fileURLWithPath:))
+            ?? URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../build/native.tsv").standardized
         guard let text = try? String(contentsOf: path, encoding: .utf8) else {
             return XCTFail("Run node navigation/scripts/native.mjs first, which writes \(path.lastPathComponent)")
         }
@@ -61,7 +63,7 @@ final class ReplayTests: XCTestCase {
         released.close()
         XCTAssertThrowsError(try released.search("Cardiff")) { XCTAssertEqual($0 as? NavError, .released) }
         released.close()
-        print("Swift: \(checked - failures) of \(checked) outputs match the C harness byte for byte over \(lines.count) calls")
+        print("Swift: \(checked - failures) of \(checked) outputs match the C harness byte for byte over \(lines.count) calls, from \(path.deletingLastPathComponent().lastPathComponent)/\(path.lastPathComponent)")
         XCTAssertEqual(failures, 0)
     }
 }

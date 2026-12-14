@@ -25,6 +25,7 @@ On Apple platforms, add the `apple` package. It links `libforgesworn_navigation.
 ```sh
 node navigation/scripts/native.mjs                 # c, jvm, swift, android and ios
 node navigation/scripts/native.mjs jvm             # c first, then jvm, as CI runs on Linux
+IOS_SIMULATOR=<id> node navigation/scripts/native.mjs simulator   # C and Swift on a booted iOS simulator
 ANDROID_SERIAL=emulator-5584 node navigation/scripts/native.mjs android device
 node navigation/scripts/native-vectors.mjs         # re-record after changing the core
 ```
@@ -36,6 +37,7 @@ The C harness replays `vectors.tsv` and compares each output with the WebAssembl
 | macOS arm64: C, JVM (JDK 21) and Swift 6 | All 1,160 outputs agree | 1,023 |
 | Linux arm64 (Debian 12, glibc): C and JVM (OpenJDK 17) | All 1,160 outputs agree | 1,136 |
 | Android 15 (API 35) arm64 emulator: C and Kotlin through JNI | All 1,160 outputs agree | 1,160 |
+| iOS 26.5 arm64 simulator: C and Swift 6 | All 1,160 outputs agree, identical to macOS | 1,023 |
 | Linux x86_64 (CI) | Not yet run: the branch is not pushed | |
 | Android x86_64 | Linked and inspected, not run | |
 | iOS arm64: C harness and Swift binding | Linked, not run: needs a device or the `aarch64-apple-ios-sim` target | |
