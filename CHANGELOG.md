@@ -1,3 +1,11 @@
+## 1.27.0 (2026-12-14)
+
+### Features
+
+- preview junctions and search signposted route steps offline
+
+
+
 ## 1.26.0 (2026-12-13)
 
 ### Features
