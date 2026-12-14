@@ -9,6 +9,7 @@ The navigation core for Android, Apple platforms and any other C host. Each bind
 | `kotlin/NavCore.kt` | The Kotlin binding, for Android and the JVM. It needs only `android.jar` and the Kotlin standard library. |
 | `apple/` | A Swift package with the `NavCore` library, for iOS 16 and macOS 13 and later. |
 | `c/replay.c` | The C replay harness. |
+| `android/` | The Android app, the counterpart of `../web/`. |
 | `vectors.tsv` | 1,170 recorded calls and the WebAssembly core's answers, from `scripts/native-vectors.mjs`. |
 
 ## Using it
@@ -41,4 +42,27 @@ The C harness replays `vectors.tsv` and compares each output with the WebAssembl
 
 The device step needs `ANDROID_SERIAL` and touches only that device. It runs under `app_process` from `/data/local/tmp`, installs no app, and removes its files afterwards. It does not start an emulator.
 
-None of this is an app yet. The Android and iOS shells, background guidance with the screen locked, audio focus and storage are still to come, and no phone has run them.
+## Android app
+
+`android/` holds the Android host: a manifest, a few resources and two Kotlin files over `kotlin/NavCore.kt`. Like the web host, it makes no routing or guidance decisions.
+
+- **Screens:** search (towns from the directory shipped in the app, postcodes and typed coordinates), compare up to three routes with their directions, and guidance with the next turn, arrival time and distance left.
+- **Consent:** each request is explained first, in the web host's words, and a refusal sends nothing. Android's location permission is asked for only when guidance or "Use my location" first needs it, never at launch.
+- **Location:** satellite positioning only. Network location would send nearby Wi-Fi and cell details to a location service, so it is never used. Location stops on arrival, Stop or leaving the app.
+- **Voice:** on-device English voices only; without one, directions stay on screen.
+- **Storage and requests:** nothing is stored, backed up or transferred. Requests carry no cookie or referrer, and a User-Agent that names no device.
+- **Build:** Android 8.0 (API 26) and later, targeting API 35, light and dark. The application id `dev.forgesworn.navigation.placeholder` waits for the product name.
+
+`node navigation/scripts/android-app.mjs [--service URL]` builds a debug APK with the SDK's own tools (aapt2, d8, zipalign and apksigner) and `kotlinc`: no Gradle and no third-party plugin. It is signed with a throwaway key generated in `build/`, never a release key, and holds both ABIs in about 3.9 MB. With `--check` and `ANDROID_SERIAL` naming an emulator, it installs the app, drives it with adb against a mocked service on this machine, saves a screenshot of each stage in `build/android-app/screens`, and uninstalls it. The check covers:
+
+1. Launch makes no request, shows no location prompt and holds no location permission.
+2. Typed coordinates are matched on the device.
+3. The routes survive the screen being recreated, in light and dark mode.
+4. One route request, only after consent, carries only the two points, with no cookie, referrer or device name.
+5. Guidance asks for consent and then permission, and follows positions through the turns.
+6. Location is requested while following and removed on arrival, as the system's location log shows.
+7. Following sends nothing.
+
+It passes on an Android 15 arm64 emulator (Pixel 7 profile, with a hardware keyboard so the on-screen one does not cover fields).
+
+Not yet: the map, traffic reports, saving a route for offline use, a new route from the current position, guidance with the screen locked (a foreground service), checking the postcode path and the voice on a device, TalkBack, an iOS app, store packaging and signing, and any physical phone.

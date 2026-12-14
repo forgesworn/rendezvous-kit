@@ -1,0 +1,247 @@
+// Builds the Android app with the SDK's own tools (aapt2, d8, zipalign and
+// apksigner): no Gradle and no third-party build plugin. The APK is signed
+// with a throwaway debug key kept in navigation/native/build, never a release
+// key, and the application id is a placeholder.
+//
+//   node navigation/scripts/android-app.mjs [--service URL] [--check]
+//
+// --service sets the routing and data service (default the ForgeSworn one).
+// --check installs the app on the device or emulator ANDROID_SERIAL names,
+// and only that one, then drives it with adb against a mocked service on
+// this machine: the journey from search to arrival, and the privacy
+// contract. It uninstalls the app afterwards. Use an emulator: the check
+// grants location and sends fake positions.
+import { execFile, execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import assert from 'node:assert/strict'
+import { leakedPaths } from './build.mjs'
+import { bayDrives, castle, senedd } from './fixtures.mjs'
+import { prepareTrack } from '../../map-kit/index.js'
+
+const here = fileURLToPath(new URL('..', import.meta.url))
+const app = resolve(here, 'native/android')
+const out = resolve(here, 'native/build/android-app')
+const args = process.argv.slice(2)
+const check = args.includes('--check')
+const named = args.indexOf('--service') >= 0 ? args[args.indexOf('--service') + 1] : undefined
+if (args.length !== Number(check) + (named === undefined ? 0 : 2)) throw Error('usage: android-app.mjs [--service URL] [--check]')
+if (check && named) throw Error('--check uses its own mocked service')
+const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { stdio: 'inherit', ...options })
+const newest = (dir) => readdirSync(dir).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1)
+
+const sdk = process.env.ANDROID_HOME ?? join(homedir(), 'Library/Android/sdk')
+const tools = join(sdk, 'build-tools', newest(join(sdk, 'build-tools')))
+const androidJar = join(sdk, 'platforms', newest(join(sdk, 'platforms')), 'android.jar')
+const PACKAGE = 'dev.forgesworn.navigation.placeholder'
+
+// The mocked service must be listening before the build names its port.
+const calls = []
+let server
+if (check) {
+  if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
+  const { response } = bayDrives()
+  server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    if (req.url === '/rendezvous/api/route' && req.method === 'POST')
+      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(response))
+    res.writeHead(404).end()
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+}
+const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named ?? 'https://dl.forgesworn.dev/rendezvous/'
+{
+  const url = new URL(service)
+  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
+  if ((url.protocol !== 'https:' && !local) || url.username || url.password || url.search || url.hash) throw Error('Use an HTTPS service without credentials')
+}
+
+// ---------- Build ----------
+run('node', [resolve(here, 'scripts/native.mjs'), 'android'])
+for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86_64']) mkdirSync(join(out, dir), { recursive: true })
+writeFileSync(
+  join(out, 'gen/Config.kt'),
+  `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n    const val SERVICE = ${JSON.stringify(service)}\n}\n`,
+)
+copyFileSync(resolve(here, '../docs/map/cities.json.gz'), join(out, 'assets/cities.json.gz'))
+run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
+run(join(tools, 'aapt2'), ['link', '-o', join(out, 'unsigned.apk'), '-I', androidJar, '--manifest', join(app, 'AndroidManifest.xml'),
+  '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35', join(out, 'res.zip')])
+const sources = [resolve(here, 'native/kotlin/NavCore.kt'), ...readdirSync(join(app, 'src/dev/forgesworn/navigation/app')).map((f) => join(app, 'src/dev/forgesworn/navigation/app', f)), join(out, 'gen/Config.kt')]
+run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
+// Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
+run(join(tools, 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', join(out, 'dex'), join(out, 'classes.jar')], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 256 << 20 })
+for (const abi of ['arm64-v8a', 'x86_64']) copyFileSync(resolve(here, 'native/build/android', abi, 'libnavjni.so'), join(out, 'stage/lib', abi, 'libnavjni.so'))
+run('zip', ['-q', '-j', join(out, 'unsigned.apk'), join(out, 'dex/classes.dex')])
+// Stored, so Android maps the libraries from the APK at 16 KB pages.
+run('zip', ['-q', '-0', '-r', join(out, 'unsigned.apk'), 'lib'], { cwd: join(out, 'stage') })
+run(join(tools, 'zipalign'), ['-f', '-P', '16', '4', join(out, 'unsigned.apk'), join(out, 'aligned.apk')])
+const keystore = join(out, 'debug.keystore')
+if (!existsSync(keystore))
+  run('keytool', ['-genkeypair', '-keystore', keystore, '-storepass', 'android', '-keypass', 'android', '-alias', 'debug', '-keyalg', 'RSA',
+    '-keysize', '2048', '-validity', '3650', '-dname', 'CN=Android Debug,O=Android,C=US'], { stdio: 'ignore' })
+const apk = join(out, 'navigate-debug.apk')
+run(join(tools, 'apksigner'), ['sign', '--ks', keystore, '--ks-pass', 'pass:android', '--out', apk, join(out, 'aligned.apk')])
+run(join(tools, 'apksigner'), ['verify', apk])
+for (const file of [join(out, 'dex/classes.dex'), join(out, 'unsigned.apk')]) {
+  const leaks = leakedPaths(readFileSync(file))
+  if (leaks.length) throw Error(file + ' names local paths: ' + leaks.join(', '))
+}
+console.log('Android app: ' + apk.replace(here, 'navigation/') + ', ' + Math.round(readFileSync(apk).length / 1024) + ' KB, service ' + service)
+if (!check) process.exit(0)
+
+// ---------- Check on the emulator ----------
+const exec = promisify(execFile)
+const adb = async (...argv) => (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, ...argv], { maxBuffer: 64 << 20 })).stdout
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+const decode = (s) => s.replace(/&#10;/g, '\n').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+async function screen() {
+  const xml = await adb('exec-out', 'uiautomator', 'dump', '/dev/tty').catch(() => '')
+  return [...xml.matchAll(/<node ([^>]*?)\/?>/g)].map(([, attrs]) => Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, decode(v)])))
+}
+async function waitFor(test, what, timeout = 20000) {
+  let nodes = []
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(400)) {
+    nodes = await screen()
+    const hit = nodes.find(test)
+    if (hit) return hit
+  }
+  throw Error('Timed out waiting for ' + what + '. On screen: ' + nodes.map((n) => n.text).filter(Boolean).join(' | '))
+}
+const withText = (text) => (n) => n.text === text
+const containing = (text) => (n) => n.text?.includes(text)
+async function tap(node) {
+  const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number)
+  await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
+}
+const service_calls = () => calls.filter((c) => c.path.startsWith('/rendezvous/'))
+// The app's latest GPS registration event in the location service's log since
+// this launch: '+' while it holds a request, '-' once removed, '' if none.
+// The log keeps earlier installs' events, stamped with the device clock.
+let since = ''
+const gpsState = async () =>
+  (await adb('shell', 'dumpsys', 'location'))
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.slice(0, 14) >= since && l.includes('gps provider') && l.includes('/' + PACKAGE + '/') && /[+-]registration/.test(l))
+    .at(-1)
+    ?.match(/([+-])registration/)?.[1] ?? ''
+const port = String(server.address().port)
+
+// A screenshot of each stage, for reading the layout; kept in the build folder.
+const shots = join(out, 'screens')
+mkdirSync(shots, { recursive: true })
+const shot = async (name) =>
+  writeFileSync(join(shots, name + '.png'), (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout)
+const results = []
+const pass = (text) => (results.push(text), console.log('  ok  ' + text))
+try {
+  await adb('reverse', 'tcp:' + port, 'tcp:' + port)
+  await adb('uninstall', PACKAGE).catch(() => {})
+  await adb('install', '-t', apk)
+  await adb('shell', 'cmd', 'location', 'set-location-enabled', 'true').catch(() => {})
+  since = (await adb('shell', "date '+%m-%d %H:%M:%S'")).trim()
+  assert.match(since, /^\d\d-\d\d \d\d:\d\d:\d\d$/)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+
+  // Launch: our screen, no permission prompt, no request, no location granted.
+  const nodes = await waitFor(withText('Find routes'), 'the plan screen').then(() => screen())
+  assert.ok(nodes.every((n) => !n.package || n.package === PACKAGE), 'Only the app is on screen at launch, with no permission prompt')
+  assert.equal(calls.length, 0, 'Nothing is requested at launch')
+  assert.match(await adb('shell', 'dumpsys', 'package', PACKAGE), /ACCESS_FINE_LOCATION: granted=false/)
+  assert.equal(await gpsState(), '', 'No location request at launch')
+  await shot('1-plan')
+  pass('launch shows the plan screen with no request and no location prompt')
+
+  // Destination and start, typed as coordinates and chosen from the matches.
+  // Fields move as matches appear, so each is found afresh before it is tapped.
+  const field = async (i) => (await screen()).filter((n) => n.class === 'android.widget.EditText')[i]
+  await tap(await field(0))
+  await adb('shell', 'input', 'text', `${senedd.lat},${senedd.lon}`)
+  await tap(await waitFor(containing('Typed coordinates'), 'the destination match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === '51.46430, -3.16310', 'the chosen destination')
+  await tap(await field(1))
+  await adb('shell', 'input', 'text', `${castle.lat},${castle.lon}`)
+  await tap(await waitFor(containing('Typed coordinates'), 'the start match'))
+  pass('typed coordinates are matched on the device')
+
+  // Routes are asked for only after consent.
+  await tap(await waitFor(withText('Find routes'), 'Find routes'))
+  await waitFor(withText('Find routes online'), 'the route consent')
+  await shot('2-consent')
+  assert.equal(service_calls().length, 0, 'Nothing is sent before consent')
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'allow', 'Allow'))
+  await waitFor(containing('Routes to '), 'the routes screen')
+  const sent = service_calls()
+  assert.equal(sent.length, 1, 'One route request')
+  assert.equal(sent[0].path, '/rendezvous/api/route')
+  const body = JSON.parse(sent[0].body)
+  assert.deepEqual(body.locations, [{ lat: castle.lat, lon: castle.lon }, { lat: senedd.lat, lon: senedd.lon }], 'Only the two points are sent')
+  assert.equal(sent[0].headers.cookie, undefined, 'No cookie')
+  assert.equal(sent[0].headers.referer, undefined, 'No referrer')
+  assert.equal(sent[0].headers['user-agent'], 'Navigate', 'The User-Agent names no device')
+  assert.equal(sent[0].headers['x-requested-with'], undefined)
+  const options = (await screen()).filter((n) => /^\d+ min · /.test(n.text ?? ''))
+  assert.equal(options.length, 2, 'Both routes are offered')
+  await shot('3-routes')
+  // Dark mode recreates the screen; the routes must survive it.
+  await adb('shell', 'cmd', 'uimode', 'night', 'yes')
+  try {
+    await sleep(1500)
+    await waitFor(containing('Routes to '), 'the routes after switching to dark mode')
+    assert.equal((await screen()).filter((n) => /^\d+ min · /.test(n.text ?? '')).length, 2, 'Both routes survive recreation')
+    await shot('3-routes-dark')
+  } finally {
+    await adb('shell', 'cmd', 'uimode', 'night', 'no')
+  }
+  await sleep(1500)
+  await waitFor(containing('Routes to '), 'the routes after switching back')
+  pass('the routes survive the screen being recreated, in light and dark')
+  pass('one route request after consent, carrying only the two points, no cookie, referrer or device name')
+
+  // Guidance asks for consent, then for location, and follows the drive.
+  await tap(await waitFor(withText('Start'), 'Start'))
+  await waitFor(withText('Follow with your location'), 'the guidance consent')
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'allow', 'Allow'))
+  await tap(await waitFor((n) => /permission_allow_foreground_only_button|permission_allow_one_time_button/.test(n['resource-id'] ?? ''), 'the location permission prompt'))
+  await waitFor(containing('Waiting for your position'), 'the guidance screen')
+  const track = prepareTrack(bayDrives().paths[0])
+  const fix = async ([lat, lon]) => {
+    await adb('emu', 'geo', 'fix', String(lon), String(lat))
+    await sleep(1100)
+  }
+  // The first turn is about 270 m along; then the roundabout.
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(containing('Turn right onto Westgate Street'), 'the turn onto Westgate Street')
+  await waitFor((n) => /^\d+ m$/.test(n.text ?? ''), 'the distance to the turn')
+  await waitFor(containing(' left'), 'the remaining distance')
+  await shot('4-guidance')
+  for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
+  await waitFor(containing('take the 2nd exit onto Bute Street'), 'the roundabout')
+  assert.equal(await gpsState(), '+', 'Location is requested while following')
+  pass('guidance follows positions and names the next turn')
+  for (let m = 360; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(bayDrives().paths[0].at(-1))
+  await waitFor(withText('Arrived'), 'arrival')
+  await shot('5-arrived')
+  await waitFor(containing('Location stopped'), 'location stopping on arrival')
+  assert.equal(await gpsState(), '-', 'The location request is removed on arrival')
+  pass('arrival stops location')
+
+  await tap(await waitFor(withText('Stop'), 'Stop'))
+  await waitFor(containing('Guidance stopped. Location is off.'), 'the stopped message')
+  assert.deepEqual(service_calls().map((c) => c.path), ['/rendezvous/api/route'], 'Following sent nothing')
+  assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
+  pass('following sent nothing; one request in all')
+  console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
+} finally {
+  await adb('uninstall', PACKAGE).catch(() => {})
+  await adb('reverse', '--remove', 'tcp:' + port).catch(() => {})
+  server.close()
+}
