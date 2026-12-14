@@ -50,7 +50,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             driveOptions.addArrangedSubview(row)
         }
         find = button("Find routes", prominent: true) { [unowned self] in findRoutes() }
-        let note = label("Positions stay on this device. Postcodes and routes are requested from \(Service.host) only after you agree, and each request reveals your IP address. No account, advertising, analytics or tracking.", style: .footnote, quiet: true)
+        let note = label("Guidance positions stay on this device. Postcodes and routes are requested from \(Service.host) only after you agree: a route request carries its start and destination, which may be your location, and every request reveals your IP address. No account, advertising, analytics or tracking.", style: .footnote, quiet: true)
         note.accessibilityIdentifier = "privacy"
         let credits = label("Town names and postcodes from GeoNames (CC BY 4.0); contains Royal Mail data © Royal Mail copyright and database right 2022. Road routes are calculated by Valhalla from © OpenStreetMap contributors data (ODbL 1.0). App code is MIT licensed.", style: .caption2, quiet: true)
         _ = column(stack([
@@ -60,17 +60,26 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             label("Travel by", style: .headline), modes, driveOptions,
             find, statusLine, note, credits,
         ]))
-        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            // No location in the background: a pending "Use my location" ends.
-            guard let self, trip.session == nil, trip.locator.watching else { return }
-            trip.locator.stop()
-            statusLine.text = ""
-        }
-        // A long absence may have dropped a location start.
-        trip.onExpire = { [weak self] in
-            guard let self, trip.from == nil, fromField.text?.hasPrefix("Your location at ") == true else { return }
-            fromField.text = ""
-        }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: Trip.paused, object: trip, queue: .main) { [weak self] _ in
+                // No location in the background: a pending "Use my location" ends.
+                guard let self, trip.session == nil, trip.locator.watching else { return }
+                trip.locator.stop()
+                statusLine.text = ""
+            },
+            center.addObserver(forName: Trip.expired, object: trip, queue: .main) { [weak self] _ in
+                // A long absence may have dropped a location start.
+                guard let self, trip.from == nil, fromField.text?.hasPrefix("Your location at ") == true else { return }
+                fromField.text = ""
+            },
+        ]
+    }
+
+    private var observers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     private func configure(_ field: UITextField, _ which: String, _ name: String) {
@@ -190,7 +199,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private func findRoutes() {
         guard let to = trip.to else { return statusLine.text = "Choose a destination from the matches first." }
         guard let from = trip.from else { return statusLine.text = "Choose a start, or use your location." }
-        if let at = from.at, Date().timeIntervalSince(at) > 5 * 60 {
+        if let at = from.at, Date().timeIntervalSince(at) > Limits.staleStart {
             trip.from = nil
             fromField.text = ""
             return statusLine.text = "Your location from \(clock(at)) is out of date. Use your location again, or search for a start."
@@ -268,8 +277,8 @@ final class RoutesController: UIViewController {
         if isMovingFromParent { trip.closePlan() }
     }
 
-    func stopped() {
-        statusLine.text = "Guidance stopped. Location is off."
+    func stopped(_ message: String = "Guidance stopped. Location is off.") {
+        statusLine.text = message
     }
 
     private func render() {
@@ -376,16 +385,33 @@ final class GuideController: UIViewController {
         statusLine.text = "Waiting for your position…"
         watch()
         let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, following else { return }
-            trip.locator.stop()
-            noFix?.cancel()
-            statusLine.text = "Paused while the app was in the background."
-        }
-        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, following, trip.session != nil else { return }
-            watch()
-        }
+        observers = [
+            center.addObserver(forName: Trip.paused, object: trip, queue: .main) { [weak self] _ in
+                guard let self, following else { return }
+                trip.locator.stop()
+                noFix?.cancel()
+                statusLine.text = "Paused while the app was in the background."
+            },
+            // Posted before resumed, with guidance already stopped.
+            center.addObserver(forName: Trip.expired, object: trip, queue: .main) { [weak self] _ in
+                guard let self, following else { return }
+                following = false
+                noFix?.cancel()
+                routes?.stopped("Guidance ended after a long time away. Start again when you are ready.")
+                navigationController?.popViewController(animated: false)
+            },
+            center.addObserver(forName: Trip.resumed, object: trip, queue: .main) { [weak self] _ in
+                guard let self, following, trip.session != nil else { return }
+                watch()
+            },
+        ]
+    }
+
+    private var observers: [NSObjectProtocol] = []
+
+    deinit {
+        noFix?.cancel()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     private func watch() {

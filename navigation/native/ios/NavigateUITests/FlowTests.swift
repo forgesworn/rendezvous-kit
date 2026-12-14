@@ -131,6 +131,37 @@ final class FlowTests: XCTestCase {
 
         app.buttons["Stop"].tap()
         wait(text("Guidance stopped. Location is off."), "the stopped message")
+
+        // A long absence ends the visit: guidance stops rather than taking
+        // location again, and consent is asked afresh. The test's build
+        // counts 8 seconds as long.
+        app.buttons["Start"].tap()
+        wait(app.buttons["Stop"], "guidance without asking again in the same visit")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 9.5)
+        app.activate()
+        wait(text("Guidance ended after a long time away"), "guidance ending after a long absence")
+        app.buttons["Start"].tap()
+        wait(app.alerts["Follow with your location"], "consent asked again")
+        app.alerts["Follow with your location"].buttons["Not now"].tap()
+        wait(text("Location not used"), "the refusal")
+        pass("a long absence ends guidance and asks for consent again")
+
+        // A start from the device's position is named with its time and
+        // refused once old (10 seconds in the test's build), before anything is sent.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        if let start = track["first"]?.first { fix(start) }
+        app.buttons["Use my location"].tap()
+        wait(app.alerts["Use your location"], "the location consent")
+        app.alerts["Use your location"].buttons["Continue"].tap()
+        let from = app.textFields["from"]
+        let named = NSPredicate(format: "value BEGINSWITH 'Your location at '")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: named, object: from)], timeout: 15), .completed, "The start names its time")
+        Thread.sleep(forTimeInterval: 10.5)
+        app.buttons["Find routes"].tap()
+        wait(text("is out of date"), "the old start refused")
+        pass("a start from the device names its time and is refused once old")
+
         XCTAssertEqual(try received().count, 1, "Following sent nothing")
         pass("following sent nothing; one request in all")
     }

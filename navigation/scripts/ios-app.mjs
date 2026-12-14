@@ -70,7 +70,9 @@ for (const file of ['project.pbxproj', 'xcshareddata/xcschemes/Navigate.xcscheme
   if (leaks.length) throw Error(path + ' names local paths: ' + leaks.join(', '))
 }
 mkdirSync(out, { recursive: true })
-const xcodebuild = ['-project', join(ios, 'Navigate.xcodeproj'), '-scheme', 'Navigate', '-derivedDataPath', join(out, 'derived'), 'NAV_SERVICE=' + service]
+// The check's build counts 10 seconds as an old start and 8 away as a long absence.
+const limits = check ? ['NAV_STALE_START=10', 'NAV_IDLE_VISIT=8'] : []
+const xcodebuild = ['-project', join(ios, 'Navigate.xcodeproj'), '-scheme', 'Navigate', '-derivedDataPath', join(out, 'derived'), 'NAV_SERVICE=' + service, ...limits]
 
 if (!check) {
   run('xcodebuild', ['build', ...xcodebuild, '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'CODE_SIGNING_ALLOWED=NO', '-quiet'])

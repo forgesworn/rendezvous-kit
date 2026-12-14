@@ -23,9 +23,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Guidance and “Use my location” read this device’s position. Positions are processed on this device and never uploaded.</string>
+	<string>Guidance follows this device’s position on the device itself and never uploads it. “Use my location” sets your start, which is sent only if you then ask for routes.</string>
 	<key>NavigationService</key>
 	<string>$(NAV_SERVICE)</string>
+	<key>NavigationStaleStart</key>
+	<string>$(NAV_STALE_START)</string>
+	<key>NavigationIdleVisit</key>
+	<string>$(NAV_IDLE_VISIT)</string>
 	<!-- Allows plain HTTP to local network names as well as this device. Service.base is
 	     the real guard: it accepts only HTTPS, or HTTP to 127.0.0.1 or localhost. -->
 	<key>NSAppTransportSecurity</key>

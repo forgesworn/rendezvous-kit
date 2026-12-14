@@ -8,13 +8,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let trip = Trip()
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        trip.leftAt = Date()
+        trip.left()
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
-        // After a long absence, a new visit: consent is asked again and a location start is dropped.
-        if let left = trip.leftAt, Date().timeIntervalSince(left) > 30 * 60 { trip.expire() }
-        trip.leftAt = nil
+        trip.returned()
     }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
@@ -25,71 +23,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         self.window = window
-    }
-}
-
-/** A chosen start or destination; `at` is when a location fix gave it. */
-struct Place {
-    let name: String
-    let lat: Double
-    let lon: Double
-    var at: Date? = nil
-}
-
-/**
- * What one visit holds, for the life of the process only. Nothing is written
- * to storage, and a refusal is never remembered as consent.
- */
-final class Trip {
-    /// Core work that may take a moment runs here, in turn; screens update on the main queue.
-    let work = DispatchQueue(label: "navigate.work", qos: .userInitiated)
-    var to: Place?
-    var from: Place?
-    var mode = "drive"
-    var avoid: [String] = []
-    var towns: NavCore.Towns?
-    var plan: NavCore.Plan?
-    var summary: [[String: Any]] = []
-    var selected = 0
-    var session: NavCore.Guide?
-    var info: [String: Any] = [:]
-    let locator = Locator()
-    lazy var voice = Voice()
-    var voiceOn = false
-    var allowed = Set<String>()
-    var leftAt: Date?
-    /// Called when a long absence ends the visit, for the screens to redraw.
-    var onExpire: (() -> Void)?
-
-    func expire() {
-        allowed.removeAll()
-        if from?.at != nil { from = nil }
-        onExpire?()
-    }
-
-    /// The town directory shipped with the app, indexed on first use. Called on `work`.
-    func directory() throws -> NavCore.Towns {
-        if let towns { return towns }
-        guard let url = Bundle.main.url(forResource: "cities.json", withExtension: "gz") else { throw Service.Failed(message: "The town list is missing.") }
-        let data = try gunzip(Data(contentsOf: url), limit: 32 << 20)
-        let made = try NavCore.towns(rows: String(decoding: data, as: UTF8.self))
-        towns = made
-        return made
-    }
-
-    func closePlan() {
-        stopGuidance()
-        let plan = self.plan
-        self.plan = nil
-        work.async { plan?.close() }
-    }
-
-    func stopGuidance() {
-        locator.stop()
-        let session = self.session
-        self.session = nil
-        session?.close()
-        if voiceOn { voice.stop() }
     }
 }
 

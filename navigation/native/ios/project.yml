@@ -17,6 +17,10 @@ settings:
     DEVELOPMENT_TEAM: ""
     # The service the app calls. Override on the xcodebuild command line.
     NAV_SERVICE: https://dl.forgesworn.dev/rendezvous/
+    # Seconds until a start from the device's position is refused, and away
+    # until a new visit; the UI test builds with shorter ones.
+    NAV_STALE_START: "300"
+    NAV_IDLE_VISIT: "1800"
 targets:
   Navigate:
     type: application

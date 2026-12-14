@@ -11,6 +11,7 @@
 		3978839475AC8CF60BD499A9 /* cities.json.gz in Resources */ = {isa = PBXBuildFile; fileRef = EC646B24581A6190B62A6DAE /* cities.json.gz */; };
 		AD118925BB8F62711AE2E6ED /* FlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 718C41589858E51ABD2AA7D1 /* FlowTests.swift */; };
 		B17D8AAA31378296588C443E /* Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05966DAA94914C85659B22E3 /* Host.swift */; };
+		C0EE11AAE621B5084CCA5107 /* Trip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 666E37356736AA0A048BEB18 /* Trip.swift */; };
 		C20119E76F9AC4686F6B5F16 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A73BA4E4BBCA72A8A2380B /* App.swift */; };
 		D8DA1C645DE0ED7137BA576A /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33E228999F96C6E5DDCF5E9B /* Screens.swift */; };
 /* End PBXBuildFile section */
@@ -30,6 +31,7 @@
 		05966DAA94914C85659B22E3 /* Host.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Host.swift; sourceTree = "<group>"; };
 		0698B95AD2E713F3AACD1095 /* Navigate.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Navigate.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		33E228999F96C6E5DDCF5E9B /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
+		666E37356736AA0A048BEB18 /* Trip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trip.swift; sourceTree = "<group>"; };
 		718C41589858E51ABD2AA7D1 /* FlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowTests.swift; sourceTree = "<group>"; };
 		A31A16FB95D250E2041AFBF9 /* NavigateUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = NavigateUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		EC646B24581A6190B62A6DAE /* cities.json.gz */ = {isa = PBXFileReference; lastKnownFileType = archive.gzip; path = cities.json.gz; sourceTree = "<group>"; };
@@ -98,6 +100,7 @@
 				05966DAA94914C85659B22E3 /* Host.swift */,
 				001AB46A88BC18E3BE904B6A /* Info.plist */,
 				33E228999F96C6E5DDCF5E9B /* Screens.swift */,
+				666E37356736AA0A048BEB18 /* Trip.swift */,
 			);
 			path = Navigate;
 			sourceTree = "<group>";
@@ -242,6 +245,7 @@
 				B17D8AAA31378296588C443E /* Host.swift in Sources */,
 				1604F007CF71912B69E632EE /* NavCore.swift in Sources */,
 				D8DA1C645DE0ED7137BA576A /* Screens.swift in Sources */,
+				C0EE11AAE621B5084CCA5107 /* Trip.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -353,7 +357,9 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				NAV_IDLE_VISIT = 1800;
 				NAV_SERVICE = "https://dl.forgesworn.dev/rendezvous/";
+				NAV_STALE_START = 300;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -455,7 +461,9 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
+				NAV_IDLE_VISIT = 1800;
 				NAV_SERVICE = "https://dl.forgesworn.dev/rendezvous/";
+				NAV_STALE_START = 300;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

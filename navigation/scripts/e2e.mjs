@@ -102,7 +102,8 @@ function devices({ localVoice = false } = {}) {
       },
       getCurrentPosition(success, error) {
         geo.single++
-        error({ code: 1, message: 'denied' })
+        if (geo.position) success({ coords: { ...geo.position, accuracy: 5 }, timestamp: Date.now() })
+        else error({ code: 1, message: 'denied' })
       },
     },
   })
@@ -180,6 +181,24 @@ try {
   await $('here').click()
   await consent('no')
   assert.equal(await page.evaluate(() => window.__geo.single), 0, 'Declined location is never read')
+  // A start from the device names its time and is refused once over five
+  // minutes old, before any request.
+  await page.evaluate(() => (window.__geo.position = { latitude: 51.4821, longitude: -3.1811 }))
+  await $('here').click()
+  await consent('yes')
+  await page.waitForFunction(() => /^Your location at \d\d:\d\d$/.test(document.getElementById('from').value))
+  await page.evaluate(() => {
+    const real = Date.now
+    window.__realNow = real
+    Date.now = () => real() + 6 * 60_000
+  })
+  await $('find').click()
+  await page.locator('#status', { hasText: 'is out of date' }).waitFor()
+  assert.equal(await $('from').inputValue(), '', 'The old start is cleared')
+  await page.evaluate(() => {
+    Date.now = window.__realNow
+    window.__geo.position = null
+  })
   await $('from').fill('Cardiff')
   await page.locator('#from-results button', { hasText: 'Cardiff, GB' }).first().click()
   assert.equal(calls.length, 1, 'Town search stays on the device')

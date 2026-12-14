@@ -44,7 +44,7 @@ enum Service {
         return URLSession(configuration: config, delegate: Bounded.shared, delegateQueue: nil)
     }()
 
-    /// A bounded response from the service.
+    /// A bounded response from the service, within `timeout` in all.
     static func request(_ path: String, body: String? = nil, limit: Int = 4 << 20, timeout: TimeInterval = 20) async throws -> Data {
         var request = URLRequest(url: URL(string: path, relativeTo: base)!.absoluteURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         request.setValue("Navigate", forHTTPHeaderField: "User-Agent")
@@ -54,7 +54,12 @@ enum Service {
             request.httpBody = Data(body.utf8)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        return try await Bounded.shared.fetch(session.dataTask(with: request), limit: limit)
+        let task = session.dataTask(with: request)
+        // The request's own timeout is between packets; this is the whole response.
+        let deadline = DispatchWorkItem { Bounded.shared.expire(task) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+        defer { deadline.cancel() }
+        return try await Bounded.shared.fetch(task, limit: limit)
     }
 
     /// Collects a response up to its limit, refuses redirects and maps failures to messages.
@@ -70,6 +75,12 @@ enum Service {
                 lock.unlock()
                 task.resume()
             }
+        }
+
+        /// Past its deadline: answer now and cancel the transfer.
+        func expire(_ task: URLSessionTask) {
+            finish(task, .failure(Offline(message: "The service did not answer in time.")))
+            task.cancel()
         }
 
         private func finish(_ task: URLSessionTask, _ result: Result<Data, Error>) {

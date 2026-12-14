@@ -44,6 +44,8 @@ const PACKAGE = 'dev.forgesworn.navigation.placeholder'
 // The mocked service must be listening before the build names its port.
 const calls = []
 let server
+let release
+const held = new Promise((done) => (release = done))
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
   const { response } = bayDrives()
@@ -51,8 +53,11 @@ if (check) {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
-    if (req.url === '/rendezvous/api/route' && req.method === 'POST')
+    // Held until the check releases it, so it can rebuild the screen while the app waits.
+    if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
+      await held
       return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(response))
+    }
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -65,11 +70,17 @@ const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvo
 }
 
 // ---------- Build ----------
+// Five minutes and half an hour; seconds in the check's own build, so it can
+// test both rules.
+const limits = check ? { stale: 10_000, idle: 8_000 } : { stale: 5 * 60_000, idle: 30 * 60_000 }
 run('node', [resolve(here, 'scripts/native.mjs'), 'android'])
 for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86_64']) mkdirSync(join(out, dir), { recursive: true })
 writeFileSync(
   join(out, 'gen/Config.kt'),
-  `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n    const val SERVICE = ${JSON.stringify(service)}\n}\n`,
+  `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n` +
+    `    const val SERVICE = ${JSON.stringify(service)}\n` +
+    `    /** A start from the device's position is refused after this long. */\n    const val STALE_START_MS = ${limits.stale}L\n` +
+    `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n}\n`,
 )
 copyFileSync(resolve(here, '../docs/map/cities.json.gz'), join(out, 'assets/cities.json.gz'))
 run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
@@ -197,6 +208,16 @@ try {
   await shot('2-consent')
   assert.equal(service_calls().length, 0, 'Nothing is sent before consent')
   await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue'))
+  // Rebuild the screen while the answer is on its way: the routes must still arrive.
+  // Find routes stays disabled while the request is out; the status line may be below the fold.
+  const waiting = (n) => n.text === 'Find routes' && n.enabled === 'false'
+  await waitFor(waiting, 'the request in progress')
+  await night(true)
+  await waitFor(waiting, 'the request still in progress on the rebuilt screen')
+  release()
+  await waitFor(containing('Routes to '), 'the routes on the rebuilt screen')
+  await shot('3-routes-dark')
+  await night(false)
   await waitFor(containing('Routes to '), 'the routes screen')
   const sent = service_calls()
   assert.equal(sent.length, 1, 'One route request')
@@ -215,14 +236,7 @@ try {
   const options = (await screen()).filter((n) => /^\d+ min · /.test(n.text ?? ''))
   assert.equal(options.length, 2, 'Both routes are offered')
   await shot('3-routes')
-  // Dark mode rebuilds the screen; the routes must survive it.
-  await night(true)
-  await waitFor(containing('Routes to '), 'the routes after switching to dark mode')
-  assert.equal((await screen()).filter((n) => /^\d+ min · /.test(n.text ?? '')).length, 2, 'Both routes survive recreation')
-  await shot('3-routes-dark')
-  await night(false)
-  await waitFor(containing('Routes to '), 'the routes after switching back')
-  pass('the routes survive the screen being recreated, in light and dark')
+  pass('the routes arrive on a screen rebuilt while they were requested, in light and dark')
   pass('one route request after consent, carrying only the two points, and every header is a fixed value')
 
   // Guidance asks for consent, then for location, and follows the drive.
@@ -281,6 +295,38 @@ try {
 
   await tap(await waitFor(withText('Stop'), 'Stop'))
   await waitFor(containing('Guidance stopped. Location is off.'), 'the stopped message')
+
+  // A long absence ends the visit: guidance stops rather than taking
+  // location again, and consent is asked afresh. The check's build counts
+  // 8 seconds as long.
+  await tap(await waitFor(withText('Start'), 'Start again'))
+  await waitFor(withText('Stop'), 'guidance without asking again in the same visit')
+  assert.equal((await registrations()).open.length, 1, 'Following again')
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(9500)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(containing('Guidance ended after a long time away'), 'guidance ending after a long absence')
+  assert.deepEqual((await registrations()).open, [], 'No location after a long absence')
+  await tap(await waitFor(withText('Start'), 'Start after the absence'))
+  await waitFor(withText('Follow with your location'), 'consent asked again')
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'not now', 'Not now'))
+  await waitFor(containing('Location not used'), 'the refusal')
+  assert.deepEqual((await registrations()).open, [], 'Refusing takes no location')
+  pass('a long absence ends guidance and asks for consent again')
+
+  // A start from the device's position is named with its time and refused
+  // once old (10 seconds in the check's build), before anything is sent.
+  await tap(await waitFor(withText('Back'), 'Back'))
+  await tap(await waitFor(withText('Use my location'), 'Use my location'))
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'continue', 'Continue for location'))
+  await sleep(1000)
+  await fix([castle.lat, castle.lon])
+  await waitFor((n) => n.class === 'android.widget.EditText' && /^Your location at \d\d:\d\d$/.test(n.text ?? ''), 'the start from the device')
+  assert.deepEqual((await registrations()).open, [], 'One position taken, then location stopped')
+  await sleep(10_500)
+  await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
+  await waitFor(containing('is out of date'), 'the old start refused')
+  pass('a start from the device names its time and is refused once old')
   assert.deepEqual(service_calls().map((c) => c.path), ['/rendezvous/api/route'], 'Following sent nothing')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
   pass('following sent nothing; one request in all')
