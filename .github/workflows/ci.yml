@@ -46,6 +46,8 @@ jobs:
           node traffic-kit/build.mjs
           node traffic-kit/test.mjs
           git checkout -- traffic-kit/traffic.wasm
+      - name: Check the navigation core's C and JVM bindings
+        run: node navigation/scripts/native.mjs c jvm
       - run: npm run pack:standalone
       - name: Check the playground on desktop and mobile
         run: |

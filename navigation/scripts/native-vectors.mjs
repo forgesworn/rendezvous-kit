@@ -1,0 +1,194 @@
+// Records calls through the WebAssembly core and their exact output text, so
+// every native host (C, JNI, Swift) can replay them through the same C ABI.
+//
+//   node navigation/scripts/native-vectors.mjs           rewrite navigation/native/vectors.tsv
+//   node navigation/scripts/native-vectors.mjs --check   fail if the file is stale
+//
+// One call per line, fields separated by tabs: the operation, then its
+// arguments, then the expected output. JSON never contains a raw tab or
+// newline, and plain-text arguments are checked for them, so no host needs a
+// JSON parser to read the file. Constructors expect `ok` or the error text.
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
+import { prepareTrack } from '../../map-kit/index.js'
+import { bayDrives, bulletin, castle, edinburghDrive, scottishWorks, senedd } from './fixtures.mjs'
+
+const target = new URL('../native/vectors.tsv', import.meta.url)
+const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../web/core.wasm', import.meta.url)))
+const x = instance.exports
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
+const put = (text) => {
+  const data = encoder.encode(text)
+  const ptr = x.nav_alloc(data.length)
+  new Uint8Array(x.memory.buffer, ptr, data.length).set(data)
+  return [ptr, data.length]
+}
+const take = (buf) => {
+  const view = new DataView(x.memory.buffer)
+  const text = decoder.decode(new Uint8Array(x.memory.buffer, view.getUint32(buf, true), view.getUint32(buf + 4, true)))
+  x.nav_buffer_free(buf)
+  return text
+}
+const call = (fn, inputs, ...rest) => {
+  const held = inputs.map(put)
+  try {
+    return fn(...held.flat(), ...rest)
+  } finally {
+    for (const [ptr, len] of held) x.nav_dealloc(ptr, len)
+  }
+}
+
+const lines = []
+const field = (v) => {
+  const text = typeof v === 'string' ? v : typeof v === 'number' ? String(v) : JSON.stringify(v)
+  assert.ok(!/[\t\n\r]/.test(text), 'A field holds a tab or newline: ' + text.slice(0, 60))
+  return text
+}
+const record = (...fields) => lines.push(fields.map(field).join('\t'))
+const handles = new Map()
+const made = (name, ptr) => {
+  if (!ptr) return take(x.nav_error())
+  handles.set(name, ptr)
+  return 'ok'
+}
+
+const routeRequest = (input) => {
+  const out = take(call(x.nav_route_request, [field(input)]))
+  record('route_request', input, out)
+  return out
+}
+const planNew = (name, request, response) => record('plan_new', name, request, response, made(name, call(x.nav_plan_new, [field(request), field(response)])))
+const planSummary = (name) => record('plan_summary', name, take(x.nav_plan_summary(handles.get(name))))
+const planTraffic = (name, snapshot, now, source) =>
+  record('plan_traffic', name, snapshot, now, source, take(call((p, l) => x.nav_plan_traffic(handles.get(name), p, l, now, source), [field(snapshot)])))
+const planJourney = (name, index, title) => {
+  const out = take(call((p, l) => x.nav_plan_journey(handles.get(name), index, p, l), [title]))
+  record('plan_journey', name, index, title, out)
+  return out
+}
+const free = (op, name, fn) => {
+  fn(handles.get(name))
+  handles.delete(name)
+  record(op, name)
+}
+const guideNew = (name, journey) => record('guide_new', name, journey, made(name, call(x.nav_guide_new, [field(journey)])))
+const guideInfo = (name) => record('guide_info', name, take(x.nav_guide_info(handles.get(name))))
+const guideFix = (name, lat, lon, accuracy, time) =>
+  record('guide_fix', name, lat, lon, accuracy, time, take(x.nav_guide_fix(handles.get(name), lat, lon, accuracy, time)))
+const townsNew = (name, rows) => record('towns_new', name, rows, made(name, call(x.nav_towns_new, [field(rows)])))
+const townsSearch = (name, query) => record('towns_search', name, query, take(call((p, l) => x.nav_towns_search(handles.get(name), p, l), [query])))
+const postcodeArea = (query) => record('postcode_area', query, take(call(x.nav_postcode_area, [query])))
+const postcodeMatch = (pack, query) => record('postcode_match', pack, query, take(call(x.nav_postcode_match, [field(pack), query])))
+
+// Seeded noisy fixes along a path, with reversals, a wrong turn and a
+// sustained detour, ending with steady fixes on the destination.
+let seed = 7
+const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32)
+function fixes(path, every = 14) {
+  const track = prepareTrack(path)
+  const out = []
+  let m = 0,
+    t = 1_800_000_000_000
+  while (m < track.lengthMetres + 30) {
+    const roll = random()
+    let accuracy = Math.round((3 + random() * 25) * 10) / 10
+    if (roll < 0.04) accuracy = 70
+    let [lat, lon] = track.pointAt(Math.min(m, track.lengthMetres))
+    lat = Math.round((lat + (random() - 0.5) * 0.00008) * 1e6) / 1e6
+    lon = Math.round((lon + (random() - 0.5) * 0.00012) * 1e6) / 1e6
+    if (roll > 0.96) lon = Math.round((lon + 300 / 70_000) * 1e6) / 1e6
+    if (roll > 0.985) for (let k = 0; k < 6; k++) out.push([lat, Math.round((lon + (k * 20) / 70_000) * 1e6) / 1e6, 8, (t += 1000)])
+    out.push([lat, lon, accuracy, t])
+    t += 1000
+    m += roll > 0.93 && roll <= 0.96 ? -40 : every
+  }
+  const end = path.at(-1)
+  for (let i = 0; i < 3; i++) out.push([end[0], end[1], 4, (t += 1000)])
+  return out
+}
+
+// Routes: requests and decoded plans, including a refused request.
+const from = { lat: castle.lat, lon: castle.lon }
+const to = { lat: senedd.lat, lon: senedd.lon }
+const { response } = bayDrives()
+const drive = { from, to, mode: 'drive', alternates: true }
+const walk = { from: { lat: 51.4831, lon: -3.1822 }, to, mode: 'walk', alternates: true }
+routeRequest(drive)
+routeRequest({ ...drive, avoid: ['tolls'] })
+routeRequest(walk)
+routeRequest({ from: { lat: 999, lon: 0 }, to, mode: 'drive' })
+planNew('drives', drive, response)
+planNew('walks', walk, response)
+planNew('broken', drive, { trip: { legs: 'nonsense' } })
+planSummary('drives')
+planSummary('walks')
+// A name outside the Basic Multilingual Plane, in and out.
+const journeys = [planJourney('drives', 0, 'Senedd'), planJourney('drives', 1, 'Senedd \u{1D504}'), planJourney('walks', 0, 'Senedd')]
+planJourney('drives', 9, 'Nowhere')
+// Empty input, which the JNI bridge passes as a null pointer.
+planJourney('drives', 0, '')
+routeRequest('')
+planNew('empty', '', '')
+
+// Traffic: a current Welsh bulletin, a stale one, and Scottish works matched by geometry.
+const now = 1_800_000_000_000
+planTraffic('drives', bulletin(now - 60000), now, 0)
+planTraffic('drives', bulletin(now - 20 * 60000), now, 0)
+planTraffic('drives', '', now, 0)
+const edinburgh = { from: { lat: 55.9496, lon: -3.2105 }, to: { lat: 55.9533, lon: -3.1883 }, mode: 'drive' }
+planNew('princes', edinburgh, { trip: edinburghDrive().trip })
+planTraffic('princes', scottishWorks(now - 4 * 3600000, [
+  { id: 'EX010-SYNTHETIC/1', lat: 55.9564, lon: -3.1995, kind: 'closure', title: 'Hanover Street, Edinburgh: road closed', status: 'active', start: now - 3600000, end: now + 3600000, geometry: [[[55.9520, -3.1995], [55.9609, -3.1995]]] },
+  { id: 'EX011-SYNTHETIC/1', lat: 55.9524, lon: -3.1994, kind: 'works', title: '\u{1D504} Street, Edinburgh: lane closure', status: 'planned', start: now + 3600000, end: now + 7200000 },
+]), now, 1)
+planTraffic('princes', scottishWorks(now - 4 * 3600000), now, 7)
+free('plan_free', 'princes', x.nav_plan_free)
+free('plan_free', 'drives', x.nav_plan_free)
+free('plan_free', 'walks', x.nav_plan_free)
+
+// Following: noisy fixes through each saved journey, then a reset.
+journeys.forEach((journey, i) => {
+  const name = 'guide' + i
+  guideNew(name, journey)
+  guideInfo(name)
+  const path = JSON.parse(journey).path
+  const all = fixes(path, i === 2 ? 6 : 14)
+  for (const [lat, lon, accuracy, time] of all) guideFix(name, lat, lon, accuracy, time)
+  record('guide_reset', name)
+  x.nav_guide_reset(handles.get(name))
+  for (const [lat, lon, accuracy, time] of all.slice(0, 5)) guideFix(name, lat, lon, accuracy, time + 600000)
+  free('guide_free', name, x.nav_guide_free)
+})
+guideNew('empty-guide', '')
+guideNew('bad-guide', { mode: 'drive', path: [] })
+guideNew('bad-guide-text', 'nonsense')
+
+// Places: a slice of the town directory, searches and postcodes.
+const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
+// Every town the searches below could reach by name, and a thin sample of the rest.
+const names = /^(cardiff|newport|st|saint|llan|ystrad|z|cork|derry|lond|a|glasgow|ē|𝔄)/i
+townsNew('towns', rows.filter((r, i) => (names.test(r[0]) && (r[1] === 'GB' || r[1] === 'IE' || i % 20 === 0)) || i % 2000 === 0))
+for (const q of ['Cardiff', 'cardiff, uk', 'Newport', 'St Davids', 'Saint Ives', 'Llandudno', 'Ystrad', 'Zürich', 'Cork, IE', 'Derry', 'Lond', 'a', 'Glasgow scotland', 'Ēre', '\u{1D504}'])
+  townsSearch('towns', q)
+townsSearch('towns', '')
+free('towns_free', 'towns', x.nav_towns_free)
+townsNew('bad-towns', { rows: 'nonsense' })
+townsNew('empty-towns', '')
+const pack = [['CF10 3NP', 'Cardiff', 51.4816, -3.1791], ['CF10 1AA', 'Cardiff', 51.48, -3.17]]
+for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'CF10', 'Cardiff', ' ec1a 1bb ', 'AB1C 1AA', '']) {
+  postcodeArea(q)
+  postcodeMatch(pack, q)
+}
+assert.equal(handles.size, 0, 'Every handle is released: ' + [...handles.keys()])
+
+const text = lines.join('\n') + '\n'
+if (process.argv.includes('--check')) {
+  assert.equal(readFileSync(target, 'utf8'), text, 'navigation/native/vectors.tsv is stale: run node navigation/scripts/native-vectors.mjs')
+  console.log(lines.length + ' native vectors are current')
+} else {
+  writeFileSync(target, text)
+  console.log(lines.length + ' native vectors written')
+}

@@ -1,0 +1,72 @@
+/*
+ * C interface to the ForgeSworn navigation core (navigation/core/src/ffi.rs).
+ *
+ * Inputs are UTF-8 byte ranges, usually JSON; an empty range may pass NULL.
+ * Outputs are owned NavBuffers of UTF-8 JSON, released with nav_buffer_free.
+ * A failed call returns {"error":"..."}. A constructor that fails returns
+ * NULL; call nav_error on the same thread, straight away, for the reason.
+ *
+ * Handles are not thread-safe. Use each plan, session and directory from one
+ * thread at a time, and free it exactly once. The core performs no I/O and
+ * reads no clock: times are milliseconds since the Unix epoch.
+ *
+ * navigation/scripts/native-abi.mjs checks these declarations against the
+ * Rust exports.
+ */
+#ifndef FORGESWORN_NAV_H
+#define FORGESWORN_NAV_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct NavBuffer {
+  uint8_t *ptr;
+  size_t len;
+} NavBuffer;
+
+typedef struct NavPlan NavPlan;
+typedef struct NavSession NavSession;
+typedef struct NavTowns NavTowns;
+
+uint8_t *nav_alloc(size_t len);
+void nav_dealloc(uint8_t *ptr, size_t len);
+void nav_buffer_free(NavBuffer *buf);
+NavBuffer *nav_error(void);
+
+/* Router body for {from, to, mode, avoid?, alternates?}. */
+NavBuffer *nav_route_request(const uint8_t *ptr, size_t len);
+
+/* Decode a router response for the request that produced it. */
+NavPlan *nav_plan_new(const uint8_t *request_ptr, size_t request_len, const uint8_t *response_ptr, size_t response_len);
+NavBuffer *nav_plan_summary(const NavPlan *plan);
+/* source: 0 Wales, 1 Scotland. */
+NavBuffer *nav_plan_traffic(const NavPlan *plan, const uint8_t *ptr, size_t len, double now_ms, uint32_t source);
+/* ptr: the destination's name as plain UTF-8 text. */
+NavBuffer *nav_plan_journey(const NavPlan *plan, uint32_t index, const uint8_t *ptr, size_t len);
+void nav_plan_free(NavPlan *plan);
+
+/* Follow a saved journey (JSON from nav_plan_journey). */
+NavSession *nav_guide_new(const uint8_t *ptr, size_t len);
+NavBuffer *nav_guide_info(const NavSession *session);
+NavBuffer *nav_guide_fix(NavSession *session, double lat, double lon, double accuracy, double time_ms);
+void nav_guide_reset(NavSession *session);
+void nav_guide_free(NavSession *session);
+
+/* The fixed town directory; ptr: plain UTF-8 query text for searches. */
+NavTowns *nav_towns_new(const uint8_t *ptr, size_t len);
+NavBuffer *nav_towns_search(const NavTowns *towns, const uint8_t *ptr, size_t len);
+void nav_towns_free(NavTowns *towns);
+
+/* ptr: plain UTF-8 query text. */
+NavBuffer *nav_postcode_area(const uint8_t *ptr, size_t len);
+NavBuffer *nav_postcode_match(const uint8_t *pack_ptr, size_t pack_len, const uint8_t *ptr, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

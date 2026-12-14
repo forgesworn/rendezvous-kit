@@ -39,7 +39,8 @@ Loading the app, a postcode pack or the traffic files reveals your IP address to
 | `core/` | Rust, no third-party crates | Route requests and decoding, route comparison, saved journey validation, turn-by-turn guidance, Welsh and Scottish traffic checks and matching, town and postcode search. No I/O and no clock: hosts pass bytes, positions and times. |
 | C ABI (`core/src/ffi.rs`) | Rust | One interface for every host: JSON byte slices in, owned JSON buffers out. |
 | `web/` | HTML, CSS and plain JavaScript | The web host: screen, consent dialogs, fetch, geolocation, local speech, Cache Storage and the offline service worker. It makes no routing or guidance decisions. |
-| Android and Apple hosts | Kotlin and Swift (planned) | The same core through JNI and C import, following the pattern Map Kit already ships, for background guidance, audio and storage. |
+| `native/` | C, Kotlin and Swift | The C header, a JNI bridge with a Kotlin binding, and a Swift package: the same core for Android and Apple hosts. They replay the core's recorded calls and agree with the WebAssembly build. See [native/README.md](native/README.md). |
+| Android and Apple apps | Kotlin and Swift (planned) | Screens, background guidance, audio and storage on top of those bindings. |
 
 Guidance follows a route with Map Kit's Rust track matcher. The core is a port of the planner's JavaScript (`journeyFor`, `prepareGuide`, `GuidanceCues`, `spokenTurn`, the Traffic Wales checks and town search), which remains the oracle: `scripts/conformance.mjs` replays the same journeys, thousands of noisy fixes, traffic snapshots and searches through both and requires them to agree. Scottish reports have no planner counterpart yet; the core's unit tests and the journey check cover them.
 
@@ -52,6 +53,7 @@ cargo test --manifest-path navigation/core/Cargo.toml --locked   # core unit tes
 node navigation/scripts/build.mjs --wasm                         # rebuild web/core.wasm (needs the wasm32-unknown-unknown target)
 node navigation/scripts/conformance.mjs                          # core.wasm against the planner's JavaScript
 node navigation/scripts/mutate.mjs                               # damaged and hostile input must never trap the core
+node navigation/scripts/native.mjs                               # C, JVM, Swift, Android and iOS bindings (see native/README.md)
 PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs   # NAV_BROWSER=firefox or webkit for the other engines
 node navigation/scripts/serve.mjs                                 # http://127.0.0.1:8080/ with service paths disabled
 node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to the ForgeSworn service
