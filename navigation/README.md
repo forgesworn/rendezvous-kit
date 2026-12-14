@@ -28,7 +28,7 @@ These are tested in `scripts/e2e.mjs` against a mocked service:
 | Location starts only when guidance starts, and stops on arrival, Stop or a denied permission | Stubbed `watchPosition` and `clearWatch` calls |
 | Any request outside the service paths fails the test | Request allowlist |
 
-The check runs in Chromium, Firefox and WebKit. Playwright's WebKit offline mode bypasses the service worker, so in WebKit the cold restart runs with the host unreachable rather than the browser offline. None of this replaces a test on a physical phone.
+CI runs the check in Chromium. Firefox and WebKit pass when run locally with `NAV_BROWSER`. Playwright's WebKit offline mode bypasses the service worker, so in WebKit the cold restart runs with the host unreachable rather than the browser offline. None of this replaces a test on a physical phone.
 
 Loading the app, a postcode pack or the traffic file reveals your IP address to the host. A route request reveals its start and destination, and repeated rerouting can reveal movement. The app says so before each one. It does not claim anonymity, and calculating a new route needs a connection.
 
@@ -51,7 +51,7 @@ Run from the repository root.
 cargo test --manifest-path navigation/core/Cargo.toml --locked   # core unit tests
 node navigation/scripts/build.mjs --wasm                         # rebuild web/core.wasm (needs the wasm32-unknown-unknown target)
 node navigation/scripts/conformance.mjs                          # core.wasm against the planner's JavaScript
-PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs   # BROWSER=firefox or webkit for the other engines
+PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs   # NAV_BROWSER=firefox or webkit for the other engines
 node navigation/scripts/serve.mjs                                 # http://127.0.0.1:8080/ with service paths disabled
 node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to the ForgeSworn service
 node navigation/scripts/build.mjs                                 # assemble navigation/dist for hosting

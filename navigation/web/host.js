@@ -151,4 +151,6 @@ export async function installShell() {
     new Promise((_, reject) => setTimeout(() => reject(Error('Offline installation timed out.')), 60000)),
   ])
   if (!registration.active) throw Error('Offline use is unavailable.')
+  // An active worker has finished storing the shell; confirm before saying so.
+  if (!(await caches.match(new URL('./index.html', location.href)))) throw Error('Offline files were not stored.')
 }

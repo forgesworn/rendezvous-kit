@@ -1,6 +1,6 @@
 // End-to-end journey against a mocked ForgeSworn service, with the privacy
 // contract written as assertions. Public landmarks and synthetic shapes only.
-//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
+//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [NAV_BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
@@ -8,7 +8,8 @@ import { bayDrives, bulletin, castle, senedd, trip, metres } from './fixtures.mj
 import { prepareTrack } from '../../map-kit/index.js'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const engine = process.env.BROWSER || 'chromium'
+const engine = process.env.NAV_BROWSER || 'chromium'
+if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw Error('NAV_BROWSER must be chromium, firefox or webkit, not ' + engine)
 const { response, paths } = bayDrives()
 const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
 
@@ -57,7 +58,7 @@ function along(path, from = 0, to = Infinity, step = 30) {
 }
 
 // Replace device location and speech before any page script runs.
-function devices() {
+function devices({ localVoice = false } = {}) {
   addEventListener('unhandledrejection', (e) => console.error('Unhandled: ' + (e.reason?.stack || e.reason)))
   const geo = { watches: new Map(), next: 1, cleared: [], starts: 0, single: 0 }
   window.__geo = geo
@@ -91,11 +92,18 @@ function devices() {
   window.__blocked = []
   addEventListener('securitypolicyviolation', (e) => window.__blocked.push(e.blockedURI + ' ' + e.violatedDirective))
   window.__spoken = []
+  const voices = [{ name: 'Cloud voice', lang: 'en-GB', localService: false }]
+  if (localVoice) voices.push({ name: 'Device voice', lang: 'en-GB', localService: true })
+  window.SpeechSynthesisUtterance = class {
+    constructor(text) {
+      this.text = text
+    }
+  }
   Object.defineProperty(window, 'speechSynthesis', {
     configurable: true,
     value: {
-      getVoices: () => [{ name: 'Cloud voice', lang: 'en-GB', localService: false }],
-      speak: (u) => window.__spoken.push(u.text),
+      getVoices: () => voices,
+      speak: (u) => window.__spoken.push(u.voice.name + ': ' + u.text),
       cancel() {},
     },
   })
@@ -229,6 +237,17 @@ try {
   await $('reroute').click()
   await consent('no')
   assert.equal(calls.length, before)
+  // Losing the connection keeps guidance and location running.
+  unreachable = true
+  await $('reroute').click()
+  await consent('yes')
+  await page.locator('#guide-status', { hasText: 'cannot be reached' }).waitFor()
+  assert.match(await $('guide-status').textContent(), /a new one needs a connection/)
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 1, 'Location keeps running')
+  await page.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[away.at(-1)], 6000])
+  assert.match(await $('turn-distance').textContent(), /Off route/)
+  unreachable = false
+  assert.equal(calls.length, before)
   await $('reroute').click()
   await consent('yes')
   await page.locator('#guide-status', { hasText: 'New route ready' }).waitFor()
@@ -241,6 +260,7 @@ try {
   const end = mock.rerouted.path.at(-1)
   await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
   await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.__spoken), [], 'A remote voice is never used')
   const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
   assert.deepEqual(geo, { live: 0, cleared: 1 }, 'Arrival stops location')
   assert.equal(calls.length, before + 1)
@@ -322,7 +342,9 @@ try {
       overflow: document.documentElement.scrollWidth - innerWidth,
       small: [...document.querySelectorAll('#routes button')].filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.id || b.textContent),
       map: document.getElementById('canvas').getBoundingClientRect().height,
+      start: ((r) => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)(document.getElementById('start').getBoundingClientRect()),
     }))
+    assert.ok(layout.start, width + 'x' + height + ' Start is out of view')
     assert.ok(layout.overflow <= 0, width + 'x' + height + ' scrolls sideways')
     assert.deepEqual(layout.small, [], width + 'x' + height + ' small targets')
     assert.ok(layout.map > 150, width + 'x' + height + ' map too small: ' + layout.map)
@@ -330,6 +352,32 @@ try {
     await ctx.close()
     console.log(width + 'x' + height, 'layout passed')
   }
+
+  // With an on-device voice, prompts are spoken by that voice only.
+  const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  await spoken.addInitScript(devices, { localVoice: true })
+  const v = await spoken.newPage()
+  v.setDefaultTimeout(15000)
+  await v.goto(server.site)
+  await v.waitForSelector('body[data-ready=true]')
+  await v.fill('#to', '51.4643, -3.1631')
+  await v.locator('#to-results button').first().click()
+  await v.fill('#from', '51.4821, -3.1811')
+  await v.locator('#from-results button').first().click()
+  await v.click('#find')
+  await v.locator('#consent button[value=yes]').click()
+  await v.click('#start')
+  await v.locator('#consent button[value=yes]').click()
+  await v.locator('#guide').waitFor({ state: 'visible' })
+  await v.waitForFunction(() => window.__geo.starts === 1)
+  await v.click('#voice')
+  assert.equal(await v.textContent('#voice'), 'Voice on')
+  await v.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 600, 20)])
+  const said = await v.evaluate(() => window.__spoken)
+  assert.ok(said.length > 0, 'Prompts are spoken')
+  assert.ok(said.every((s) => s.startsWith('Device voice: ')), 'Only the on-device voice speaks: ' + said.join(' | '))
+  await spoken.close()
+  console.log('On-device voice passed:', said[0])
 } catch (e) {
   failures++
   console.error(e)
