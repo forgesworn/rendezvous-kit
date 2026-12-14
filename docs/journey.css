@@ -495,6 +495,10 @@ body:has(#guide[open]) {
   font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
+#guide-next-time:not(:empty) + #guide-end {
+  grid-column: 1 / 3;
+  grid-row: 2;
+}
 #guide-next-time:empty,
 #guide-delta:empty {
   display: none;
@@ -545,14 +549,38 @@ body:has(#guide[open]) {
   }
 }
 @media (orientation: landscape) and (max-height: 500px) {
+  #guide:has(#guide-eta:not([hidden])) #guide-head {
+    padding-block: 6px;
+  }
+  #guide:has(#guide-eta:not([hidden])) #guide-label {
+    font-size: 10px;
+    letter-spacing: 0.04em;
+  }
+  #guide:has(#guide-eta:not([hidden])) #guide-name {
+    font-size: 21px;
+  }
+  #guide:has(#guide-eta:not([hidden])) #guide-left,
+  #guide:has(#guide-eta:not([hidden])) #guide-time {
+    display: inline;
+  }
+  #guide:has(#guide-eta[open]) #guide-part {
+    display: none;
+  }
   #guide:has(#guide-eta:not([hidden])) #guide-status {
     font-size: 12px;
     margin: 4px 0;
   }
   #guide-timeline {
-    max-height: clamp(54px, calc(100dvh - 307px), 174px);
+    max-height: clamp(54px, calc(100dvh - 261px), 174px);
   }
   #guide:has(#guide-eta:not([hidden])) .guide-controls {
     max-height: none;
+    padding-block: 4px 8px;
+  }
+  /* Keep Stop location and Next leg in reach even with enlarged text. */
+  #guide:has(#guide-eta:not([hidden])) .guide-controls > .guide-line:last-child {
+    position: sticky;
+    bottom: 0;
+    background: #fffdf5;
   }
 }
