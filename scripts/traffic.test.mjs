@@ -4,7 +4,7 @@ import { routeRequest } from '../server/limits.mjs'
 import { driveFetch } from '../docs/drive.js'
 import { home } from '../docs/places.js'
 import { clearOf, clearChoices } from '../docs/detours.js'
-import { alertsNear, reportChanges, parseBulletin, readBulletin } from '../docs/traffic-data.js'
+import { alertsNear, loadTraffic, reportChanges, parseBulletin, readBulletin } from '../docs/traffic-data.js'
 import { prepareTrack } from '../docs/map/index.js'
 import { distanceFromCoords } from '../docs/lib/geohash/geodesy.js'
 
@@ -43,7 +43,8 @@ const data = {
   reports: [alert, { ...alert, kind: 'event', lon: -3.23, lat: 51.501 }, { ...alert, lat: 51.51 }],
 }
 const track = prepareTrack(locations.map((p) => [p.lat, p.lon]))
-const near = alertsNear(track, parseBulletin(data, now).reports)
+await loadTraffic(readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url)))
+const near = alertsNear(track, parseBulletin(data, now))
 assert.deepEqual(
   near.map((n) => n.report.kind),
   ['event', 'works'],
@@ -121,8 +122,8 @@ try {
 }
 console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')
 
-// The planner's Wales contract agrees with Traffic Kit's shared vectors:
-// the same snapshots are accepted or refused, and the same reports match.
+// The planner reads Welsh snapshots through Traffic Kit and matches them with
+// Map Kit's track: check that path against the shared vectors.
 {
   const vectors = JSON.parse(readFileSync(new URL('../traffic-kit/vectors.json', import.meta.url)))
   const expand = (v) =>
@@ -137,7 +138,8 @@ console.log('Traffic freshness, corridor, local matching and bounded road avoida
     } else {
       const bulletin = parseBulletin(snapshot, c.now)
       assert.equal(bulletin.reports.length, c.expect.reports, c.name)
-      const titles = alertsNear(prepareTrack(vectors.routes[c.route]), bulletin.reports).map((hit) => hit.report.title)
+      assert.equal(bulletin.expires, c.expect.expires, c.name)
+      const titles = alertsNear(prepareTrack(vectors.routes[c.route]), bulletin).map((hit) => hit.report.title)
       assert.deepEqual(titles, c.expect.alerts, c.name)
     }
     checked++

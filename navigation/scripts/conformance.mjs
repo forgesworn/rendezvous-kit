@@ -9,7 +9,7 @@ import { loadCore } from '../web/core.js'
 import { ValhallaEngine, GuidanceCues } from '../../docs/lib/index.js'
 import { journeyFor, prepareGuide } from '../../docs/guidance.js'
 import { matchingDrives } from '../../docs/drive.js'
-import { parseBulletin, alertsNear } from '../../docs/traffic-data.js'
+import { alertsNear, loadTraffic, parseBulletin } from '../../docs/traffic-data.js'
 import { towns, postcode, fromPack } from '../../docs/places.js'
 import { spokenTurn } from '../../docs/voice.js'
 import { prepareTrack } from '../../map-kit/index.js'
@@ -151,6 +151,11 @@ const cases = [
   ['fractional time', bulletin(now - 0.5), false],
   ['version 2', { ...bulletin(now), version: 2 }, false],
 ]
+// The planner reads snapshots through Traffic Kit, whose own contract is
+// held by the hand-written vectors in traffic-kit/vectors.json. What stays
+// independent here is the matching: Map Kit's JavaScript track against the
+// core's Rust one.
+await loadTraffic(readFileSync(new URL('../../docs/traffic-kit/traffic.wasm', import.meta.url)))
 for (const [label, data, ok] of cases) {
   let expected
   try {
@@ -168,7 +173,7 @@ for (const [label, data, ok] of cases) {
   assert.equal(!!actual, ok, label)
   if (!ok) continue
   tracks.forEach((track, i) => {
-    const hits = alertsNear(track, expected.reports)
+    const hits = alertsNear(track, expected)
     assert.equal(actual.routes[i].length, hits.length, label + ' route ' + i)
     hits.forEach((hit, k) => {
       close(actual.routes[i][k].metres, hit.metres, label + ' metres')
@@ -184,7 +189,7 @@ assert.deepEqual(
   'The fixture report lies beside the first drive only',
 )
 plan.free()
-console.log(cases.length, 'traffic snapshots agree with parseBulletin and alertsNear')
+console.log(cases.length, 'traffic snapshots agree with the planner, matched by Map Kit in JavaScript')
 
 // 4. Local place search.
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))

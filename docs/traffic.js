@@ -6,7 +6,7 @@ import { routerAvailable } from './recovery.js'
 import { liveEngine } from './services.js'
 import { journeyChoices } from './choices.js'
 import { areaLimit, clearChoices, clearOf, drawAreas, radius } from './detours.js'
-import { alertsNear, lifetime, readBulletin, reportChanges } from './traffic-data.js'
+import { alertsNear, readBulletin, reportChanges } from './traffic-data.js'
 
 const $ = (id) => document.getElementById('traffic' + (id ? '-' + id : ''))
 const originals = new WeakMap()
@@ -163,7 +163,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     if (!bulletin) return []
     const path = trip.journey.path
     if (!matches.has(path))
-      matches.set(path, nearWales(trip) ? alertsNear(trackFor(trip), bulletin.reports) : [])
+      matches.set(path, nearWales(trip) ? alertsNear(trackFor(trip), bulletin) : [])
     return matches.get(path)
   }
   const count = (n, nearby = false) => n + (nearby ? ' nearby' : '') + ' report' + (n === 1 ? '' : 's')
@@ -421,7 +421,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     draw()
   }
   function expire() {
-    if (bulletin && Date.now() - bulletin.asOf >= lifetime)
+    if (bulletin && Date.now() >= bulletin.expires)
       clearBulletin('Reports expired. Check again before travelling.')
   }
   on('refresh', 'click', async () => {
@@ -445,7 +445,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       info('Partial coverage. Check dates and direction. Times exclude traffic.')
       reports()
       draw()
-      expiry = setTimeout(expire, bulletin.asOf + lifetime - Date.now() + 1)
+      expiry = setTimeout(expire, bulletin.expires - Date.now() + 1)
       $('body').scrollTop = 0
     } catch {
       if (ready() && !job.signal.aborted)

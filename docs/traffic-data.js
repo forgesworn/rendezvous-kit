@@ -1,37 +1,31 @@
 import { home } from './places.js'
+import { createTraffic } from './traffic-kit/index.js'
 
 const limit = 512 * 1024
-export const lifetime = 20 * 60000
+let kit = null
 
-/** Reject a whole expired or incomplete snapshot. An empty feed can be genuine. */
+/**
+ * Load Traffic Kit, which decides whether a snapshot is current and
+ * complete. The page fetches its own copy; tests pass the bytes.
+ */
+export async function loadTraffic(bytes) {
+  if (!kit) {
+    const wasm =
+      bytes ??
+      new Uint8Array(await (await fetch(new URL('./traffic-kit/traffic.wasm', import.meta.url), { credentials: 'omit', redirect: 'error' })).arrayBuffer())
+    kit = await createTraffic(wasm)
+  }
+  return kit
+}
+
+/**
+ * Reject a whole expired or incomplete snapshot. An empty feed can be
+ * genuine. The result carries `expires` and `near`, the distance reports
+ * are matched within, from Traffic Kit.
+ */
 export function parseBulletin(data, now = Date.now()) {
-  if (
-    data.version !== 1 ||
-    !Number.isSafeInteger(data.asOf) ||
-    data.asOf > now + 120000 ||
-    now - data.asOf >= lifetime ||
-    typeof data.credit !== 'string' ||
-    !/^Traffic Wales © Crown copyright \d{4}$/.test(data.credit) ||
-    !Array.isArray(data.reports) ||
-    data.reports.length > 1000 ||
-    !data.reports.every(
-      ({ lat, lon, kind, title, times }) =>
-        Number.isFinite(lat) &&
-        lat >= 51 &&
-        lat <= 54 &&
-        Number.isFinite(lon) &&
-        lon >= -6 &&
-        lon <= -2 &&
-        (kind === 'event' || kind === 'works') &&
-        typeof title === 'string' &&
-        title.trim() &&
-        title.length <= 500 &&
-        typeof times === 'string' &&
-        times.length <= 40,
-    )
-  )
-    throw Error('No current bulletin')
-  return data
+  if (!kit) throw Error('Traffic Kit is not loaded')
+  return kit.read('wales', data, now)
 }
 
 /** Fetch the same file for every route. Never persist or follow redirects. */
@@ -56,17 +50,19 @@ export async function readBulletin(signal) {
       if (size > limit) throw Error('Large bulletin')
       text += decoder.decode(value, { stream: true })
     }
-    return parseBulletin(JSON.parse(text + decoder.decode()))
+    text += decoder.decode()
+    await loadTraffic()
+    return parseBulletin(text)
   } finally {
     await reader.cancel()
   }
 }
 
 /** Order reports by progress along the drive, including mid-segment matches. */
-export function alertsNear(track, reports) {
-  return reports
+export function alertsNear(track, bulletin) {
+  return bulletin.reports
     .map((report) => ({ report, ...track.locate(report.lat, report.lon) }))
-    .filter((hit) => hit.offsetMetres <= 500)
+    .filter((hit) => hit.offsetMetres <= bulletin.near)
     .sort((a, b) => a.metres - b.metres)
 }
 

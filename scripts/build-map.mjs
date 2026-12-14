@@ -2,14 +2,16 @@ import { build } from 'esbuild'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 const check = process.argv.includes('--check')
 const root = 'docs/map/'
-function write(file, data) {
+function write(file, data, dir = root) {
   if (check) {
-    if (!Buffer.from(data).equals(readFileSync(root + file))) throw Error(file + ' is stale')
+    if (!Buffer.from(data).equals(readFileSync(dir + file))) throw Error(dir + file + ' is stale')
   } else {
-    mkdirSync(root, { recursive: true })
-    writeFileSync(root + file, data)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(dir + file, data)
   }
 }
+// The planner reads Welsh snapshots through Traffic Kit.
+for (const file of ['index.js', 'traffic.wasm', 'LICENSE']) write(file, readFileSync('traffic-kit/' + file), 'docs/traffic-kit/')
 for (const file of [
   'index.js',
   'labels.js',
