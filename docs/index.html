@@ -802,6 +802,11 @@
           <button id="traffic-undo" hidden>Undo detour</button>
         </div>
         <section id="traffic-pick">
+          <section id="traffic-marked" hidden>
+            <h3>Areas to avoid on this leg</h3>
+            <div id="traffic-areas"></div>
+            <p>Reroutes keep these areas. Remove an area to allow it on future routes. Your current drive stays the same.</p>
+          </section>
           <h3>Avoid a stretch of road</h3>
           <p>Tap the route or move the slider to mark a 150 m radius. Zoom in to check the location.</p>
           <label for="traffic-slider" id="traffic-position">Choose a point</label>
@@ -822,8 +827,8 @@
             <b id="traffic-change"></b>
           </div>
           <p id="traffic-notes"></p>
-          <p>Green shows the detour. Dashes show the current drive. The red circle marks the area to avoid.</p>
-          <p>For this leg only. Replanning or rerouting may use the area again. Check any connecting walks.</p>
+          <p>Green shows the detour. Dashes show the current drive. Red circles mark areas to avoid.</p>
+          <p>Reroutes on this leg keep your marked areas. Editing the trip endpoints or stop order resets them. Check connecting walks.</p>
           <div id="traffic-proposal"></div>
         </section>
       </div>

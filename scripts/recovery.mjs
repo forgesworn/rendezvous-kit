@@ -68,7 +68,7 @@ try {
       })
       return new Promise((resolve) => {
         window.lastSignal = opts.signal
-        window.answer = (bad = false, toll = false) => {
+        window.answer = (bad = false, toll = false, alternate = false) => {
           const [from, to] = JSON.parse(opts.body).locations
           let lat = 0,
             lon = 0
@@ -81,16 +81,20 @@ try {
             }
             return s + String.fromCharCode(n + 63)
           }
-          const shape = [from, { lat: from.lat, lon: to.lon }, bad ? { lat: 0, lon: 0 } : to]
-            .map((p) => {
-              const x = Math.round(p.lat * 1e6),
-                y = Math.round(p.lon * 1e6)
-              const v = encode(x - lat) + encode(y - lon)
-              lat = x
-              lon = y
-              return v
-            })
-            .join('')
+          const encodePath = (middle) => {
+            lat = lon = 0
+            return [from, middle, bad ? { lat: 0, lon: 0 } : to]
+              .map((p) => {
+                const x = Math.round(p.lat * 1e6),
+                  y = Math.round(p.lon * 1e6)
+                const v = encode(x - lat) + encode(y - lon)
+                lat = x
+                lon = y
+                return v
+              })
+              .join('')
+          }
+          const shape = encodePath({ lat: from.lat, lon: to.lon })
           const maneuvers = ['Head east on New Street.', 'Turn right.', 'Arrive.'].map((instruction, i) => ({
             instruction,
             begin_shape_index: i,
@@ -100,6 +104,25 @@ try {
           resolve(
             Response.json({
               trip: { summary: { time: 120, length: 1, has_toll: toll }, legs: [{ shape, maneuvers }] },
+              ...(alternate
+                ? {
+                    alternates: [
+                      {
+                        trip: {
+                          summary: { time: 120, length: 1, has_toll: false },
+                          legs: [
+                            {
+                              shape: encodePath({ lat: to.lat, lon: from.lon }),
+                              maneuvers: maneuvers.map((m, i) =>
+                                i ? m : { ...m, instruction: 'Use South Street.' },
+                              ),
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  }
+                : {}),
             }),
           )
         }
@@ -303,6 +326,7 @@ try {
         name: 'Town Hall',
         mode: 'drive',
         avoid: ['tolls'],
+        detours: [{ lat: 51.519, lon: -0.132 }],
         path: [
           [51.51, -0.13],
           [51.51, -0.126],
@@ -322,7 +346,9 @@ try {
   await send(51.516, -0.13)
   await consent('guide-reroute')
   assert.match(await el('disclosure').textContent(), /avoid tolls/)
+  assert.match(await el('disclosure').textContent(), /marked area/)
   await page.waitForFunction(() => window.sent.length === 6)
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1).body.bypass), { lat: 51.519, lon: -0.132 })
   assert.deepEqual(await page.evaluate(() => window.sent.at(-1).body.avoid), ['tolls'])
   await page.evaluate(() => window.answer(false, true))
   await el('guide-status')
@@ -332,6 +358,47 @@ try {
   await page.waitForFunction(() => window.sent.length === 7)
   await page.evaluate(() => window.answer())
   await el('guide-turn').filter({ hasText: 'Head east on New Street.' }).waitFor()
+  await send(51.519, -0.132)
+  assert.ok(await el('guide-reroute').isHidden())
+  assert.match(await el('guide-status').innerText(), /marked area/)
+  await send(51.519, -0.137)
+  await consent('guide-reroute')
+  await page.waitForFunction(() => window.sent.length === 8)
+  await page.evaluate(() => window.answer())
+  await el('guide-status')
+    .filter({ hasText: /could not/i })
+    .waitFor()
+  await consent('guide-reroute')
+  await page.waitForFunction(() => window.sent.length === 9)
+  await page.evaluate(() => window.answer(false, false, true))
+  await el('guide-turn').filter({ hasText: 'Use South Street.' }).waitFor()
+  await click('guide-stop')
+  await start()
+  await consent('guide-auto')
+  assert.match(await el('disclosure').textContent(), /marked area/)
+  await page.locator('#guide-auto[aria-pressed=true]').waitFor()
+  await click('guide-voice')
+  const initialWords = await page.evaluate(() => window.words.length)
+  await send(51.519, -0.132, 6, 6000)
+  await send(51.519, -0.132)
+  assert.equal(await count(), 9)
+  assert.equal(
+    await page.evaluate(() => window.words.length),
+    initialWords + 1,
+    'Avoid repeating the off-route prompt during a pause',
+  )
+  await send(51.519, -0.137, 6, 5000)
+  await send(51.519, -0.137)
+  await page.waitForFunction(() => window.sent.length === 10)
+  const routed = await page.evaluate(() => window.sent.slice(5).map((r) => r.body))
+  for (const body of routed) {
+    assert.deepEqual(body.bypass, { lat: 51.519, lon: -0.132 })
+    assert.equal(body.alternates, 2)
+    assert.deepEqual(body.avoid, ['tolls'])
+  }
+  await page.evaluate(() => window.answer(false, false, true))
+  await el('guide-turn').filter({ hasText: 'Use South Street.' }).waitFor()
+  await shot('rerouted')
   await click('guide-close')
   assert.deepEqual(errors, [])
   assert.deepEqual(leaked, [])

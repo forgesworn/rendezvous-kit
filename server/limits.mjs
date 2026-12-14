@@ -26,19 +26,21 @@ export function routeRequest(action, body) {
   // walking across a bridge because the graph does not know departure times.
   // Keep contours, comparison times and turn directions on the same profile.
   const profile = { costing, costing_options: { [costing]: { use_ferry: 0 } } }
-  // A single 150 m disc. Valhalla accepts [longitude, latitude] rings.
+  // Up to three 150 m discs. Valhalla accepts [longitude, latitude] rings.
   // Circumscribe the disc so the chords stay outside the requested radius.
   if (body.bypass !== undefined) {
     check(action === 'route' && costing === 'auto')
-    const [{ lat, lon }] = locations([body.bypass], 1, 1)
+    // Keep single-point requests from earlier offline installations working.
+    const points = locations(Array.isArray(body.bypass) ? body.bypass : [body.bypass], 1, 3)
+    check(new Set(points.map((p) => p.lat + ',' + p.lon)).size === points.length)
     const rad = Math.PI / 180
     const span = 151 / (6371000 * rad * Math.cos(Math.PI / 16))
-    profile.exclude_polygons = [
+    profile.exclude_polygons = points.map(({ lat, lon }) =>
       Array.from({ length: 16 }, (_, i) => {
         const angle = (i * Math.PI) / 8
         return [lon + (span * Math.cos(angle)) / Math.cos(lat * rad), lat + span * Math.sin(angle)]
       }),
-    ]
+    )
   }
   const { avoid } = body
   if (avoid !== undefined) {

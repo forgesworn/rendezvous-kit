@@ -2,7 +2,6 @@ import { home } from './places.js'
 
 const limit = 512 * 1024
 export const lifetime = 20 * 60000
-export const radius = 150
 
 /** Reject a whole expired or incomplete snapshot. An empty feed can be genuine. */
 export function parseBulletin(data, now = Date.now()) {
@@ -69,9 +68,4 @@ export function alertsNear(track, reports) {
     .map((report) => ({ report, ...track.locate(report.lat, report.lon) }))
     .filter((hit) => hit.offsetMetres <= 500)
     .sort((a, b) => a.metres - b.metres)
-}
-
-/** Independently check returned geometry, even if routing ignored the request. */
-export function clearOf(track, point) {
-  return track.locate(point.lat, point.lon).offsetMetres > radius
 }

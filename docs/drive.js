@@ -1,3 +1,4 @@
+import { validAreas } from './detours.js'
 import { home } from './places.js'
 
 const flags = { tolls: 'toll', motorways: 'highway', ferries: 'ferry' }
@@ -51,7 +52,11 @@ export async function driveFetch(url, options, avoid = [], bypass) {
   if (!route && url !== home + 'api/sources_to_targets')
     throw Error('Driving options require ForgeSworn routing')
   if (route) body.lanes = true
-  if (bypass) body.bypass = { lat: bypass.lat, lon: bypass.lon }
+  if (bypass) {
+    const areas = (Array.isArray(bypass) ? bypass : [bypass]).map(({ lat, lon }) => ({ lat, lon }))
+    if (!validAreas(areas)) throw Error('Invalid marked areas')
+    body.bypass = areas.length === 1 ? areas[0] : areas
+  }
   if (filtering) body.avoid = avoid
   const response = await fetch(url, { ...options, body: JSON.stringify(body) })
   if (!filtering || !route || !response.ok) return response

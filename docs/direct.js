@@ -1,3 +1,4 @@
+import { legAreas, drawAreas } from './detours.js'
 import { roadAlerts } from './traffic.js'
 import { drivingOptions } from './drive-options.js'
 import { driveNotice } from './drive.js'
@@ -437,6 +438,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
       weight: trip.journey ? 6 : 4,
       dashArray: trip.journey ? null : '6 8',
     }).addTo(layers)
+    drawAreas(layers, trip.journey?.detours)
     if (trip.journey && (ends.length > 2 || options[mode]?.length === 1))
       directionArrow(map, layers, path.slice(Math.floor((path.length - 2) / 2)), colour, 'turn-arrow')
   }
@@ -652,6 +654,8 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         ? 'Try routes again'
         : 'Compare road routes'
     $('start-trip').hidden = !navigable
+    const marked = mode === 'drive' && legAreas(trip).some(Boolean)
+    $('road-alerts').textContent = marked ? 'Road alerts & detours · Active' : 'Road alerts & detours'
     $('road-alerts').hidden =
       mode !== 'drive' ||
       !roads ||
@@ -1079,6 +1083,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     const old = Object.entries(trips).map(([key, trip]) => [key, trip.parts])
     alongJourney({
       avoid,
+      areas: legAreas(trips.drive),
       points: points(),
       parts,
       mode,

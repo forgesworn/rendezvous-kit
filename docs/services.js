@@ -79,26 +79,28 @@ export function connection(plan) {
   return { timetable: plan, durationMinutes: plan.durationMinutes, legs, geometry: { coordinates: [] } }
 }
 /** Keep schedules distinct from road profiles. Never substitute a car for transit. */
-export function liveEngine(road, transit, when, avoid = [], bypass) {
-  const valhalla = road
-    ? new ValhallaEngine({
-        baseUrl: road.href,
-        timeoutMs: 15000,
-        fetch: (url, options) =>
-          driveFetch(
-            url,
-            {
-              ...options,
-              credentials: 'omit',
-              redirect: 'error',
-              cache: 'no-store',
-              referrerPolicy: 'no-referrer',
-            },
-            avoid,
-            bypass,
-          ),
-      })
-    : null
+export function liveEngine(road, transit, when, avoid = []) {
+  const makeRouter = (bypass) =>
+    road
+      ? new ValhallaEngine({
+          baseUrl: road.href,
+          timeoutMs: 15000,
+          fetch: (url, options) =>
+            driveFetch(
+              url,
+              {
+                ...options,
+                credentials: 'omit',
+                redirect: 'error',
+                cache: 'no-store',
+                referrerPolicy: 'no-referrer',
+              },
+              avoid,
+              bypass,
+            ),
+        })
+      : null
+  const valhalla = makeRouter()
   const request = (signal, fn) => (road?.href === home + 'api' ? fn() : paced(signal, fn))
   return {
     maxDestinations: !transit && road?.href === home + 'api' ? 25 : 5,
@@ -139,11 +141,15 @@ export function liveEngine(road, transit, when, avoid = [], bypass) {
         }
       return { entries }
     },
-    async computeRoutes(from, to, mode, signal) {
+    async computeRoutes(from, to, mode, signal, detours) {
+      if (detours && (mode !== 'drive' || road.href !== home + 'api'))
+        throw Error('Detours require ForgeSworn routing')
       // The controlled gateway supports bounded alternatives. Preserve the
       // existing single-route contract and pacing for a custom service.
       if (road.href === home + 'api') {
-        const routes = await valhalla.computeRoutes(from, to, mode, signal)
+        const router = detours ? makeRouter(detours) : valhalla
+        const routes = await router.computeRoutes(from, to, mode, signal)
+        if (detours) for (const route of routes) route.detours = detours
         if (mode === 'drive' && avoid.length) for (const route of routes) route.avoid = avoid
         return routes
       }

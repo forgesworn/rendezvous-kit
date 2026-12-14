@@ -111,11 +111,17 @@ export async function fasterOrder(service, points, mode, signal) {
 }
 
 /** Request one pair at a time within a mode. A missing leg excludes the whole mode. */
-export async function roadParts(service, points, mode, signal) {
+export async function roadParts(service, points, mode, signal, areas = []) {
   const parts = []
   for (let i = 1; i < points.length; i++) {
     signal.throwIfAborted()
-    const routes = await service.computeRoutes(points[i - 1], points[i], mode, signal)
+    const routes = await service.computeRoutes(
+      points[i - 1],
+      points[i],
+      mode,
+      signal,
+      mode === 'drive' ? areas[i - 1] : undefined,
+    )
     signal.throwIfAborted()
     const choices = journeyChoices(routes, points[i].name, mode)
     if (!choices.length) return null
@@ -186,6 +192,7 @@ export function showParts(trip, points, stays, { duration, distance, choose, zoo
       distance(length(selected)),
       stays[i] ? 'Stay ' + duration(stays[i]) : '',
       ...(selected.warnings ?? []),
+      selected.journey?.detours ? 'Detour' : '',
     ]
       .filter(Boolean)
       .join(' · ')

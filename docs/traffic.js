@@ -5,7 +5,8 @@ import { endpoint, permission } from './maps.js'
 import { routerAvailable } from './recovery.js'
 import { liveEngine } from './services.js'
 import { journeyChoices } from './choices.js'
-import { alertsNear, clearOf, lifetime, radius, readBulletin } from './traffic-data.js'
+import { areaLimit, clearOf, drawAreas, radius } from './detours.js'
+import { alertsNear, lifetime, readBulletin } from './traffic-data.js'
 
 const $ = (id) => document.getElementById('traffic' + (id ? '-' + id : ''))
 const originals = new WeakMap()
@@ -61,8 +62,8 @@ function roadMap(area, signal, mark) {
       interactive: false,
     }).addTo(layer)
   }
-  return (path, hits, point, preview, frame) => {
-    if (frame !== 'point') {
+  return (path, hits, point, preview, frame, areas) => {
+    if (frame !== 'point' && frame !== 'inspect') {
       shapes.clearLayers()
       bounds = L.latLngBounds(path)
       if (preview) {
@@ -73,17 +74,20 @@ function roadMap(area, signal, mark) {
       line(preview ?? path, preview ? '#11664c' : '#844020', 5)
       dot(path[0], '#134931')
       dot(path.at(-1), '#923226')
+      drawAreas(shapes, areas)
+      for (const p of areas) bounds.extend([p.lat, p.lon])
       for (const { report } of hits) dot([report.lat, report.lon], '#c6750b', 7)
     }
     pin.clearLayers()
-    if (point) {
+    if (point && frame !== 'inspect') {
       L.circle(point, { radius, interactive: false, color: '#b63c21', weight: 2, fillOpacity: 0.18 }).addTo(
         pin,
       )
       dot(point, '#b63c21', 7, pin)
     }
     if (frame === 'all') fit()
-    if (frame === 'point') map.setView(point, Math.max(14, map.getZoom()), { animate: false })
+    if (frame === 'point' || frame === 'inspect')
+      map.setView(point, Math.max(14, map.getZoom()), { animate: false })
   }
 }
 
@@ -104,6 +108,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
   leg.hidden = parts.length === 1
   let part,
     track,
+    areas,
     at,
     hit,
     local,
@@ -119,10 +124,10 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     if (!tracks.has(trip)) tracks.set(trip, prepareTrack(trip.journey.path))
     return tracks.get(trip)
   }
-  const canAvoid = () => hit && Math.min(hit.metres, hit.remainingMetres) > radius
+  const canAvoid = () => areas.length < areaLimit && hit && Math.min(hit.metres, hit.remainingMetres) > radius
   dialog.showModal()
   const drawMap = roadMap(area, signal, (lat, lon) => {
-    if (preview || request) return
+    if (preview || request || source) return
     const next = track.locate(lat, lon)
     if (next.offsetMetres > 500) {
       info('Tap closer to the route, or use the slider.')
@@ -137,6 +142,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       hit?.point,
       preview?.selected.journey.path,
       frame,
+      areas,
     )
   function commit(replacement) {
     if (!ready() || !replacement) return
@@ -152,12 +158,18 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     $('undo').hidden = review || !originals.has(part.selected)
     $('check').hidden = review
     $('local').hidden = review || !local
-    leg.disabled = $('undo').disabled = $('local').disabled = $('slider').disabled = busy || review
+    leg.disabled = $('undo').disabled = $('local').disabled = busy || review
+    for (const button of $('areas').querySelectorAll('button')) button.disabled = busy || review
+    $('slider').disabled = busy || review || areas.length === areaLimit
     $('check').disabled = busy || !canAvoid()
     $('refresh').disabled = busy
   }
   function mark(next, report) {
     if (request || preview || source) return
+    if (areas.length === areaLimit) {
+      info('Three areas marked. Remove one before adding another.')
+      return
+    }
     const { metres, remainingMetres, point, index } = next
     hit = { metres, remainingMetres, point, index }
     local = null
@@ -173,7 +185,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     } else {
       const [lat, lon] = point
       const choice = part.choices?.find((p) => p !== part.selected && clearOf(trackFor(p), { lat, lon }))
-      if (choice) local = { ...part, selected: choice }
+      if (choice) local = choice
       info(
         report
           ? 'Marked the nearest point on your drive, ' +
@@ -282,9 +294,48 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       }
     }
   })
+  function markedAreas() {
+    const list = $('areas')
+    list.replaceChildren()
+    $('marked').hidden = !areas.length
+    areas.forEach(({ lat, lon }, i) => {
+      const entry = document.createElement('div')
+      const locate = document.createElement('button')
+      const remove = document.createElement('button')
+      const name = 'Area ' + (i + 1)
+      locate.textContent = name + ' · Show on map'
+      locate.onclick = () => {
+        hit = local = null
+        $('position').textContent = 'Choose a point'
+        $('slider').value = 500
+        $('slider').removeAttribute('aria-valuetext')
+        for (const button of $('results').children) button.setAttribute('aria-pressed', 'false')
+        controls()
+        info('Showing area ' + (i + 1) + ' · 150 m radius.')
+        drawMap(part.selected.journey.path, hits, [lat, lon], undefined, 'inspect', areas)
+      }
+      remove.id = 'traffic-remove-' + (i + 1)
+      remove.textContent = 'Remove'
+      remove.setAttribute('aria-label', 'Stop avoiding area ' + (i + 1))
+      remove.onclick = () => {
+        const remaining = areas.filter((_, n) => n !== i)
+        const choices = (part.choices ?? [part.selected]).map((trip) => {
+          const journey = { ...trip.journey }
+          if (remaining.length) journey.detours = remaining
+          else delete journey.detours
+          return { ...trip, journey }
+        })
+        commit({ selected: choices[part.choices?.indexOf(part.selected) ?? 0], choices })
+      }
+      entry.append(locate, remove)
+      list.append(entry)
+    })
+  }
   function chooseLeg() {
     part = parts[leg.selectedIndex]
     const path = part.selected.journey.path
+    areas = part.selected.journey.detours ?? []
+    markedAreas()
     track = trackFor(part.selected)
     at = prepareRoute(path)
     hit = local = preview = null
@@ -296,14 +347,22 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       ([lat, lon]) => lat >= 50.99 && lat <= 54.01 && lon >= -6.02 && lon <= -1.98,
     )
     reports()
-    info('Driving times exclude traffic.')
+    info(
+      areas.length === areaLimit
+        ? 'Three areas marked. Remove one before adding another.'
+        : 'Driving times exclude traffic.',
+    )
     controls()
     draw('all')
     $('body').scrollTop = 0
   }
-  function review(next) {
-    preview = next
-    const trip = next.selected
+  function review(choice) {
+    const [lat, lon] = hit.point
+    const trip = { ...choice, journey: { ...choice.journey, detours: [...areas, { lat, lon }] } }
+    // A loaded alternative can share its object with the old route list.
+    // Keep the new rule and the undo history on a fresh selection only.
+    originals.set(trip, part)
+    preview = { selected: trip, choices: [trip] }
     $('next').textContent = summary(trip)
     const delta = Math.ceil(trip.durationMinutes) - Math.ceil(part.selected.durationMinutes)
     $('change').textContent = delta
@@ -323,7 +382,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
     if (source || request || !canAvoid() || !ready()) return
     const index = leg.selectedIndex
     const [lat, lon] = hit.point
-    const bypass = { lat, lon }
+    const detours = [...areas, { lat, lon }]
     request = new AbortController()
     const job = request
     controls()
@@ -334,20 +393,25 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
           'Find a detour?',
           url.host +
             ' on Hetzner will receive the two ends of this leg, the point to avoid, driving mode and your IP in one request. Names, times and reports stay here.' +
+            (areas.length ? ' This includes the centres of previously marked areas on this leg.' : '') +
             driveNotice(avoid),
         ))
       )
         return
       if (!ready() || job.signal.aborted) return
       info('Looking for a detour…')
-      const service = liveEngine(url, null, undefined, avoid, bypass)
-      const routes = await service.computeRoutes(points[index], points[index + 1], 'drive', job.signal)
+      const service = liveEngine(url, null, undefined, avoid)
+      const routes = await service.computeRoutes(
+        points[index],
+        points[index + 1],
+        'drive',
+        job.signal,
+        detours,
+      )
       if (!ready() || job.signal.aborted) return
       const choices = journeyChoices(routes, points[index + 1].name, 'drive')
-      const selected = choices.find((p) => clearOf(trackFor(p), bypass))
-      if (!selected) throw Error('No detour')
-      originals.set(selected, originals.get(part.selected) ?? part)
-      review({ selected, choices: [selected] })
+      if (!choices.length) throw Error('No detour')
+      review(choices[0])
     } catch {
       if (ready() && !job.signal.aborted)
         info('No detour confirmed. Your trip is unchanged. Try another point.')
@@ -383,6 +447,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       $('slider').removeAttribute('aria-valuetext')
       $('slider').value = 500
       for (const key of [
+        'areas',
         'leg',
         'current',
         'position',
