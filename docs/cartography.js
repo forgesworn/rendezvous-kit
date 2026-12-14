@@ -90,3 +90,41 @@ export function tileNames(layers, z) {
   }
   return rows
 }
+
+/** Join short named edges at shared ends, splitting labels at bends or forks. */
+export function pathNames(segments) {
+  const points = new Map(),
+    rows = []
+  function vertex(name, p) {
+    const key = name + '|' + p.x + ',' + p.y
+    if (!points.has(key)) points.set(key, { name, p, links: new Set() })
+    return points.get(key)
+  }
+  for (const [raw, a, b] of segments) {
+    const name = title(raw)
+    if (!name) continue
+    const u = vertex(name, a),
+      v = vertex(name, b)
+    if (u === v) continue
+    u.links.add(v)
+    v.links.add(u)
+  }
+  for (const u of points.values()) u.end = u.links.size !== 2
+  function follow(start) {
+    while (start.links.size) {
+      const part = [start.p]
+      let u = start
+      do {
+        const v = u.links.values().next().value
+        u.links.delete(v)
+        v.links.delete(u)
+        part.push(v.p)
+        u = v
+      } while (!u.end && u.links.size)
+      runs(part, 1, (a, b) => rows.push(['path', start.name, a.x, a.y, b.x, b.y]))
+    }
+  }
+  for (const v of points.values()) if (v.end) follow(v)
+  for (const v of points.values()) if (v.links.size) follow(v) // closed loops
+  return rows
+}

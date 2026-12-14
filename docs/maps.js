@@ -10,7 +10,9 @@ import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
 
 const $ = (id) => document.getElementById(id)
-export function permission(action, detail) {
+export function permission(action, detail, offerWalks = false) {
+  $('walk-option').hidden = !offerWalks
+  $('walk-map').checked = true
   const dialog = $('consent')
   $('action').textContent = action
   $('disclosure').textContent = detail

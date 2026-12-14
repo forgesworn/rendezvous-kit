@@ -1,0 +1,11 @@
+{
+  "name": "@forgesworn/footpath-kit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Bounded walking routes on a local pedestrian network",
+  "exports": "./index.js",
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "README.md", "LICENSE"],
+  "sideEffects": false,
+  "license": "MIT"
+}

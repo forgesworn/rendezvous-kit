@@ -1,4 +1,4 @@
-import { tileNames } from './cartography.js'
+import { tileNames, pathNames } from './cartography.js'
 import { drawNames } from './labels.js'
 
 // Decode a visible street square shared by local archives and fixed downloads.
@@ -85,6 +85,55 @@ export function unpackPath(text) {
     path += (start ? 'M' : 'L') + 4 * x + ' ' + 4 * y
   })
   return path
+}
+
+// Attach walking detail to its itinerary. Leaflet removes it with the route.
+// Reuse the overview canvas and label placement even with street tiles off.
+function walkingDetail(map, ctx, visible, zoom, dark) {
+  if (zoom < 15) return 0
+  const bounds = map.getBounds().pad(0.2)
+  const west = bounds.getWest() * 1e5,
+    east = bounds.getEast() * 1e5,
+    south = bounds.getSouth() * 1e5,
+    north = bounds.getNorth() * 1e5
+  const lines = new Path2D(),
+    named = []
+  const origin = map.getPixelOrigin().add(map.containerPointToLayerPoint([0, 0]))
+  let count = 0
+  map.eachLayer((layer) => {
+    const detail = layer.options?.footpaths
+    if (!detail || !layer.getBounds().intersects(bounds)) return
+    const { segments: s, names } = detail
+    for (let i = 0; i < s.length; i += 5) {
+      if (
+        Math.max(s[i], s[i + 2]) < west ||
+        Math.min(s[i], s[i + 2]) > east ||
+        Math.max(s[i + 1], s[i + 3]) < south ||
+        Math.min(s[i + 1], s[i + 3]) > north
+      )
+        continue
+      const a = map.project([s[i + 1] / 1e5, s[i] / 1e5]).subtract(origin)
+      const b = map.project([s[i + 3] / 1e5, s[i + 2] / 1e5]).subtract(origin)
+      lines.moveTo(a.x, a.y)
+      lines.lineTo(b.x, b.y)
+      const name = names[s[i + 4]]
+      if (name && zoom >= 16) named.push([name, a, b])
+      count++
+    }
+  })
+  if (count) {
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.lineWidth = Math.min(5, Math.max(1.6, zoom - 13))
+    ctx.strokeStyle = dark ? '#24332d' : '#d5c9b5'
+    ctx.stroke(lines)
+    ctx.lineWidth -= 1
+    ctx.strokeStyle = dark ? '#799287' : '#fffdf6'
+    ctx.stroke(lines)
+    ctx.restore()
+    visible.push({ z: 12, x: 0, y: 0, span: 4096, rows: pathNames(named) })
+  }
+  return count
 }
 
 /** Draw only visible paths from the fixed overview and the last approved venue tiles. */
@@ -194,6 +243,7 @@ export function overview(map, file, night, id = 'overview') {
         }
       }
     }
+    if (id === 'overview') canvas.dataset.footpaths = String(walkingDetail(map, ctx, visible, zoom, dark))
     drawNames(ctx, map, top, visible, zoom, dark, (box, name, x, y) => {
       const pin = document.createElement('button')
       pin.type = 'button'

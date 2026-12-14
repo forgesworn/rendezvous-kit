@@ -22,7 +22,11 @@ function paced(signal, fn) {
 async function timetable(url, origin, destination, when, signal, geometry) {
   if (url?.regional) {
     const options = when ? { arriveBy: Date.parse(when) } : { leaveAt: url.leaveAt }
-    return (await planTransit(origin, destination, { ...options, geometry }, signal))[0] ?? null
+    return (
+      (
+        await planTransit(origin, destination, { ...options, geometry, mappedWalks: url.mappedWalks }, signal)
+      )[0] ?? null
+    )
   }
   const request = timetableQuery(origin, destination, {
     latestArrival: when ? Date.parse(when) : undefined,
@@ -42,6 +46,26 @@ async function timetable(url, origin, destination, when, signal, geometry) {
 export function connection(plan) {
   const legs = plan.legs.map((leg) => {
     const mode = leg.mode[0] + leg.mode.slice(1).toLowerCase().replaceAll('_', ' ')
+    if (leg.walk) {
+      const { metres, via, steps, gaps } = leg.walk
+      const line = via.length
+        ? ' via ' + via.slice(0, 3).join(', ') + (via.length > 3 ? ' and other paths' : '')
+        : ''
+      const gap = Math.max(...gaps)
+      return {
+        instruction:
+          'Walk ' +
+          metres +
+          ' m' +
+          line +
+          (steps ? ' · Includes steps' : '') +
+          ' · ' +
+          leg.from +
+          ' → ' +
+          leg.to +
+          (gap >= 10 ? ' · Check access across a ' + gap + ' m gap' : ''),
+      }
+    }
     const title = [
       plan.regional && mode === 'Walk' ? 'Estimated walk' : mode,
       leg.service,

@@ -2,7 +2,14 @@
 export const regional = ({ lat, lon }) => lat >= 53.3 && lat <= 53.7 && lon >= -2.76 && lon <= -1.94
 
 export const timetableNotice =
-  'dl.forgesworn.dev sees your IP when downloading the Greater Manchester timetable (about 4 MB). The timetable search runs on this device. The download sends no stops, pins or meeting time. Scheduled buses and Metrolink only. Walking links are estimates.'
+  'dl.forgesworn.dev sees your IP when downloading the Greater Manchester timetable (about 4 MB). The timetable search runs on this device. Neither regional download sends stops, pins or meeting times. Scheduled buses and Metrolink only.'
+
+/** Explain any gaps between the walking network and actual pins or stops. */
+export function walkNotice(plan) {
+  return plan.mappedWalks
+    ? 'Walks use mapped paths. Dotted ends are estimates. Check access and steps.'
+    : 'Dotted walks are straight-line estimates and can cross barriers.'
+}
 
 /** Link each timetable result to the credit, licence and machine-readable edition. */
 export function timetableCredit() {

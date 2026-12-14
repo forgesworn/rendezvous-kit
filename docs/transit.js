@@ -6,12 +6,25 @@ export function transitStages(route, project, layer, colour) {
   for (const [i, path] of stages.entries()) {
     if (!path.length) continue
     const walk = route.timetable.legs[i].mode === 'WALK'
-    L.polyline(path, { color: 'white', weight: 8, interactive: false }).addTo(layer)
-    L.polyline(path, {
+    const mapped = route.timetable.legs[i].walk
+    const line = mapped ? path.slice(1, -1) : path
+    if (mapped) {
+      for (const gap of [path.slice(0, 2), path.slice(-2)])
+        L.polyline(gap, {
+          color: colour,
+          weight: 3,
+          dashArray: '2 5',
+          className: 'transit-gap',
+          interactive: false,
+        }).addTo(layer)
+    }
+    L.polyline(line, { color: 'white', weight: 8, interactive: false }).addTo(layer)
+    L.polyline(line, {
       color: colour,
-      weight: 5,
-      dashArray: walk ? '4 6' : undefined,
-      className: 'transit-route',
+      weight: mapped ? 4 : 5,
+      footpaths: route.timetable.legs[i].footpaths,
+      dashArray: mapped ? '10 4' : walk ? '4 6' : undefined,
+      className: mapped ? 'transit-route transit-walk' : 'transit-route',
       interactive: false,
     }).addTo(layer)
     if (!walk) {

@@ -16,11 +16,12 @@ permissions:
 
 jobs:
   release:
-    # Map Kit and Transit Kit ship independent downloads outside the npm release.
+    # Map Kit, Transit Kit and Footpath Kit ship independent downloads outside the npm release.
     if: >-
       github.event_name != 'release' ||
       (!startsWith(github.event.release.tag_name, 'map-kit-v') &&
-       !startsWith(github.event.release.tag_name, 'transit-kit-v'))
+       !startsWith(github.event.release.tag_name, 'transit-kit-v') &&
+       !startsWith(github.event.release.tag_name, 'footpath-kit-v'))
     uses: forgesworn/anvil/.github/workflows/release.yml@v0
     with:
       tag: ${{ inputs.tag || '' }}

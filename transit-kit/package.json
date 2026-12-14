@@ -1,9 +1,10 @@
 {
   "name": "@forgesworn/transit-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Search scheduled regional bus and tram journeys on device",
   "type": "module",
   "exports": "./index.js",
+  "types": "./index.d.ts",
   "files": ["index.js", "index.d.ts", "README.md", "LICENSE"],
   "sideEffects": false,
   "license": "MIT"

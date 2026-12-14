@@ -38,3 +38,4 @@ for (const module of ['encode', 'svg']) {
 }
 emit('docs/lib/qr/LICENSE', readFileSync('node_modules/@forgesworn/qr/LICENSE', 'utf8'))
 emit('docs/lib/transit-kit.js', readFileSync('transit-kit/index.js', 'utf8'))
+emit('docs/lib/footpath-kit.js', readFileSync('footpath-kit/index.js', 'utf8'))
