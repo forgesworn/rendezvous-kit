@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict'
-import { arrivalPlan } from '../docs/arrival.js'
+import { arrivalPlan, duration } from '../docs/arrival.js'
+
+for (const [minutes, label] of [
+  [0, '0 min'],
+  [0.5, '1 min'],
+  [59, '59 min'],
+  [59.2, '1 h'],
+  [60 + 1e-12, '1 h'],
+  [60.1, '1 h 1 min'],
+  [120, '2 h'],
+  [337, '5 h 37 min'],
+  [1515, '25 h 15 min'],
+])
+  assert.equal(duration(minutes), label)
 
 function part(minutes, extra) {
   return {

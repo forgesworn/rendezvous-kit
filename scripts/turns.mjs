@@ -117,8 +117,8 @@ try {
         ],
       }
       for (let n = 1; n <= 24; n++) {
-        journey.steps.push({ index: n + 5, type: 8, text: 'Continue along road ' + n + '.', minutes: 1 })
-        journey.path.push([51.517 + n / 100, -0.126])
+        journey.steps.push({ index: n + 5, type: 8, text: 'Continue along road ' + n + '.', minutes: 13.9 })
+        journey.path.push([51.517 + n / 6, -0.126])
       }
       journey.steps.push({
         index: journey.path.length - 1,
@@ -130,10 +130,25 @@ try {
       openJourney(saved.journey)
     })
     await el('guide-steps').waitFor()
+    assert.equal(await el('guide-time').textContent(), 'About 5 h 37 min')
+    await shot('duration')
+    assert.ok(
+      await el('guide-time').evaluate((time) => {
+        const line = time.closest('.guide-line')
+        const button = document.querySelector('#guide-atlas').getBoundingClientRect()
+        return (
+          line.scrollWidth <= line.clientWidth + 1 &&
+          time.getBoundingClientRect().right <= button.left &&
+          time.offsetHeight <= parseFloat(getComputedStyle(time).fontSize) * 1.6
+        )
+      }),
+      'The long duration stays together beside both map controls at ' + width,
+    )
     await page.context().setOffline(true)
     await click('guide-steps')
     const rows = page.locator('.turn-item')
     assert.equal(await rows.count(), 20)
+    assert.match(await rows.nth(14).locator('.turn-meta').textContent(), /2 h 22 min/)
     assert.match(await el('turns-count').innerText(), /1–20 of 29/)
     await shot('list')
     assert.ok(
@@ -211,6 +226,7 @@ try {
     await page.evaluate(() => window.fix(-0.128, 6))
     assert.equal(await strip.locator('svg').count(), 3)
     assert.match(await strip.innerText(), /In 138 m/)
+    assert.equal(await el('guide-time').innerText(), 'About 5 h 37 min')
     await shot('following')
     await page.evaluate(() => window.fix(-0.128, 6, 6000))
     assert.ok(await strip.isHidden(), 'stale location')

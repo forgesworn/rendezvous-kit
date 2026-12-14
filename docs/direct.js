@@ -1,3 +1,4 @@
+import { duration } from './arrival.js'
 import { legAreas, drawAreas } from './detours.js'
 import { roadAlerts } from './traffic.js'
 import { drivingOptions } from './drive-options.js'
@@ -22,10 +23,6 @@ import { directionArrow, drawWalk, scheduledTime } from './trips.js'
 const $ = (id) => document.getElementById(id)
 const modes = ['walk', 'cycle', 'drive']
 const colours = { walk: '#177456', cycle: '#5040b5', drive: '#aa411f' }
-const duration = (minutes) => {
-  const n = Math.ceil(minutes)
-  return n < 60 ? n + ' min' : Math.floor(n / 60) + ' h' + (n % 60 ? ' ' + (n % 60) + ' min' : '')
-}
 const distance = (km) => (km >= 1 ? km.toFixed(1) + ' km' : Math.round(km * 1000) + ' m')
 const clock = new Intl.DateTimeFormat('en-GB', {
   weekday: 'short',
@@ -869,7 +866,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         short(leg.departure) +
         '–' +
         scheduledTime(leg.arrival, leg.departure) +
-        (gap ? ' · ' + gap + ' min wait to board' : '')
+        (gap ? ' · ' + duration(gap) + ' wait to board' : '')
       item.append(time, instruction)
       li.append(item)
       steps.append(li)
