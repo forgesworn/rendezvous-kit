@@ -45,6 +45,10 @@ final class Trip {
     var mode = "drive"
     var avoid: [String] = []
     var places: NavCore.Directory?
+    /// The planner's full lists: idle, loading, failed or ready. Fetched only
+    /// after consent, held in memory for this visit and never saved.
+    var fullLists = "idle"
+    var fullListsError = ""
     var plan: NavCore.Plan?
     var summary: [[String: Any]] = []
     var selected = 0
@@ -120,13 +124,23 @@ final class Trip {
     /// indexed on first use. Called on `work`.
     func directory() throws -> NavCore.Directory {
         if let places { return places }
-        func read(_ name: String, _ kind: String) throws -> Data {
-            guard let url = Bundle.main.url(forResource: name, withExtension: kind) else { throw Service.Failed(message: "The place lists are missing.") }
-            return try gunzip(Data(contentsOf: url), limit: 32 << 20)
-        }
-        let made = try NavCore.directory(towns: read("cities.json", "gz"), landmarks: read("landmarks.json", "gz"), streets: read("centres.bin", "gz"))
+        let made = try NavCore.directory(towns: bundled("cities.json"), landmarks: bundled("landmarks.json"), streets: bundled("centres.bin"))
         places = made
         return made
+    }
+
+    /// The full lists with the bundled towns. Called on `work`, where searches
+    /// run, so none meets a released list. The bundled lists go first, so
+    /// only one set is held.
+    func useFullLists(venues: Data, streets: Data) throws {
+        let towns = try bundled("cities.json")
+        places = nil
+        places = try NavCore.directory(towns: towns, landmarks: venues, streets: streets, complete: true)
+    }
+
+    private func bundled(_ name: String) throws -> Data {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "gz") else { throw Service.Failed(message: "The place lists are missing.") }
+        return try gunzip(Data(contentsOf: url), limit: 32 << 20)
     }
 
     init() {

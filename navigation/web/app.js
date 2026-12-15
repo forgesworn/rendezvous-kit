@@ -172,6 +172,17 @@ const disclosures = {
     ],
     yes: 'Find new route',
   }),
+  lists: () => ({
+    title: 'Download the full place lists',
+    lede: "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', 'Nothing about your search. Two shared files, the same for everyone, 16 MB in all.'],
+      ['The server sees', 'Your IP address.'],
+      ['On this device', 'The lists are kept until you close this page.'],
+    ],
+    yes: 'Download',
+  }),
   save: () => ({
     title: 'Save for offline use',
     lede: '',
@@ -220,6 +231,7 @@ const keepUnits = (text) => text.replace(/(\d) (k?m)\b/g, '$1\u00a0$2')
 // The town, landmark and town-centre street lists ship with the app (sw.js
 // keeps them offline), so a search sends nothing and never names its text.
 let directory = null
+let townBytes = null
 function loadDirectory() {
   directory ??= (async () => {
     const files = await Promise.all(
@@ -229,12 +241,59 @@ function loadDirectory() {
         return gunzip(new Uint8Array(await res.arrayBuffer()))
       }),
     )
+    townBytes = files[0]
     return core.directory(...files)
   })().catch((e) => {
     directory = null // try again on the next search
     throw e
   })
   return directory
+}
+
+// The planner's full venue and street lists: two shared files, fetched only
+// after consent and kept in memory for this page. Searching them sends nothing.
+// The row under the matches shows the download: idle, loading, failed or ready.
+const fullLists = { state: 'idle', message: '' }
+async function loadFullLists() {
+  await loadDirectory() // the town rows come from the bundled lists
+  const [venues, streets] = await Promise.all(
+    ['map/venues.json.gz', 'map/streets.bin.gz'].map(async (path) =>
+      gunzip(await request(new URL(path, service), { limit: 24 << 20, timeout: 120000 }), 48 << 20),
+    ),
+  )
+  // Free the bundled lists first: Wasm memory never shrinks, so only one is held.
+  const small = await directory
+  directory = null
+  small.free()
+  directory = Promise.resolve(core.directory(townBytes, venues, streets, true))
+}
+
+async function searchFullLists(which) {
+  const input = $(which)
+  if (!(await ask('lists'))) {
+    input.focus()
+    return status('Full lists not downloaded. The built-in lists stay in use.')
+  }
+  // The other field's row may be pressed while a download runs or after it.
+  if (fullLists.state === 'loading' || fullLists.state === 'ready') return input.focus()
+  Object.assign(fullLists, { state: 'loading', message: '' })
+  status('Downloading the full lists…')
+  showListState()
+  input.focus()
+  try {
+    await loadFullLists()
+    fullLists.state = 'ready'
+    status('The full lists are ready. Searches stay on this device.')
+  } catch (e) {
+    Object.assign(fullLists, { state: 'failed', message: e.message })
+    status('The full lists could not be downloaded. ' + e.message)
+  }
+  showListState()
+}
+
+/** Search both fields again, so each shows the lists' state; a chosen match stays. */
+function showListState() {
+  for (const which of ['to', 'from']) if (!state[which] && $(which).value.trim().length >= 2) search(which)
 }
 
 function choose(which, place) {
@@ -292,7 +351,29 @@ async function search(which) {
   )
   if (hits.some((hit) => hit.kind === 'place' || hit.kind === 'street'))
     list.append(element('li', { className: 'hint credit', textContent: 'Places © OpenStreetMap contributors' }))
-  if (!hits.length) list.replaceChildren(element('li', { className: 'hint', textContent: 'Not in the built-in lists. Try a town, a postcode or coordinates.' }))
+  const ready = fullLists.state === 'ready'
+  if (!hits.length)
+    list.replaceChildren(
+      element('li', { className: 'hint', textContent: (ready ? 'Not in the full lists.' : 'Not in the built-in lists.') + ' Try a town, a postcode or coordinates.' }),
+    )
+  // Coordinates need no list, so the offer stays away from them.
+  if (hits.some((hit) => hit.kind === 'coordinates')) return
+  if (fullLists.state === 'loading') list.append(element('li', { className: 'hint', textContent: 'Downloading the full lists…' }))
+  else if (!ready) {
+    const failed = fullLists.state === 'failed'
+    const more = element(
+      'button',
+      { type: 'button', className: 'result more' },
+      element('span', { className: 'name', textContent: failed ? 'Try the full lists again' : 'Search the full lists' }),
+      element('span', {
+        className: 'hint',
+        textContent: failed ? 'The download failed. ' + fullLists.message : "The planner's full street and place lists. Downloads 16\u00a0MB, after asking.",
+      }),
+    )
+    more.dataset.kind = 'lists'
+    more.addEventListener('click', () => searchFullLists(which))
+    list.append(element('li', {}, more))
+  }
 }
 for (const which of ['to', 'from']) {
   let timer

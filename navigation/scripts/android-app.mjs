@@ -86,6 +86,9 @@ if (check) {
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
     if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
     if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
+    // The planner's full lists, whole, so the bounds and memory are those of the real files.
+    if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
+      return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(readFileSync(resolve(here, '../docs/map', req.url.split('/').at(-1))))
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -252,7 +255,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -771,6 +774,37 @@ try {
   assert.deepEqual(service_calls().filter((c) => c.path.includes('/traffic/')).map((c) => c.method + c.body), Array(4).fill('GET'), 'The report files were fetched with GET and no body')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
   pass('following sent nothing; the only requests were the routes, the two new routes asked for, and the two shared report files twice')
+
+  // The full lists: refusing sends nothing; after consent, two shared files, then searching sends nothing.
+  const memory = async () => {
+    const info = await adb('shell', 'dumpsys', 'meminfo', PACKAGE)
+    const kb = (label) => Number(new RegExp(label + '\\s+(\\d+)').exec(info)?.[1] ?? NaN)
+    return { pss: kb('TOTAL PSS:'), native: kb('Native Heap') }
+  }
+  const beforeLists = calls.length
+  const memoryBefore = await memory()
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Wales%sMillennium%sCentre')
+  await waitFor(containing('Not in the built-in lists'), 'the empty state before the full lists')
+  await tap(await waitFor(withText('Search the full lists'), 'the full lists offer'))
+  await waitFor(withText('Download the full place lists'), 'the full lists consent')
+  await shot('3-consent-lists')
+  await tap(await waitFor(isNo, 'Not now'))
+  await tap(await waitFor(withText('Search the full lists'), 'the offer after refusing'))
+  assert.equal(calls.length, beforeLists, 'Refusing the full lists sends nothing')
+  await tap(await waitFor(isYes, 'Download'))
+  await tap(await waitFor(containing('arts centre · near'), 'the venue from the full lists', 60000))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'Wales Millennium Centre · Main entrance', 'the main entrance from the full lists')
+  assert.deepEqual(calls.slice(beforeLists).map((c) => c.method + ' ' + c.path + c.body).sort(), ['GET /rendezvous/map/streets.bin.gz', 'GET /rendezvous/map/venues.json.gz'], 'Exactly the two shared files, with no body')
+  const memoryAfter = await memory()
+  console.log('Memory (kB) before and after the full lists: total PSS', memoryBefore.pss, '->', memoryAfter.pss, ', native heap', memoryBefore.native, '->', memoryAfter.native)
+  const afterLists = calls.length
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Bute%sPl')
+  await waitFor(containing('Bute Place'), 'a street prefix from the full lists')
+  await shot('1-search-full')
+  assert.equal(calls.length, afterLists, 'Searching the full lists sends nothing')
+  pass('the full lists download only after consent, as two shared files, and are then searched on the device')
 
   // The saved route, on a cold start in airplane mode with the service unreachable: the app
   // reads the device's own connection record, says it is offline, asks nothing of the network,

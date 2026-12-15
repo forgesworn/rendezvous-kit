@@ -119,6 +119,9 @@ enum Gallery {
         case "routes-saved": saved(); planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded()
         case "delete-confirm": saved(); planScreen.galleryScrollToEnd(); planScreen.confirmDelete()
         case "consent-traffic": consent("traffic", nil, over: plan("routes-2"))
+        case "consent-lists":
+            planScreen.type("Wales Millennium Centre", into: "to")
+            consent("lists", nil, over: planScreen)
         case "routes-traffic": _ = plan("routes-2"); trafficFixtures().apply(trip)
         // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
         case "routes-traffic-stale": _ = plan("routes-2"); let f = trafficFixtures(); f.apply(trip); trip.galleryLater(at: f.now + 21 * 60_000)

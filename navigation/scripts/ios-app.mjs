@@ -91,6 +91,9 @@ if (check) {
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
     if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
     if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
+    // The planner's full lists, whole, so the bounds are those of the real files.
+    if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
+      return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(readFileSync(resolve(here, '../docs/map', req.url.split('/').at(-1))))
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       const [from] = JSON.parse(calls.at(-1).body).locations
       if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400 && ++reroutes === 1) return res.writeHead(503).end()
@@ -245,9 +248,11 @@ try {
     ...Array(2).fill('/rendezvous/traffic/scotland-v1.json'),
     ...Array(2).fill('/rendezvous/traffic/wales-v1.json'),
     ...Array(3).fill('/rendezvous/api/route'),
-  ].sort(), 'The routes, the two new routes asked for, and the two shared report files twice: nothing else')
-  // The report files are fetched with GET, no body, and the same fixed headers as a route request without its body.
-  for (const c of calls.filter((c) => c.path.includes('/traffic/'))) {
+    '/rendezvous/map/venues.json.gz',
+    '/rendezvous/map/streets.bin.gz',
+  ].sort(), 'The routes, the two new routes asked for, the two shared report files twice and the full lists once: nothing else')
+  // The shared files are fetched with GET, no body, and the same fixed headers as a route request without its body.
+  for (const c of calls.filter((c) => c.path.includes('/traffic/') || c.path.includes('/map/'))) {
     assert.equal(c.method, 'GET')
     assert.equal(c.body, '')
     const { host: h, ...fixed } = c.headers

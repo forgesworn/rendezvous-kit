@@ -72,6 +72,12 @@ object Visit {
     var mode = "drive"
     val avoid = linkedSetOf<String>()
     var places: NavCore.Directory? = null
+    /**
+     * The planner's full lists: idle, loading, failed or ready. Fetched only
+     * after consent, held in memory for this process and never saved.
+     */
+    var fullLists = "idle"
+    var fullListsError = ""
     var plan: NavCore.Plan? = null
     var planTo = ""
     var summary = JSONArray()

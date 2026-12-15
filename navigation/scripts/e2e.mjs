@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
-import { bayDrives, bulletin, castle, edinburghDrive, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -12,6 +12,8 @@ const engine = process.env.NAV_BROWSER || 'chromium'
 if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw Error('NAV_BROWSER must be chromium, firefox or webkit, not ' + engine)
 const { response, paths } = bayDrives()
 const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
+
+const full = fullLists()
 
 // The mocked ForgeSworn service. It runs in the local server, so every
 // browser sends it real requests, including through a service worker.
@@ -58,6 +60,9 @@ async function answer(req, res, path) {
   if (path === 'traffic/wales-v1.json' && req.method === 'GET') return json(mock.traffic())
   if (path === 'traffic/scotland-v1.json' && req.method === 'GET') return json(mock.scotland())
   if (path === 'postal/CF.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(pack)
+  if (path.startsWith('map/') && mock.refuseLists) return res.writeHead(503).end()
+  if (path === 'map/venues.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.venues)
+  if (path === 'map/streets.bin.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.streets)
   entry.unknown = true
   return res.writeHead(404).end()
 }
@@ -480,6 +485,76 @@ try {
     await ctx.close()
     console.log(width + 'x' + height, 'layout passed')
   }
+
+  // The full lists: two shared files, fetched only after consent, then
+  // searched on the device and never stored.
+  const lists = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+  watch(lists)
+  await lists.addInitScript(devices)
+  const f = await lists.newPage()
+  f.setDefaultTimeout(15000)
+  lastPage = f
+  const mapCalls = () => calls.filter((c) => c.url.startsWith('map/')).map((c) => c.url)
+  const listsBefore = calls.length
+  await f.goto(server.site)
+  await f.waitForSelector('body[data-ready=true]')
+  await f.fill('#to', 'Wales Millennium Centre')
+  await f.locator('#to-results li', { hasText: 'Not in the built-in lists' }).waitFor()
+  await f.fill('#from', 'Queen Street, Cardiff')
+  await f.locator('#from-results button[data-kind=street]').first().waitFor()
+  const offer = f.locator('#to-results button[data-kind=lists]')
+  const otherOffer = f.locator('#from-results button[data-kind=lists]')
+  await shot(f, 'search-offer')
+  await offer.click()
+  await f.locator('#consent').waitFor({ state: 'visible' })
+  assert.match(await f.locator('#consent').innerText(), /Nothing about your search/)
+  await shot(f, 'consent-lists')
+  await f.locator('#consent button[value=no]').click()
+  await f.locator('#status', { hasText: 'Full lists not downloaded' }).waitFor()
+  assert.equal(await f.evaluate(() => document.activeElement?.id), 'to', 'Focus returns to the field')
+  assert.deepEqual(mapCalls(), [], 'Refusing the full lists sends nothing')
+  // A failed download leaves the built-in lists answering and offers a retry in both fields.
+  mock.refuseLists = true
+  await offer.click()
+  await f.locator('#consent button[value=yes]').click()
+  await f.locator('#status', { hasText: 'could not be downloaded' }).waitFor()
+  await otherOffer.filter({ hasText: 'Try the full lists again' }).waitFor()
+  await offer.filter({ hasText: 'Try the full lists again' }).waitFor()
+  assert.ok(await f.locator('#from-results button[data-kind=street]').count(), 'The built-in lists still answer')
+  assert.equal(mapCalls().length, 2, 'One attempt: the two files')
+  mock.refuseLists = false
+  // The other field's retry needs no second question: the answer holds for the visit.
+  await otherOffer.click()
+  const centre = f.locator('#to-results button[data-kind=place]', { hasText: 'Wales Millennium Centre' })
+  await centre.first().waitFor()
+  await f.locator('#status', { hasText: 'The full lists are ready' }).waitFor()
+  assert.equal(await f.locator('#consent').isVisible(), false, 'No second question')
+  assert.deepEqual(mapCalls().slice(2).sort(), ['map/streets.bin.gz', 'map/venues.json.gz'], 'The retry fetches the two shared files once')
+  assert.ok(calls.slice(listsBefore).every((c) => c.method === 'GET' && c.body === null), 'The downloads carry no search text')
+  assert.equal(await f.locator('.results button[data-kind=lists]').count(), 0, 'The offer goes from both fields once the lists are here')
+  await shot(f, 'search-full')
+  await centre.first().click()
+  assert.equal(await f.locator('#to').inputValue(), 'Wales Millennium Centre · Main entrance')
+  // Further searches use the downloaded lists and send nothing.
+  const after = calls.length
+  const fullSeen = []
+  f.on('request', (r) => fullSeen.push(r.url()))
+  await f.fill('#from', 'Bute Pl')
+  await f.locator('#from-results button[data-kind=street]', { hasText: /^Bute Place/ }).first().waitFor()
+  await f.fill('#from', 'Senedd Cymru Quayside')
+  await f.locator('#from-results li', { hasText: 'Not in the full lists' }).waitFor()
+  assert.equal(calls.length, after, 'Searching the full lists sends nothing')
+  assert.deepEqual(fullSeen, [], 'Searching the full lists requests nothing')
+  const stored = await f.evaluate(async () => {
+    const urls = []
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) urls.push(r.url)
+    return urls.filter((u) => /venues|streets\.bin/.test(u))
+  })
+  assert.deepEqual(stored, [], 'The full lists are not kept in any cache')
+  assert.equal(mapCalls().length, 4, 'No other download')
+  assert.deepEqual(await f.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  await lists.close()
+  console.log('full lists passed')
 
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })

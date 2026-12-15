@@ -341,7 +341,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun matchRow(name: String, hint: String, onClick: () -> Unit) = LinearLayout(this).apply {
+    private fun matchRow(name: String, hint: String, accent: Boolean = false, onClick: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         isClickable = true
         isFocusable = true
@@ -349,7 +349,7 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(4), dp(8), dp(4), dp(8))
         background = withFocus(this@MainActivity, shape(this@MainActivity, null, radiusDp = 8))
-        addView(label(name, bold = true).also { it.setPadding(0, 0, 0, 0) })
+        addView(label(name, bold = true, colour = if (accent) "accent" else "ink").also { it.setPadding(0, 0, 0, 0) })
         if (hint.isNotEmpty()) addView(label(hint, 14f, colour = "muted").also { it.setPadding(0, 0, 0, 0) })
         contentDescription = if (hint.isEmpty()) name else "$name, $hint"
         setOnClickListener { onClick() }
@@ -448,7 +448,7 @@ class MainActivity : Activity() {
         b.addView(status)
         b.addView(savedBox)
         b.addView(label(
-            "Postcodes, routes and traffic reports are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
+            "Postcodes, routes, traffic reports and the full place lists are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
                 "No account, ads, analytics or tracking.",
             14f, colour = "muted",
         ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
@@ -1115,6 +1115,7 @@ class MainActivity : Activity() {
             "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
+            "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
             "Every request shows ${Service.host} your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
@@ -1289,6 +1290,17 @@ class MainActivity : Activity() {
             ),
             "Check reports",
         )
+        "lists" -> Disclosure(
+            "Download the full place lists",
+            "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Nothing about your search. Two shared files, the same for everyone, 16 MB in all.",
+                "The server sees" to "Your IP address.",
+                "On this device" to "The lists are kept in memory while the app runs, and never saved.",
+            ),
+            "Download",
+        )
         // [arg] is the name of the route already saved, when there is one.
         "save" -> Disclosure(
             "Save for offline use",
@@ -1355,6 +1367,7 @@ class MainActivity : Activity() {
             "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
             "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
+            "lists" -> v.planStatus = "Full lists not downloaded. The built-in lists stay in use."
         }
         render()
     }
@@ -1519,18 +1532,81 @@ class MainActivity : Activity() {
         outcome.onFailure { status.update(it.message ?: "The place lists could not be loaded.") }
         outcome.onSuccess { text ->
             val hits = parsed(text) as JSONArray
-            if (hits.length() == 0) list.addView(muted("Not in the built-in lists. Try a town, a postcode or coordinates."))
+            val ready = v.fullLists == "ready"
+            if (hits.length() == 0) list.addView(muted((if (ready) "Not in the full lists." else "Not in the built-in lists.") + " Try a town, a postcode or coordinates."))
             var local = false
+            var coordinates = false
             for (i in 0 until hits.length()) {
                 val hit = hits.getJSONObject(i)
                 val name = hit.getString("name")
                 local = local || hit.optString("kind") == "place" || hit.optString("kind") == "street"
+                coordinates = coordinates || hit.optString("kind") == "coordinates"
                 // A landmark with one main entrance routes there, and says so.
                 val place = Place(hit.optString("label", name), hit.getDouble("lat"), hit.getDouble("lon"))
                 list.addView(matchRow(name, keepUnits(hit.optString("hint", ""))) { choose(which, place) })
             }
             if (local) list.addView(muted("Places © OpenStreetMap contributors"))
+            // Coordinates need no list, so the offer stays away from them.
+            if (!coordinates) when (v.fullLists) {
+                "loading" -> list.addView(muted("Downloading the full lists…"))
+                "ready" -> Unit
+                else -> {
+                    val failed = v.fullLists == "failed"
+                    list.addView(matchRow(
+                        if (failed) "Try the full lists again" else "Search the full lists",
+                        if (failed) "The download failed. ${v.fullListsError}" else "The planner's full street and place lists. Downloads 16\u00a0MB, after asking.",
+                        accent = true,
+                    ) { searchFullLists() })
+                }
+            }
         }
+    }
+
+    /** Download the planner's full lists after consent, then search them on the device. */
+    private fun searchFullLists() = ask("lists") {
+        if (v.fullLists == "loading" || v.fullLists == "ready") return@ask
+        v.fullLists = "loading"
+        v.fullListsError = ""
+        v.planStatus = "Downloading the full lists…"
+        render()
+        showListState()
+        val assets = assets
+        // Its own thread, so a route request never waits behind 16 MB.
+        Thread({
+            val files = runCatching {
+                gunzip(Service.request("map/venues.json.gz", limit = 24 shl 20, timeout = 120_000), 48 shl 20) to
+                    gunzip(Service.request("map/streets.bin.gz", limit = 24 shl 20, timeout = 120_000), 48 shl 20)
+            }
+            // Swapped where searches run, so no search meets a released list.
+            Visit.lookup.execute {
+                val outcome = files.mapCatching { (venues, streets) -> fullDirectory(assets, venues, streets) }
+                v.main.post {
+                    outcome.onSuccess {
+                        v.fullLists = "ready"
+                        v.planStatus = "The full lists are ready. Searches stay on this device."
+                    }
+                    outcome.onFailure {
+                        v.fullLists = "failed"
+                        v.fullListsError = reason(it)
+                        v.planStatus = "The full lists could not be downloaded. ${reason(it)}"
+                    }
+                    v.screen?.let { it.render(); it.showListState() }
+                }
+            }
+        }, "full-lists").start()
+    }
+
+    /** Search both fields again, so each shows the lists' state; a chosen match stays. */
+    private fun showListState() {
+        for (which in listOf("to", "from")) search(which)
+    }
+
+    /** The full lists with the bundled towns. The bundled lists are released first, so only one set is held. */
+    private fun fullDirectory(assets: android.content.res.AssetManager, venues: ByteArray, streets: ByteArray) = synchronized(Visit) {
+        val towns = gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "A place list is too large") }, 16 shl 20)
+        v.places?.close()
+        v.places = null
+        NavCore.directory(towns, venues, streets, true).also { v.places = it }
     }
 
     private fun muted(text: String) = label(text, 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) }

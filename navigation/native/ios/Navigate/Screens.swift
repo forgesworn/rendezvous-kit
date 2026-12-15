@@ -105,7 +105,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         driveOptions.isHidden = trip.mode != "drive"
         find = primaryButton("Find routes") { [unowned self] in findRoutes() }
         find.accessibilityIdentifier = "find"
-        let note = label("Postcodes, routes and traffic reports are requested from \(Service.host) only after you agree, and each request shows \(Service.host) your IP address. No account, ads, analytics or tracking.", style: .footnote, quiet: true)
+        let note = label("Postcodes, routes, traffic reports and the full place lists are requested from \(Service.host) only after you agree, and each request shows \(Service.host) your IP address. No account, ads, analytics or tracking.", style: .footnote, quiet: true)
         note.accessibilityIdentifier = "privacy"
         for e in [toError, fromError] { e.textColor = Palette.danger; e.isHidden = true }
         let fromHeading = heading("From")
@@ -337,12 +337,12 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         clear(results(field))
     }
 
-    private func row(_ name: String, _ hint: String, _ action: @escaping () -> Void) -> UIButton {
+    private func row(_ name: String, _ hint: String, accent: Bool = false, _ action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.title = name
         config.subtitle = hint.isEmpty ? nil : hint
         config.titleAlignment = .leading
-        config.baseForegroundColor = .label
+        config.baseForegroundColor = accent ? Palette.accent : .label
         config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4)
         let row = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
         row.contentHorizontalAlignment = .leading
@@ -375,7 +375,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                 case let .failure(error): statusLine.text = error.localizedDescription
                 case let .success(value):
                     let hits = value as? [[String: Any]] ?? []
-                    if hits.isEmpty { list.addArrangedSubview(label("Not in the built-in lists. Try a town, a postcode or coordinates.", style: .subheadline, quiet: true)) }
+                    let ready = trip.fullLists == "ready"
+                    if hits.isEmpty { list.addArrangedSubview(label((ready ? "Not in the full lists." : "Not in the built-in lists.") + " Try a town, a postcode or coordinates.", style: .subheadline, quiet: true)) }
                     for hit in hits {
                         guard let name = hit["name"] as? String, let lat = hit["lat"] as? Double, let lon = hit["lon"] as? Double else { continue }
                         // A landmark with one main entrance routes there, and says so.
@@ -385,8 +386,65 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                     if hits.contains(where: { ["place", "street"].contains($0["kind"] as? String) }) {
                         list.addArrangedSubview(label("Places © OpenStreetMap contributors", style: .footnote, quiet: true))
                     }
+                    // Coordinates need no list, so the offer stays away from them.
+                    if !hits.contains(where: { $0["kind"] as? String == "coordinates" }) {
+                        switch trip.fullLists {
+                        case "loading": list.addArrangedSubview(label("Downloading the full lists…", style: .subheadline, quiet: true))
+                        case "ready": break
+                        default:
+                            let failed = trip.fullLists == "failed"
+                            let offer = row(failed ? "Try the full lists again" : "Search the full lists",
+                                            failed ? "The download failed. \(trip.fullListsError)" : "The planner's full street and place lists. Downloads 16\u{00A0}MB, after asking.",
+                                            accent: true) { [unowned self] in self.searchFullLists(field) }
+                            offer.accessibilityIdentifier = "full-lists"
+                            list.addArrangedSubview(offer)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// Download the planner's full lists after consent, then search them on the device.
+    private func searchFullLists(_ field: UITextField) {
+        ask(trip, "lists", refused: { [weak self] in self?.statusLine.text = "Full lists not downloaded. The built-in lists stay in use." }) { [unowned self] in
+            guard trip.fullLists != "loading", trip.fullLists != "ready" else { return }
+            trip.fullLists = "loading"
+            trip.fullListsError = ""
+            statusLine.text = "Downloading the full lists…"
+            showListState()
+            let trip = self.trip
+            Task.detached { [weak self] in
+                let outcome: Result<Void, Error>
+                do {
+                    async let venues = Service.request("map/venues.json.gz", limit: 24 << 20, timeout: 120)
+                    async let streets = Service.request("map/streets.bin.gz", limit: 24 << 20, timeout: 120)
+                    let files = try (gunzip(await venues, limit: 48 << 20), gunzip(await streets, limit: 48 << 20))
+                    outcome = await withCheckedContinuation { done in
+                        trip.work.async { done.resume(returning: Result { try trip.useFullLists(venues: files.0, streets: files.1) }) }
+                    }
+                } catch { outcome = .failure(error) }
+                await MainActor.run { [weak self] in
+                    switch outcome {
+                    case .success:
+                        trip.fullLists = "ready"
+                        self?.statusLine.text = "The full lists are ready. Searches stay on this device."
+                    case let .failure(error):
+                        trip.fullLists = "failed"
+                        trip.fullListsError = error.localizedDescription
+                        self?.statusLine.text = "The full lists could not be downloaded. \(error.localizedDescription)"
+                    }
+                    self?.showListState()
+                }
+            }
+        }
+    }
+
+    /// Search both fields again, so each shows the lists' state; a chosen match stays.
+    private func showListState() {
+        for field in [toField, fromField] where (field === toField ? trip.to : trip.from) == nil
+            && (field.text ?? "").trimmingCharacters(in: .whitespaces).count >= 2 {
+            search(field)
         }
     }
 
@@ -549,6 +607,7 @@ final class PrivacyController: UIViewController {
             "Finding routes sends your start and destination to \(host). If you set the start with Use my location, that start is your position.",
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
+            "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
             "Every request shows \(host) your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",

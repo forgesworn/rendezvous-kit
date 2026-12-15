@@ -1,5 +1,7 @@
 // Synthetic router responses and traffic snapshots around public Cardiff
 // landmarks. Shapes are drawn by hand, not taken from any person's journey.
+import { readFileSync } from 'node:fs'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { encodeLine } from '../../scripts/route-fixture.mjs'
 
 const rad = Math.PI / 180
@@ -153,4 +155,43 @@ export function scottishWorks(asOf, reports) {
       { id: 'EX005-SYNTHETIC/1', lat: 57.1478, lon: -2.0981, kind: 'closure', title: 'Bridge Street, Aberdeen: road closed', status: 'planned', start: asOf + 3600000, end: asOf + 8 * 3600000, geometry: [[[57.1475, -2.0985], [57.1478, -2.0981]], [[57.1481, -2.0977]]] },
     ],
   }
+}
+
+/**
+ * The planner's full venue and street lists, cut to central Cardiff so checks
+ * stay quick: venues around the Bay, and the streets named Bute or Queen
+ * Street. Both gzipped, as the service serves them.
+ */
+export function fullLists() {
+  const map = (name) => gunzipSync(readFileSync(new URL('../../docs/map/' + name, import.meta.url)))
+  const bay = (r) => r[2] > 5146000 && r[2] < 5149000 && r[3] > -319000 && r[3] < -316000
+  return {
+    venues: gzipSync(JSON.stringify(JSON.parse(map('venues.json.gz')).filter(bay))),
+    streets: gzipSync(streetSubset(map('streets.bin.gz'), /^(Bute|Queen Street)/)),
+  }
+}
+
+/** The rows of an RVS1 street index whose labels match [wanted], as a new index. */
+export function streetSubset(index, wanted) {
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const view = new DataView(index.buffer, index.byteOffset, index.byteLength)
+  const at = (i) => view.getUint32(8 + 4 * i, true)
+  const picked = []
+  for (let i = 0, n = view.getUint32(4, true); i < n; i++) {
+    const row = index.subarray(at(i), at(i + 1))
+    if (wanted.test(decoder.decode(row.subarray(1, 1 + row[0])))) picked.push(row)
+  }
+  const header = 12 + 4 * picked.length
+  const bytes = new Uint8Array(header + picked.reduce((sum, r) => sum + r.length, 0))
+  const out = new DataView(bytes.buffer)
+  bytes.set(new TextEncoder().encode('RVS1'))
+  out.setUint32(4, picked.length, true)
+  let offset = header
+  picked.forEach((row, i) => {
+    out.setUint32(8 + 4 * i, offset, true)
+    bytes.set(row, offset)
+    offset += row.length
+  })
+  out.setUint32(8 + 4 * picked.length, offset, true)
+  return bytes
 }

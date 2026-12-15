@@ -79,7 +79,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -108,6 +108,13 @@ final class GalleryTests: XCTestCase {
                             app.terminate()
                             continue
                         }
+                        // The first launch after the simulator turns can come up before the turn reaches it:
+                        // turn again, wait, and name the shot if it still has the wrong shape.
+                        let wanted = orient == "landscape"
+                        let wide = { let frame = app.windows.firstMatch.frame; return frame.width > frame.height }
+                        if wide() != wanted { XCUIDevice.shared.orientation = wanted ? .landscapeLeft : .portrait }
+                        for _ in 0..<20 where wide() != wanted { Thread.sleep(forTimeInterval: 0.25) }
+                        if wide() != wanted { XCTFail("\(name): the window did not turn \(orient)") }
                         // Layout and the sheet's own animation settle after the state exists.
                         Thread.sleep(forTimeInterval: 1.0)
                         try screenshot().write(to: folder.appendingPathComponent(name + ".png"))

@@ -152,6 +152,10 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
         return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
                           facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),
                                   ("On this device", "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.")], verb: "Check reports")
+    case "lists":
+        return Disclosure(title: "Download the full place lists", lede: "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your search. Two shared files, the same for everyone, 16 MB in all."), ("The server sees", "Your IP address."),
+                                  ("On this device", "The lists are kept in memory while the app runs, and never saved.")], verb: "Download")
     case "save":
         // `arg` is the name of the route already saved, when there is one.
         return Disclosure(title: "Save for offline use", lede: "",

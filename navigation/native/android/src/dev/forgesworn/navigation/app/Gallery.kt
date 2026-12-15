@@ -77,6 +77,7 @@ object Gallery {
             "routes-saved" -> { saved(); v.openSaved() }
             "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
             "consent-traffic" -> { plan("routes-2"); screen.showConsentFromGallery("traffic", null) }
+            "consent-lists" -> { v.toText = "Wales Millennium Centre"; screen.typeInto("to"); screen.showConsentFromGallery("lists", null) }
             "routes-traffic" -> { plan("routes-2"); v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now")) }
             // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
             "routes-traffic-stale" -> {

@@ -311,6 +311,36 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(try received().count, 3 + 4, "Following sent nothing: the routes, the two new routes, and the shared report files twice")
         pass("following sent nothing; the only requests were the routes, the two new routes asked for, and the shared report files twice")
 
+        // The full lists: refusing sends nothing; after consent, two shared files, then searching sends nothing.
+        let beforeLists = try received().count
+        to.tap()
+        to.buttons["Clear text"].tap()
+        to.typeText("Wales Millennium Centre")
+        let listsOffer = app.buttons["full-lists"]
+        wait(listsOffer, "the full lists offer")
+        listsOffer.tap()
+        wait(app.staticTexts["consent-title"], "the full lists consent")
+        try shot("3-consent-lists")
+        app.buttons["consent-no"].tap()
+        wait(listsOffer, "the offer after refusing")
+        XCTAssertEqual(try received().count, beforeLists, "Refusing the full lists sends nothing")
+        listsOffer.tap()
+        app.buttons["consent-yes"].tap()
+        let fullVenue = app.buttons.containing(NSPredicate(format: "label CONTAINS 'arts centre · near'")).firstMatch
+        wait(fullVenue, "the venue from the full lists", 60)
+        fullVenue.tap()
+        XCTAssertEqual(to.value as? String, "Wales Millennium Centre · Main entrance", "The main entrance from the full lists")
+        let downloads = try received().dropFirst(beforeLists).map { "\($0["method"] ?? "") \($0["path"] ?? "")" }.sorted()
+        XCTAssertEqual(downloads, ["GET /rendezvous/map/streets.bin.gz", "GET /rendezvous/map/venues.json.gz"], "Exactly the two shared files")
+        let afterLists = try received().count
+        to.tap()
+        to.buttons["Clear text"].tap()
+        to.typeText("Bute Pl")
+        wait(app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Bute Place'")).firstMatch, "a street prefix from the full lists")
+        try shot("1-search-full")
+        XCTAssertEqual(try received().count, afterLists, "Searching the full lists sends nothing")
+        pass("the full lists download only after consent, as two shared files, and are then searched on the device")
+
         // The saved route, on a cold start with the service refusing every request: nothing is asked of
         // the network, it opens, Start guides it, and Delete asks first.
         _ = try ask("__down")
