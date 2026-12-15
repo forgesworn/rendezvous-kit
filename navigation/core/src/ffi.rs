@@ -7,6 +7,7 @@ use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
 use crate::route::{decode_routes, journey_json, summary, Request, Route};
+use crate::search::Directory;
 use crate::traffic::{alerts_json, alerts_on};
 use forgesworn_map::track::Track;
 use std::cell::RefCell;
@@ -354,6 +355,65 @@ pub unsafe extern "C" fn nav_towns_search(towns: *const Towns, ptr: *const u8, l
 pub unsafe extern "C" fn nav_towns_free(towns: *mut Towns) {
     if !towns.is_null() {
         drop(Box::from_raw(towns));
+    }
+}
+
+/// Index the town list (JSON rows), the landmark list (JSON rows) and the
+/// town-centre street index (uncompressed RVS1). The last two may be empty.
+///
+/// # Safety
+/// Each input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn nav_directory_new(
+    towns_ptr: *const u8,
+    towns_len: usize,
+    landmarks_ptr: *const u8,
+    landmarks_len: usize,
+    streets_ptr: *const u8,
+    streets_len: usize,
+) -> *mut Directory {
+    let landmarks = input(landmarks_ptr, landmarks_len);
+    let made = parse(input(towns_ptr, towns_len)).and_then(|v| Towns::read(&v)).and_then(|towns| {
+        let rows = if landmarks.is_empty() { Value::Null } else { parse(landmarks)? };
+        Directory::new(towns, &rows, input(streets_ptr, streets_len).to_vec())
+    });
+    match made {
+        Ok(directory) => Box::into_raw(Box::new(directory)),
+        Err(e) => fail(e),
+    }
+}
+
+/// Search towns, landmarks and town-centre streets on the device, given
+/// `{"text":"...","near":{"lat":..,"lon":..}}`. `near` is optional: a point
+/// the traveller already chose, never a position read for the search.
+///
+/// # Safety
+/// `directory` must be live and the query readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_directory_search(directory: *const Directory, ptr: *const u8, len: usize) -> *mut NavBuffer {
+    let Some(directory) = directory.as_ref() else { return reply(Err("No directory")) };
+    reply(parse(input(ptr, len)).and_then(|q| {
+        let text = json::field(&q, "text").and_then(Value::str).ok_or("Expected text")?;
+        let near = match json::field(&q, "near") {
+            None => None,
+            Some(p) => {
+                let lat = json::field(p, "lat").and_then(Value::num).filter(|v| (-90.0..=90.0).contains(v));
+                let lon = json::field(p, "lon").and_then(Value::num).filter(|v| (-180.0..=180.0).contains(v));
+                Some((lat.ok_or("Invalid location")?, lon.ok_or("Invalid location")?))
+            }
+        };
+        Ok(Value::Arr(directory.search(text, near).iter().map(|h| h.json()).collect()))
+    }))
+}
+
+/// Release the search directory.
+///
+/// # Safety
+/// `directory` must come from `nav_directory_new` and be released once.
+#[no_mangle]
+pub unsafe extern "C" fn nav_directory_free(directory: *mut Directory) {
+    if !directory.is_null() {
+        drop(Box::from_raw(directory));
     }
 }
 

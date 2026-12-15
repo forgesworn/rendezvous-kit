@@ -147,9 +147,13 @@ if (want('android')) {
     const needed = [...text(['-dW']).matchAll(/\(NEEDED\)\s+Shared library: \[(.+)\]/g)].map((m) => m[1])
     const extra = needed.filter((n) => !['libc.so', 'libdl.so', 'libm.so', 'liblog.so'].includes(n))
     if (extra.length) throw Error(so + ' needs ' + extra.join(', '))
-    const exported = text(['--dyn-syms', '-W']).match(/Java_dev_forgesworn_navigation_NavCore_\w+/g) ?? []
-    if (new Set(exported).size !== 16) throw Error(so + ' exports ' + new Set(exported).size + ' JNI functions, not 16')
-    console.log('Android ' + abi + ': libnavjni.so needs ' + needed.join(' ') + ' and exports 16 JNI functions')
+    // Exactly the Kotlin binding's external functions, no more and no fewer.
+    const exported = [...new Set(text(['--dyn-syms', '-W']).match(/Java_dev_forgesworn_navigation_NavCore_\w+/g) ?? [])].sort()
+    const declared = [...readFileSync(resolve(native, 'kotlin/NavCore.kt'), 'utf8').matchAll(/private external fun (\w+)/g)]
+      .map((m) => 'Java_dev_forgesworn_navigation_NavCore_' + m[1])
+      .sort()
+    if (exported.join() !== declared.join()) throw Error(so + ' exports ' + exported.join(', ') + ', not the binding\'s ' + declared.join(', '))
+    console.log('Android ' + abi + ': libnavjni.so needs ' + needed.join(' ') + ' and exports the ' + exported.length + ' JNI functions NavCore.kt declares')
   }
   // Against android.jar alone, with no JDK, so the binding uses only what Android provides.
   run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-d', resolve(build, 'android', 'navcore.jar'), resolve(native, 'kotlin/NavCore.kt')])

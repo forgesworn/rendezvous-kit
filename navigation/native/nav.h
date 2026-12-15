@@ -31,6 +31,7 @@ typedef struct NavBuffer {
 typedef struct NavPlan NavPlan;
 typedef struct NavSession NavSession;
 typedef struct NavTowns NavTowns;
+typedef struct NavDirectory NavDirectory;
 
 uint8_t *nav_alloc(size_t len);
 void nav_dealloc(uint8_t *ptr, size_t len);
@@ -60,6 +61,14 @@ void nav_guide_free(NavSession *session);
 NavTowns *nav_towns_new(const uint8_t *ptr, size_t len);
 NavBuffer *nav_towns_search(const NavTowns *towns, const uint8_t *ptr, size_t len);
 void nav_towns_free(NavTowns *towns);
+
+/* The town directory (JSON rows) with the bundled landmark list (JSON rows)
+ * and town-centre street index (uncompressed RVS1); either list may be empty.
+ * Searches take {"text":"...","near":{"lat":..,"lon":..}}, near optional,
+ * and run on the device. */
+NavDirectory *nav_directory_new(const uint8_t *towns_ptr, size_t towns_len, const uint8_t *landmarks_ptr, size_t landmarks_len, const uint8_t *streets_ptr, size_t streets_len);
+NavBuffer *nav_directory_search(const NavDirectory *directory, const uint8_t *ptr, size_t len);
+void nav_directory_free(NavDirectory *directory);
 
 /* ptr: plain UTF-8 query text. */
 NavBuffer *nav_postcode_area(const uint8_t *ptr, size_t len);

@@ -10,7 +10,12 @@ import { ValhallaEngine, GuidanceCues } from '../../docs/lib/index.js'
 import { journeyFor, prepareGuide } from '../../docs/guidance.js'
 import { matchingDrives } from '../../docs/drive.js'
 import { alertsNear, loadTraffic, parseBulletin } from '../../docs/traffic-data.js'
-import { towns, postcode, fromPack } from '../../docs/places.js'
+import { towns, postcode, fromPack, centreRadius } from '../../docs/places.js'
+import { openDirectory } from '../../docs/directory.js'
+import { namedPlaces, streetQuery, streetResults } from '../../docs/lookup.js'
+import { chooseAccess, selectedPoint } from '../../docs/entrances.js'
+import { foldName } from '../../docs/map/names.js'
+import { distanceFromCoords } from '../../docs/lib/geohash/geodesy.js'
 import { spokenTurn } from '../../docs/voice.js'
 import { prepareTrack } from '../../map-kit/index.js'
 import { bayDrives, bulletin, castle, senedd } from './fixtures.mjs'
@@ -211,3 +216,170 @@ for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'M1 1AE', 'B33 8TH', 'CF10',
   if (postcode(q)) assert.deepEqual(core.postcodeMatch(JSON.stringify(pack), q), fromPack(pack, q), q)
 }
 console.log(queries.length, 'town searches and postcode checks agree with the planner')
+
+// 5. Street and landmark search over the bundled lists. The planner's pieces
+// are exported; how maps.js joins them (combine, exactPlaces and
+// firstMatches, with neither full list loaded) is private, so it is copied
+// here. The app then draws towns first, and falls back to landmark names
+// that start with or contain the words when nothing matches exactly.
+const mapFile = (name) => readFileSync(new URL('../../docs/map/' + name, import.meta.url))
+const landmarkBytes = gunzipSync(mapFile('landmarks.json.gz'))
+const streetBytes = gunzipSync(mapFile('centres.bin.gz'))
+const findLandmarks = await openDirectory(mapFile('landmarks.json.gz'), 'landmarks')
+const findStreets = await openDirectory(mapFile('centres.bin.gz'), 'centres')
+const sameName = (name, query) => name.localeCompare(query, 'en', { sensitivity: 'base' }) === 0
+function combine(venues, streets, options, text) {
+  if (!options) return venues
+  const distance = (pin) => distanceFromCoords(options.centre.lat, options.centre.lon, pin.lat, pin.lon)
+  const preferred = (venue) => {
+    if (options.number || venue.stationMatch || (venue.alias && sameName(venue.alias, options.query))) return true
+    if (!options.metres) return sameName(venue.name, text)
+    if (!['square', 'pedestrian_area'].includes(venue.venueType)) return false
+    return sameName(venue.name, options.query) && (!streets.length || distance(venue) <= distance(streets[0]))
+  }
+  return [...venues.filter(preferred), ...streets, ...venues.filter((p) => !preferred(p))]
+}
+const exactPlaces = (text, near) =>
+  namedPlaces(
+    rows,
+    async (args) => {
+      const key = foldName(args.query)
+      return findLandmarks(args).filter((p) => p.stationMatch || foldName(p.alias ?? p.name) === key)
+    },
+    text,
+    near,
+  )
+async function firstMatches(text, near, options, hasLocality) {
+  const places = exactPlaces(text, near)
+  const radius = options?.metres && centreRadius(rows, options.centre)
+  const roads = async () => streetResults(rows, options, findStreets({ ...options, metres: radius, exactOnly: true }))
+  if (options?.likely) {
+    if (!radius) return places
+    const [venues, streets] = await Promise.all([places, roads()])
+    if (
+      !streets.length &&
+      !venues.some(
+        (v) =>
+          ['square', 'pedestrian_area'].includes(v.venueType) &&
+          distanceFromCoords(options.centre.lat, options.centre.lon, v.lat, v.lon) <= radius,
+      )
+    )
+      return []
+    return combine(venues, streets, options, text)
+  }
+  const venues = await places
+  if (!radius || hasLocality) return venues
+  if (/^the\s+/i.test(options.query) && venues.length && sameName(venues[0].name, options.query.replace(/^the\s+/i, '')))
+    return combine(venues, await roads(), options, text)
+  if (venues.length) return venues
+  return roads()
+}
+async function expectedSearch(text, near) {
+  const q = text.trim()
+  if (q.length < 2) return []
+  const found = towns(rows, q).map((p) => ({ kind: 'town', ...p }))
+  const options = streetQuery(rows, q, near)
+  let items = await firstMatches(q, near, options, found.length > 0)
+  if (!items.length) items = await namedPlaces(rows, findLandmarks, q, near)
+  const shaped = items.map((p) => {
+    if (p.kind === 'street') return { kind: 'street', name: p.name, hint: p.hint, lat: p.lat, lon: p.lon }
+    const chosen = chooseAccess(p)
+    const door = chosen.entry > 0
+    return {
+      kind: 'place',
+      name: p.name,
+      hint: p.hint,
+      lat: chosen.lat,
+      lon: chosen.lon,
+      label: door ? selectedPoint(chosen).name : undefined,
+    }
+  })
+  return plain([...found, ...shaped])
+}
+
+const local = core.directory(JSON.stringify(rows), landmarkBytes, streetBytes)
+const landmarkRows = JSON.parse(new TextDecoder().decode(landmarkBytes))
+const ranked = rows.filter((r) => r[1] === 'GB' || r[1] === 'IE')
+// Street labels with their first pin, read from the index itself.
+const view = new DataView(streetBytes.buffer, streetBytes.byteOffset, streetBytes.byteLength)
+const labelCount = view.getUint32(4, true)
+const label = (i) => {
+  const at = view.getUint32(8 + i * 4, true)
+  return new TextDecoder().decode(streetBytes.subarray(at + 1, at + 1 + streetBytes[at]))
+}
+const searches = new Set([
+  'Cardiff Castle', 'cardiff castle', 'Cardiff Ca', 'The Senedd', 'Senedd', 'Pierhead', 'Queen Street, Cardiff',
+  'Queen St Cardiff', 'queen st, cardiff, uk', 'St Mary Street, Cardiff', 'Saint Mary Street, Cardiff',
+  '10 Queen Street, Cardiff', '12a Queen St Cardiff', 'Cardiff Central station', 'Cardiff bus station',
+  'Bute Park, Cardiff', 'Bute Park', 'British Museum', 'Tate', 'Big Ben', 'Trafalgar Square', 'Trafalgar Square, London',
+  'The Strand, London', 'Strand London', 'Edinburgh Castle', 'Royal Mile, Edinburgh', 'Princes Street Edinburgh',
+  'Buchanan Street, Glasgow', 'Glasgow Central', 'York Minster', 'The Shambles, York', 'Stonehenge', 'Ironbridge',
+  'Ty Hyll', 'Tŷ Hyll', 'Caernarfon Castle', 'Castell Caernarfon', 'Eden Project', 'Minack Theatre', 'Minack',
+  'Town Hall', 'town hall, cardiff', 'Market Street', 'High Street, Llandudno', 'Mostyn Street Llandudno',
+  'Westgate Street, Cardiff', 'Cathays station', 'Paddington station', 'King\'s Cross', 'Kings Cross station',
+  'St Pancras', 'Saint Pancras', 'The British Museum', 'The National Gallery', 'National Gallery, London',
+  'Abbey Road, London', 'the abbey road london', 'Ab', 'Mu', 'Castle', 'cast', 'Castle Street', 'Bridge Street, Chester',
+  'Wales Millennium Centre', 'Millennium Stadium', 'Principality Stadium', 'Roath Park', 'Ty Mawr Road, Cardiff',
+  'Station Road, Llanishen', 'Lady Mary Road Cardiff', 'Cowbridge Road East, Cardiff', 'Newport Road Cardiff',
+  'Penarth Pier', 'Barry Island', 'St Fagans', 'St Fagans National Museum of History', 'Big Pit', 'Tintern Abbey',
+  'Brecon Beacons', 'Pen y Fan', 'Snowdon', 'Yr Wyddfa', 'Conwy Castle', 'Beaumaris Castle', 'Portmeirion',
+])
+// NAV_DENSE=1 samples about three times as many names (29,018 searches on
+// 15 Dec 2026, all agreeing). Every name with a non-ASCII letter is always in.
+const dense = process.env.NAV_DENSE === '1'
+for (let i = 0; i < landmarkRows.length; i += dense ? 23 : 67) {
+  const [name, type, y, x, , , aliases] = landmarkRows[i]
+  searches.add(name)
+  searches.add(name.slice(0, 5))
+  searches.add('the ' + name)
+  if (aliases?.length) searches.add(aliases[0])
+  if (type === 'station') searches.add(name + ' station')
+  const town = ranked.find((r) => Math.abs(r[2] - y / 1e5) < 0.05 && Math.abs(r[3] - x / 1e5) < 0.08)
+  if (town) {
+    searches.add(name + ', ' + town[0])
+    searches.add(name + ' ' + town[0])
+  }
+}
+for (const [name, , , , , , aliases] of landmarkRows) {
+  if (/[^\x00-\x7f]/.test(name)) searches.add(name)
+  for (const alias of aliases ?? []) if (/[^\x00-\x7f]/.test(alias)) searches.add(alias)
+}
+for (let i = 0; i < labelCount; i++) {
+  const name = label(i)
+  if (i % (dense ? 41 : 127) && !/[^\x00-\x7f]/.test(name)) continue
+  const [pin] = findStreets({ query: name, exactOnly: true })
+  const town = pin && ranked.find((r) => distanceFromCoords(r[2], r[3], pin.lat, pin.lon) <= centreRadius(rows, { lat: r[2], lon: r[3] }))
+  searches.add(name)
+  if (!town) continue
+  searches.add(name + ', ' + town[0])
+  searches.add(name + ' ' + town[0])
+  searches.add('7 ' + name + ', ' + town[0])
+}
+const nearCastle = { lat: castle.lat, lon: castle.lon }
+let localHits = 0,
+  doors = 0,
+  streetHits = 0
+for (const text of searches) {
+  for (const near of [undefined, nearCastle]) {
+    const expected = await expectedSearch(text, near)
+    const actual = local.search(text, near)
+    assert.deepEqual(actual, expected, JSON.stringify(text) + (near ? ' near the castle' : ''))
+    localHits += expected.filter((h) => h.kind !== 'town').length
+    doors += expected.filter((h) => h.label).length
+    streetHits += expected.filter((h) => h.kind === 'street').length
+  }
+}
+assert.ok(doors > 0 && streetHits > 100, 'The sample must reach entrances and streets')
+assert.deepEqual(local.search('51.4816, -3.1791'), [{ kind: 'coordinates', name: '51.48160, -3.17910', hint: 'Typed coordinates', lat: 51.4816, lon: -3.1791 }])
+assert.throws(() => local.search('Cardiff', { lat: 91, lon: 0 }), /Invalid location/)
+local.free()
+console.log(
+  searches.size * 2,
+  'street and landmark searches agree with the planner:',
+  localHits,
+  'local hits,',
+  streetHits,
+  'streets,',
+  doors,
+  'main entrances',
+)

@@ -9,6 +9,16 @@ use crate::json::{obj, Value};
 /// Accent- and case-insensitive form of a name. JavaScript applies NFD and
 /// strips marks; this table covers Latin, Greek and Cyrillic letters.
 pub fn fold(text: &str) -> String {
+    crate::json::js_trim(&fold_chars(text)).to_string()
+}
+
+/// `localeCompare` at base sensitivity, as far as the fold table reaches:
+/// case and accents are ignored, spaces and punctuation are not.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    fold_chars(a) == fold_chars(b)
+}
+
+fn fold_chars(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let code = c as u32;
@@ -21,7 +31,7 @@ pub fn fold(text: &str) -> String {
         };
         out.extend(base.to_lowercase());
     }
-    crate::json::js_trim(&out).to_string()
+    out
 }
 
 /// One row of the town directory: name, country code, latitude, longitude.
@@ -116,7 +126,7 @@ fn saint(text: &str) -> Option<&str> {
     (trimmed.len() < rest.len()).then_some(trimmed)
 }
 
-fn same_town(name: &str, query: &str) -> bool {
+pub(crate) fn same_town(name: &str, query: &str) -> bool {
     let canonical = |s: &str| match saint(s) {
         Some(rest) => fold(&format!("Saint {rest}")),
         None => fold(s),
@@ -147,6 +157,10 @@ impl Towns {
 
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+    /// The rows in file order, which is population order.
+    pub(crate) fn rows(&self) -> &[Town] {
+        &self.rows
     }
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()

@@ -21,7 +21,7 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
 const put = (text) => {
-  const data = encoder.encode(text)
+  const data = text instanceof Uint8Array ? text : encoder.encode(text)
   const ptr = x.nav_alloc(data.length)
   new Uint8Array(x.memory.buffer, ptr, data.length).set(data)
   return [ptr, data.length]
@@ -177,6 +177,59 @@ townsSearch('towns', '')
 free('towns_free', 'towns', x.nav_towns_free)
 townsNew('bad-towns', { rows: 'nonsense' })
 townsNew('empty-towns', '')
+
+// Street and landmark search: public landmarks and town-centre streets in
+// Cardiff and central London, cut from the bundled files. Street index rows
+// are self-contained, so a subset keeps the original bytes and order.
+const directoryNew = (name, towns, landmarks, streets) =>
+  record('directory_new', name, towns, landmarks, Buffer.from(streets).toString('hex'),
+    made(name, call(x.nav_directory_new, [field(towns), field(landmarks), streets])))
+const directorySearch = (name, query) =>
+  record('directory_search', name, query, take(call((p, l) => x.nav_directory_search(handles.get(name), p, l), [field(query)])))
+const near = (lat, lon) => lat > 51.45 && lat < 51.52 && lon > -3.22 && lon < -3.14 || lat > 51.49 && lat < 51.53 && lon > -0.16 && lon < -0.1
+const landmarkRows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/landmarks.json.gz', import.meta.url))))
+const someLandmarks = landmarkRows.filter((r) => near(r[2] / 1e5, r[3] / 1e5))
+const fullIndex = gunzipSync(readFileSync(new URL('../../docs/map/centres.bin.gz', import.meta.url)))
+const view = new DataView(fullIndex.buffer, fullIndex.byteOffset, fullIndex.byteLength)
+const at = (i) => view.getUint32(8 + 4 * i, true)
+const wanted = /^(Queen Street|St Mary Street|Saint Mary Street|Westgate Street|Castle Street|Bute Street|Strand|Trafalgar Square|Whitehall|Charing Cross Road|High Street)$/
+const picked = []
+for (let i = 0, n = view.getUint32(4, true); i < n; i++) {
+  const row = fullIndex.subarray(at(i), at(i + 1))
+  if (wanted.test(decoder.decode(row.subarray(1, 1 + row[0])))) picked.push(row)
+}
+const header = 12 + 4 * picked.length
+const streets = new Uint8Array(header + picked.reduce((sum, r) => sum + r.length, 0))
+const out = new DataView(streets.buffer)
+streets.set(encoder.encode('RVS1'))
+out.setUint32(4, picked.length, true)
+let offset = header
+picked.forEach((row, i) => {
+  out.setUint32(8 + 4 * i, offset, true)
+  streets.set(row, offset)
+  offset += row.length
+})
+out.setUint32(8 + 4 * picked.length, offset, true)
+const placeTowns = JSON.stringify(rows.filter((r, i) => /^(Cardiff|London|Westminster|Penarth|Newport)$/.test(r[0]) || i % 4000 === 0))
+directoryNew('places', placeTowns, JSON.stringify(someLandmarks), streets)
+for (const text of [
+  'Cardiff Castle', 'cardiff ca', 'The Senedd', 'Queen Street, Cardiff', 'Queen St Cardiff', '10 Queen Street, Cardiff',
+  'St Mary Street, Cardiff', 'Saint Mary Street Cardiff', 'Cardiff Central station', 'British Museum', 'Trafalgar Square, London',
+  'Strand London', 'Tŷ', 'Ca', 'c', '51.4816, -3.1791', 'CF10 3NP', '\u{1D504}\u0301 Street, Cardiff', '',
+])
+  directorySearch('places', { text })
+directorySearch('places', { text: 'Museum', near: { lat: 51.4822, lon: -3.1812 } })
+directorySearch('places', { text: 'Castle', near: { lat: 91, lon: 0 } })
+directorySearch('places', { near: { lat: 51.4822, lon: -3.1812 } })
+directorySearch('places', 'nonsense')
+free('directory_free', 'places', x.nav_directory_free)
+directoryNew('towns-only', placeTowns, '', new Uint8Array())
+directorySearch('towns-only', { text: 'Cardiff Castle' })
+free('directory_free', 'towns-only', x.nav_directory_free)
+directoryNew('bad-landmarks', placeTowns, '{"rows":1}', new Uint8Array())
+directoryNew('bad-streets', placeTowns, '[]', streets.subarray(0, 40))
+directoryNew('bad-towns', 'nonsense', '[]', streets)
+
 const pack = [['CF10 3NP', 'Cardiff', 51.4816, -3.1791], ['CF10 1AA', 'Cardiff', 51.48, -3.17]]
 for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'CF10', 'Cardiff', ' ec1a 1bb ', 'AB1C 1AA', '']) {
   postcodeArea(q)

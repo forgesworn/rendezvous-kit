@@ -20,6 +20,8 @@ const types = {
   '*mut Session': 'NavSession *',
   '*const Towns': 'const NavTowns *',
   '*mut Towns': 'NavTowns *',
+  '*const Directory': 'const NavDirectory *',
+  '*mut Directory': 'NavDirectory *',
   '': 'void',
 }
 const squash = (s) => s.replace(/\s+/g, ' ').trim()

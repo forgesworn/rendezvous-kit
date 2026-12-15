@@ -94,6 +94,16 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
         free: h.free,
       }
     },
+    /** Index the town list with the bundled landmark and town-centre street
+     * lists (uncompressed bytes; either may be empty). Searching sends nothing. */
+    directory(towns, landmarks = new Uint8Array(), streets = new Uint8Array()) {
+      const h = owned(handle(call(x.nav_directory_new, [towns, landmarks, streets])), x.nav_directory_free)
+      return {
+        /** `near` is a point already chosen, such as the other end of the trip. */
+        search: (text, near) => take(call((p, l) => x.nav_directory_search(h.ptr, p, l), [near ? { text, near } : { text }])),
+        free: h.free,
+      }
+    },
     postcodeArea: (query) => take(call(x.nav_postcode_area, [query])),
     postcodeMatch: (pack, query) => take(call(x.nav_postcode_match, [pack, query])),
   }

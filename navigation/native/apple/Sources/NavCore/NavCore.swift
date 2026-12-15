@@ -31,6 +31,13 @@ public enum NavCore {
         Towns(try made(bytes(rows) { nav_towns_new($0, $1) }), release: { nav_towns_free($0) })
     }
 
+    /// Index the town list with the bundled landmark list and town-centre
+    /// street index, all uncompressed bytes; either list may be empty.
+    public static func directory(towns: Data, landmarks: Data, streets: Data) throws -> Directory {
+        let handle = raw(towns) { t, tl in raw(landmarks) { l, ll in raw(streets) { nav_directory_new(t, tl, l, ll, $0, $1) } } }
+        return Directory(try made(handle), release: { nav_directory_free($0) })
+    }
+
     public static func postcodeArea(_ query: String) -> String {
         bytes(query) { take(nav_postcode_area($0, $1)) }
     }
@@ -76,6 +83,13 @@ public enum NavCore {
         }
     }
 
+    public final class Directory: Owned, @unchecked Sendable {
+        /// Search on the device, given `{"text":"...","near":{"lat":..,"lon":..}}`; `near` is optional.
+        public func search(_ query: String) throws -> String {
+            try use { h in bytes(query) { take(nav_directory_search(h, $0, $1)) } }
+        }
+    }
+
     /// A core handle, released once. Every use holds the lock, so a handle
     /// may move between threads and actors; calls on it are taken in turn.
     public class Owned: @unchecked Sendable {
@@ -116,6 +130,10 @@ public enum NavError: Error, Equatable {
 private func bytes<R>(_ text: String, _ body: (UnsafePointer<UInt8>?, Int) throws -> R) rethrows -> R {
     var text = text
     return try text.withUTF8 { try body($0.baseAddress, $0.count) }
+}
+
+private func raw<R>(_ data: Data, _ body: (UnsafePointer<UInt8>?, Int) throws -> R) rethrows -> R {
+    try data.withUnsafeBytes { try body($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
 }
 
 private func take(_ buf: UnsafeMutablePointer<NavBuffer>?) -> String {

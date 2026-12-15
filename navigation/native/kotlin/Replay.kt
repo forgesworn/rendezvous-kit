@@ -8,6 +8,9 @@ import kotlin.system.exitProcess
  * byte with the C harness's on this platform (navigation/native/build/native.tsv),
  * which in turn agrees with the WebAssembly core.
  */
+/** Binary arguments travel as lower-case hex. */
+private fun hex(text: String): ByteArray = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
 fun main(args: Array<String>) {
     val lines = File(args.single()).readText(Charsets.UTF_8).trimEnd('\n').split('\n')
     val open = HashMap<String, NavCore.Owned>()
@@ -44,7 +47,9 @@ fun main(args: Array<String>) {
             "guide_reset" -> handle<NavCore.Guide>(f[1]).reset()
             "towns_new" -> made(line, f[1], f[3]) { NavCore.towns(f[2]) }
             "towns_search" -> expect(line, handle<NavCore.Towns>(f[1]).search(f[2]), f[3])
-            "plan_free", "guide_free", "towns_free" -> open.remove(f[1])!!.close()
+            "directory_new" -> made(line, f[1], f[5]) { NavCore.directory(f[2].toByteArray(Charsets.UTF_8), f[3].toByteArray(Charsets.UTF_8), hex(f[4])) }
+            "directory_search" -> expect(line, handle<NavCore.Directory>(f[1]).search(f[2]), f[3])
+            "plan_free", "guide_free", "towns_free", "directory_free" -> open.remove(f[1])!!.close()
             "postcode_area" -> expect(line, NavCore.postcodeArea(f[1]), f[2])
             "postcode_match" -> expect(line, NavCore.postcodeMatch(f[1], f[2]), f[3])
             else -> error("line $line: unknown operation ${f[0]}")

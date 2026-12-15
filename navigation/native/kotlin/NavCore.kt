@@ -27,6 +27,13 @@ object NavCore {
     /** Index the fixed town directory. */
     fun towns(rows: String): Towns = Towns(nTownsNew(rows.utf8()))
 
+    /**
+     * Index the town list with the bundled landmark list and town-centre
+     * street index, all uncompressed bytes; either list may be empty.
+     */
+    fun directory(towns: ByteArray, landmarks: ByteArray, streets: ByteArray): Directory =
+        Directory(nDirectoryNew(towns, landmarks, streets))
+
     fun postcodeArea(query: String): String = text(nPostcodeArea(query.utf8()))
 
     fun postcodeMatch(pack: String, query: String): String = text(nPostcodeMatch(pack.utf8(), query.utf8()))
@@ -60,6 +67,11 @@ object NavCore {
         @Synchronized fun search(query: String): String = text(nTownsSearch(live(), query.utf8()))
     }
 
+    class Directory internal constructor(handle: Long) : Owned(handle, ::nDirectoryFree) {
+        /** Search on the device, given `{"text":"...","near":{"lat":..,"lon":..}}`; `near` is optional. */
+        @Synchronized fun search(query: String): String = text(nDirectorySearch(live(), query.utf8()))
+    }
+
     /** A core handle, released once. */
     abstract class Owned internal constructor(private var handle: Long, private val release: (Long) -> Unit) : AutoCloseable {
         protected fun live(): Long {
@@ -90,6 +102,9 @@ object NavCore {
     @JvmStatic private external fun nTownsNew(rows: ByteArray): Long
     @JvmStatic private external fun nTownsSearch(towns: Long, query: ByteArray): ByteArray
     @JvmStatic private external fun nTownsFree(towns: Long)
+    @JvmStatic private external fun nDirectoryNew(towns: ByteArray, landmarks: ByteArray, streets: ByteArray): Long
+    @JvmStatic private external fun nDirectorySearch(directory: Long, query: ByteArray): ByteArray
+    @JvmStatic private external fun nDirectoryFree(directory: Long)
     @JvmStatic private external fun nPostcodeArea(query: ByteArray): ByteArray
     @JvmStatic private external fun nPostcodeMatch(pack: ByteArray, query: ByteArray): ByteArray
 }

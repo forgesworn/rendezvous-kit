@@ -170,6 +170,29 @@ JNIEXPORT void JNICALL FN(nTownsFree)(JNIEnv *env, jclass cls, jlong towns) {
   nav_towns_free(HANDLE(NavTowns, towns));
 }
 
+JNIEXPORT jlong JNICALL FN(nDirectoryNew)(JNIEnv *env, jclass cls, jbyteArray towns, jbyteArray landmarks, jbyteArray streets) {
+  (void)cls;
+  Borrowed a = {0}, b = {0}, c = {0};
+  jlong out = borrow(env, towns, &a) && borrow(env, landmarks, &b) && borrow(env, streets, &c) ? made(env, nav_directory_new(IN(a), IN(b), IN(c))) : 0;
+  give_back(env, &c);
+  give_back(env, &b);
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nDirectorySearch)(JNIEnv *env, jclass cls, jlong directory, jbyteArray query) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, query, &a) ? take(env, nav_directory_search(HANDLE(NavDirectory, directory), IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT void JNICALL FN(nDirectoryFree)(JNIEnv *env, jclass cls, jlong directory) {
+  (void)env, (void)cls;
+  nav_directory_free(HANDLE(NavDirectory, directory));
+}
+
 JNIEXPORT jbyteArray JNICALL FN(nPostcodeArea)(JNIEnv *env, jclass cls, jbyteArray query) {
   (void)cls;
   Borrowed a = {0};
