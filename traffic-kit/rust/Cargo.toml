@@ -1,0 +1,24 @@
+[package]
+name = "forgesworn-traffic"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+repository = "https://github.com/forgesworn/rendezvous-kit"
+license = "MIT"
+description = "Official traffic snapshots: strict reading, freshness, area coverage and route matching with no I/O"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+# The C ABI for the WebAssembly build. Crates that link the kit leave it off.
+ffi = []
+
+[dependencies]
+forgesworn-map = { path = "../../map-kit/rust" }
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
+opt-level = 3

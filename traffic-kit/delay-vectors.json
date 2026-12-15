@@ -1,0 +1,1184 @@
+{
+ "version": 1,
+ "units": {
+  "minutes": "journey and delay minutes",
+  "time": "milliseconds since the Unix epoch"
+ },
+ "note": "Shared by the Rust crate, the WebAssembly build and the planner. Expectations are written by hand. minutes and live list the journeys in input order; reasons name only journeys with a live delay.",
+ "cases": [
+  {
+   "name": "a verified official delay to a drive applies while it is current",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "A470 closed northbound"
+    }
+   }
+  },
+  {
+   "name": "when the delay ends the baseline returns and the live label goes",
+   "now": 1800003600000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": null,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "one millisecond before it ends the delay still applies",
+   "now": 1800003599999,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "A470 closed northbound"
+    }
+   }
+  },
+  {
+   "name": "before the delay starts the times are the baseline and the next change is its start",
+   "now": 1799992800000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1799996400000,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "an unverified official delay changes nothing",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": false,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": null,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "a verified community delay changes nothing",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "community",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": null,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "a delay to a walk changes nothing",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/walker",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": null,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "overlapping delays are not added: the largest current one applies",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     },
+     {
+      "journey": "A/driver2",
+      "minutes": 9,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800007200000,
+      "reason": "Roadworks at Builth Wells"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "A470 closed northbound"
+    }
+   }
+  },
+  {
+   "name": "when the larger delay ends the smaller one still applies",
+   "now": 1800003600000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     },
+     {
+      "journey": "A/driver2",
+      "minutes": 9,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800007200000,
+      "reason": "Roadworks at Builth Wells"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     29,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800007200000,
+    "reasons": {
+     "A/driver2": "Roadworks at Builth Wells"
+    }
+   }
+  },
+  {
+   "name": "a delay applies from the moment it starts",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1800000000000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "A470 closed northbound"
+    }
+   }
+  },
+  {
+   "name": "of two equal delays, the first listed gives the reason",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "First report"
+     },
+     {
+      "journey": "A/driver2",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "Second report"
+     }
+    ]
+   },
+   "expect": {
+    "minutes": [
+     10,
+     35,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     true,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": 1800003600000,
+    "reasons": {
+     "A/driver2": "First report"
+    }
+   }
+  },
+  {
+   "name": "no delays at all leaves every time as it was",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "A/driver1",
+      "minutes": 10,
+      "mode": "drive"
+     },
+     {
+      "id": "A/driver2",
+      "minutes": 20,
+      "mode": "drive"
+     },
+     {
+      "id": "A/walker",
+      "minutes": 10,
+      "mode": "walk"
+     },
+     {
+      "id": "B/driver1",
+      "minutes": 18,
+      "mode": "drive"
+     },
+     {
+      "id": "B/driver2",
+      "minutes": 24,
+      "mode": "drive"
+     },
+     {
+      "id": "B/walker",
+      "minutes": 12,
+      "mode": "walk"
+     }
+    ],
+    "delays": []
+   },
+   "expect": {
+    "minutes": [
+     10,
+     20,
+     10,
+     18,
+     24,
+     12
+    ],
+    "live": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "nextChange": null,
+    "reasons": {}
+   }
+  },
+  {
+   "name": "a negative journey time is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": -1,
+      "mode": "drive"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "an unknown mode is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "fly"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "an empty journey id is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "a journey id over 64 units is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "duplicate journey ids are refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     },
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Journey ids must be unique"
+   }
+  },
+  {
+   "name": "a delay to an unknown journey is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "b",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 0,
+      "until": 1,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "A delay names an unknown journey"
+   }
+  },
+  {
+   "name": "a delay of zero minutes is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 0,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "a delay over 600 minutes is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 601,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "a delay that ends when it starts is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1800000000000,
+      "until": 1800000000000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "a fractional time is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1800000000000.5,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "verified given as text is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 15,
+      "source": "official",
+      "verified": "yes",
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "an unknown source is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 15,
+      "source": "rumour",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "A470 closed northbound"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "a reason over 200 units is refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": [
+     {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    ],
+    "delays": [
+     {
+      "journey": "a",
+      "minutes": 15,
+      "source": "official",
+      "verified": true,
+      "from": 1799996400000,
+      "until": 1800003600000,
+      "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  },
+  {
+   "name": "journeys that are not a list are refused",
+   "now": 1800000000000,
+   "input": {
+    "journeys": {
+     "a": {
+      "id": "a",
+      "minutes": 1,
+      "mode": "drive"
+     }
+    }
+   },
+   "expect": {
+    "error": "Invalid journeys or delays"
+   }
+  }
+ ]
+}

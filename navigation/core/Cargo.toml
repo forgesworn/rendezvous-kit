@@ -1,0 +1,21 @@
+[package]
+name = "forgesworn-navigation"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/forgesworn/rendezvous-kit"
+license = "MIT"
+description = "Route comparison, turn-by-turn guidance and traffic matching with no I/O"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+forgesworn-map = { path = "../../map-kit/rust" }
+forgesworn-traffic = { path = "../../traffic-kit/rust" }
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
+opt-level = 3

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The package name is a placeholder until the product has a name. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.forgesworn.navigation.placeholder"
+    android:versionCode="1"
+    android:versionName="0.0.0">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+
+    <!-- Asked for only when guidance or "Use my location" first needs it. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether the device is offline, read from the system at launch so a saved route is offered first. Granted at install; nothing is sent. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Guidance with the screen locked: a location foreground service, and its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+
+    <!-- From Android 11 an app sees a speech engine only if it asks for one. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <!-- Nothing is backed up or transferred: the app keeps no history. -->
+    <application
+        android:label="Navigate"
+        android:icon="@drawable/icon"
+        android:theme="@style/Navigate"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/no_backup"
+        android:networkSecurityConfig="@xml/network"
+        android:extractNativeLibs="false"
+        android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true">
+        <activity
+            android:name="dev.forgesworn.navigation.app.MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name="dev.forgesworn.navigation.app.GuidanceService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+    </application>
+</manifest>

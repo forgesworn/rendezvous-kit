@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <!-- Routing, traffic and postcode packs. Point this at your own service to self-host.
+         A service on another origin must also be added to connect-src below. -->
+    <meta name="navigation-service" content="/rendezvous/" />
+    <meta name="theme-color" content="#0d1b2a" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Navigate</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./app.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <main id="app">
+      <div id="map">
+        <svg id="canvas" role="img" aria-label="Route map"></svg>
+      </div>
+
+      <section id="plan" class="sheet" aria-labelledby="plan-title">
+        <form id="search" autocomplete="off" novalidate>
+          <div class="plan-a">
+            <h1 id="plan-title">Where to?</h1>
+            <div class="field">
+              <label for="to" class="sr-only">Destination</label>
+              <input id="to" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="to-results" aria-describedby="to-error" />
+              <p id="to-error" class="error" hidden></p>
+              <ul id="to-results" class="results" aria-label="Destination matches"></ul>
+            </div>
+            <div class="field">
+              <label for="from">From</label>
+              <input id="from" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="from-results" aria-describedby="from-error" />
+              <p id="from-error" class="error" hidden></p>
+              <ul id="from-results" class="results" aria-label="Start matches"></ul>
+              <button id="here" type="button" class="secondary">Use my location</button>
+            </div>
+          </div>
+          <div class="plan-b">
+            <fieldset class="segments">
+              <legend>Travel by</legend>
+              <label><input type="radio" name="mode" value="drive" checked /><span>Car</span></label>
+              <label><input type="radio" name="mode" value="cycle" /><span>Bike</span></label>
+              <label><input type="radio" name="mode" value="walk" /><span>On foot</span></label>
+            </fieldset>
+            <fieldset id="drive-options" class="chips">
+              <legend>Avoid</legend>
+              <label class="chip"><input type="checkbox" name="avoid" value="tolls" /><span>Tolls</span></label>
+              <label class="chip"><input type="checkbox" name="avoid" value="motorways" /><span>Motorways</span></label>
+              <label class="chip"><input type="checkbox" name="avoid" value="ferries" /><span>Ferries</span></label>
+            </fieldset>
+            <button id="find" type="submit" class="primary">Find routes</button>
+            <p id="status" class="status" role="status" aria-live="polite"></p>
+            <div id="saved" class="card saved" hidden>
+              <h2 id="saved-title">Saved route</h2>
+              <p class="saved-name"><strong id="saved-name"></strong></p>
+              <p id="saved-detail" class="hint"></p>
+              <div class="row">
+                <button id="open-saved" type="button" class="secondary">Open</button>
+                <button id="forget-saved" type="button" class="text danger">Delete</button>
+              </div>
+            </div>
+            <p class="privacy-line">Postcodes, routes and traffic reports are requested from <span class="host"></span> only after you agree, and each request shows <span class="host"></span> your IP address. No account, ads, analytics or tracking.</p>
+            <details class="about">
+              <summary>Privacy and data</summary>
+              <h3>What this app never does</h3>
+              <p>No account, advertising, analytics or tracking. No identifiers that follow you. No cloud voices: directions are spoken only by a voice on this device.</p>
+              <h3>What leaves this device, and when</h3>
+              <p>You are asked first. Saying no sends nothing.</p>
+              <ul>
+                <li>A postcode lookup sends only the area letters to <span class="host"></span>.</li>
+                <li>Finding routes sends your start and destination to <span class="host"></span>. If you set the start with Use my location, that start is your position.</li>
+                <li>A new route from where you are sends your current position and the destination.</li>
+                <li>Checking traffic downloads two shared files and sends nothing about your routes.</li>
+                <li>Every request shows <span class="host"></span> your IP address.</li>
+                <li>While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.</li>
+                <li>A route you save stays on this device until you delete it. This app keeps its own files so it opens without a connection.</li>
+              </ul>
+              <h3>Data</h3>
+              <ul>
+                <li>Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).</li>
+                <li>Town names and postcodes from GeoNames, CC BY 4.0.</li>
+                <li>Contains Royal Mail data © Royal Mail copyright and database right 2022.</li>
+                <li>Land outline from Natural Earth (public domain).</li>
+                <li>Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.</li>
+                <li>App code is MIT licensed.</li>
+              </ul>
+            </details>
+          </div>
+        </form>
+      </section>
+
+      <section id="routes" class="sheet" aria-labelledby="routes-title" hidden>
+        <button id="back" type="button" class="secondary back">Back</button>
+        <div class="routes-body">
+          <h2 id="routes-title">Routes to <span id="routes-to"></span></h2>
+          <p id="routes-from" class="supporting"></p>
+          <p id="routes-status" class="status" role="status" aria-live="polite"></p>
+          <ol id="route-list" class="route-list"></ol>
+          <section id="traffic-section" class="traffic" aria-labelledby="traffic-title">
+            <h3 id="traffic-title">Traffic</h3>
+            <button id="check-traffic" type="button" class="text">Check traffic reports</button>
+            <p id="traffic-note" class="hint"></p>
+            <ul id="alerts" class="alerts" aria-label="Reports along this route"></ul>
+          </section>
+          <section id="steps" aria-labelledby="steps-title">
+            <h3 id="steps-title">Directions</h3>
+            <ol id="step-list" class="steps"></ol>
+            <p class="attribution">Routes © OpenStreetMap contributors</p>
+          </section>
+        </div>
+        <div class="bar actions">
+          <button id="save" type="button" class="secondary">Save for offline</button>
+          <button id="start" type="button" class="primary">Start</button>
+        </div>
+      </section>
+
+      <section id="guide" aria-label="Guidance" hidden>
+        <div id="panel" class="panel">
+          <div id="banner" class="banner" role="group">
+            <span id="glyph" class="glyph" aria-hidden="true"></span>
+            <div class="turn">
+              <p id="turn-distance" class="turn-distance"></p>
+              <p id="turn-text" class="turn-text"></p>
+            </div>
+          </div>
+          <p id="then" class="then"></p>
+        </div>
+        <div id="guide-map" class="guide-map">
+          <p id="guide-status" class="notice" role="status" aria-live="polite"></p>
+        </div>
+        <div class="guide-bar">
+          <p class="trip"><span id="eta"></span> <span id="left"></span></p>
+          <p id="arrival" class="trip arrival" hidden></p>
+          <button id="reroute" type="button" class="action" hidden>New route from here</button>
+          <div class="controls">
+            <button id="voice" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span><span>Voice</span></button>
+            <button id="stop" type="button" class="stop">Stop</button>
+          </div>
+        </div>
+      </section>
+
+      <p id="guide-announce" class="sr-only" aria-live="polite"></p>
+
+      <dialog id="consent" aria-labelledby="consent-title">
+        <form method="dialog">
+          <h2 id="consent-title"></h2>
+          <p id="consent-text" class="lede"></p>
+          <dl id="consent-facts" class="facts"></dl>
+          <div class="row actions">
+            <button value="no" class="secondary">Not now</button>
+            <button id="consent-yes" value="yes" class="primary">Continue</button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+  </body>
+</html>

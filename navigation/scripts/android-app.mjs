@@ -1,0 +1,821 @@
+// Builds the Android app with the SDK's own tools (aapt2, d8, zipalign and
+// apksigner): no Gradle and no third-party build plugin. The APK is signed
+// with a throwaway debug key kept in navigation/native/build, never a release
+// key, and the application id is a placeholder.
+//
+//   node navigation/scripts/android-app.mjs [--service URL] [--check [--gallery]]
+//
+// --service sets the routing and data service (default the ForgeSworn one).
+// --check installs the app on the device or emulator ANDROID_SERIAL names,
+// and only that one, then drives it with adb against a mocked service on
+// this machine: the journey from search to arrival, and the privacy
+// contract; with --gallery it then walks the design states in the check build
+// (portrait and landscape, light and dark, two font sizes, phone and tablet)
+// and writes a screenshot of each. It refuses a physical phone, since it grants location, sends fake
+// positions and changes the dark-mode setting; it puts that setting and the
+// location switch back, and uninstalls the app, afterwards. The check's APK
+// is kept apart from the normal one, as it calls the mocked service.
+import { execFile, execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import assert from 'node:assert/strict'
+import { leakedPaths } from './build.mjs'
+import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { prepareTrack } from '../../map-kit/index.js'
+import { galleryFixtures } from './gallery-fixtures.mjs'
+import { gzipSync } from 'node:zlib'
+
+const here = fileURLToPath(new URL('..', import.meta.url))
+const app = resolve(here, 'native/android')
+const out = resolve(here, 'native/build/android-app')
+const args = process.argv.slice(2)
+const check = args.includes('--check')
+const gallery = args.includes('--gallery')
+if (gallery && !check) throw Error('--gallery runs only with --check')
+const named = args.indexOf('--service') >= 0 ? args[args.indexOf('--service') + 1] : undefined
+if (args.length !== Number(check) + Number(gallery) + (named === undefined ? 0 : 2)) throw Error('usage: android-app.mjs [--service URL] [--check [--gallery]]')
+if (check && named) throw Error('--check uses its own mocked service')
+const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { stdio: 'inherit', ...options })
+const newest = (dir) => readdirSync(dir).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1)
+
+const sdk = process.env.ANDROID_HOME ?? join(homedir(), 'Library/Android/sdk')
+const tools = join(sdk, 'build-tools', newest(join(sdk, 'build-tools')))
+const androidJar = join(sdk, 'platforms', newest(join(sdk, 'platforms')), 'android.jar')
+const PACKAGE = 'dev.forgesworn.navigation.placeholder'
+
+// The mocked service must be listening before the build names its port.
+const calls = []
+let server
+let release
+const held = new Promise((done) => (release = done))
+// A new route asked for off route: failed on request, else one that rejoins the first drive.
+const reroutes = { fail: false, made: null }
+if (check) {
+  if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
+  const { response } = bayDrives()
+  server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    // Held until the check releases it, so it can rebuild the screen while the app waits.
+    if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
+      await held
+      const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+      const [from] = JSON.parse(Buffer.concat(chunks).toString()).locations
+      if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+        if (reroutes.fail) return res.writeHead(503).end()
+        reroutes.made = trip(
+          [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+          [
+            { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+            { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+            { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+            { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+            { type: 4, text: 'You have arrived at your destination.' },
+          ],
+        )
+        return json({ trip: reroutes.made.trip })
+      }
+      return json(response)
+    }
+    // The two shared traffic files, as the planner serves them.
+    const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
+    if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
+    res.writeHead(404).end()
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+}
+const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? 'https://dl.forgesworn.dev/rendezvous/'
+{
+  const url = new URL(service)
+  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
+  if ((url.protocol !== 'https:' && !local) || url.username || url.password || url.search || url.hash) throw Error('Use an HTTPS service without credentials')
+}
+
+// ---------- Build ----------
+// Five minutes and half an hour; seconds in the check's own build, so it can
+// test both rules.
+const limits = check ? { stale: 10_000, idle: 8_000 } : { stale: 5 * 60_000, idle: 30 * 60_000 }
+run('node', [resolve(here, 'scripts/native.mjs'), 'android'])
+for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86_64']) mkdirSync(join(out, dir), { recursive: true })
+writeFileSync(
+  join(out, 'gen/Config.kt'),
+  `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n` +
+    `    const val SERVICE = ${JSON.stringify(service)}\n` +
+    `    /** A start from the device's position is refused after this long. */\n    const val STALE_START_MS = ${limits.stale}L\n` +
+    `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n` +
+    `    /** The debug state gallery: true only in the check's own build. */\n    const val GALLERY = ${gallery}\n}\n`,
+)
+copyFileSync(resolve(here, '../docs/map/cities.json.gz'), join(out, 'assets/cities.json.gz'))
+writeFileSync(join(out, 'assets/land.json.gz'), gzipSync(readFileSync(resolve(here, '../docs/map/land.json')), { level: 9 }))
+// Fixture data for the gallery goes into the check build's assets only.
+const galleryFile = join(out, 'assets/gallery.json')
+if (gallery) writeFileSync(galleryFile, JSON.stringify(galleryFixtures()))
+// A build without the gallery never carries its data: move an earlier file aside.
+else if (existsSync(galleryFile)) renameSync(galleryFile, join(homedir(), '.Trash', 'gallery-' + Date.now() + '.json'))
+run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
+run(join(tools, 'aapt2'), ['link', '-o', join(out, 'unsigned.apk'), '-I', androidJar, '--manifest', join(app, 'AndroidManifest.xml'),
+  '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35',
+  // The check's own build is debuggable, so run-as can read the app's private folders; no other build is.
+  ...(check ? ['--debug-mode'] : []), join(out, 'res.zip')])
+const sources = [resolve(here, 'native/kotlin/NavCore.kt'), ...readdirSync(join(app, 'src/dev/forgesworn/navigation/app')).map((f) => join(app, 'src/dev/forgesworn/navigation/app', f)), join(out, 'gen/Config.kt')]
+run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
+// Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
+run(join(tools, 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', join(out, 'dex'), join(out, 'classes.jar')], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 256 << 20 })
+for (const abi of ['arm64-v8a', 'x86_64']) copyFileSync(resolve(here, 'native/build/android', abi, 'libnavjni.so'), join(out, 'stage/lib', abi, 'libnavjni.so'))
+// -X: no owner or extra timestamps from this machine in the entries.
+run('zip', ['-q', '-X', '-j', join(out, 'unsigned.apk'), join(out, 'dex/classes.dex')])
+// Stored, so Android maps the libraries from the APK at 16 KB pages.
+run('zip', ['-q', '-X', '-0', '-r', join(out, 'unsigned.apk'), 'lib'], { cwd: join(out, 'stage') })
+run(join(tools, 'zipalign'), ['-f', '-P', '16', '4', join(out, 'unsigned.apk'), join(out, 'aligned.apk')])
+const keystore = join(out, 'debug.keystore')
+if (!existsSync(keystore))
+  run('keytool', ['-genkeypair', '-keystore', keystore, '-storepass', 'android', '-keypass', 'android', '-alias', 'debug', '-keyalg', 'RSA',
+    '-keysize', '2048', '-validity', '3650', '-dname', 'CN=Android Debug,O=Android,C=US'], { stdio: 'ignore' })
+const apk = join(out, check ? 'navigate-check.apk' : 'navigate-debug.apk')
+run(join(tools, 'apksigner'), ['sign', '--ks', keystore, '--ks-pass', 'pass:android', '--out', apk, join(out, 'aligned.apk')])
+run(join(tools, 'apksigner'), ['verify', apk])
+for (const file of [join(out, 'dex/classes.dex'), join(out, 'unsigned.apk')]) {
+  const leaks = leakedPaths(readFileSync(file))
+  if (leaks.length) throw Error(file + ' names local paths: ' + leaks.join(', '))
+}
+console.log('Android app: ' + apk.replace(here, 'navigation/') + ', ' + Math.round(readFileSync(apk).length / 1024) + ' KB, service ' + service)
+if (!check) process.exit(0)
+
+// ---------- Check on the emulator ----------
+const exec = promisify(execFile)
+const adb = async (...argv) => (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, ...argv], { maxBuffer: 64 << 20 })).stdout
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+const decode = (s) => s.replace(/&#10;/g, '\n').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+async function screen() {
+  const xml = await adb('exec-out', 'uiautomator', 'dump', '/dev/tty').catch(() => '')
+  return [...xml.matchAll(/<node ([^>]*?)\/?>/g)].map(([, attrs]) => Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, decode(v)])))
+}
+async function waitFor(test, what, timeout = 20000) {
+  let nodes = []
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(400)) {
+    nodes = await screen()
+    const hit = nodes.find(test)
+    if (hit) return hit
+  }
+  throw Error('Timed out waiting for ' + what + '. On screen: ' + nodes.map((n) => n.text).filter(Boolean).join(' | '))
+}
+const withText = (text) => (n) => n.text === text
+// Consent buttons are verbs now; the positive one is always the dialog's first button.
+const isYes = (n) => n['resource-id'] === 'android:id/button1'
+const withBack = (n) => n['content-desc'] === 'Back'
+const containing = (text) => (n) => n.text?.includes(text)
+const dialogTitled = (text) => (n) => n['resource-id'] === 'android:id/alertTitle' && n.text === text
+const isNo = (n) => n['resource-id'] === 'android:id/button2'
+// The Then row also names the next instruction, so the panel's own text is matched from its start.
+const startsWith = (text) => (n) => n.text?.startsWith(text)
+async function tap(node) {
+  const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number)
+  await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
+}
+/** Scroll the screen up until [test] is on it. */
+async function scrolled(test, what) {
+  for (let i = 0; i < 8; i++) {
+    const hit = (await screen()).find(test)
+    if (hit) return hit
+    await adb('shell', 'input', 'swipe', '540', '1500', '540', '700', '300')
+  }
+  return waitFor(test, what, 3000)
+}
+// The saved route's file in the app's private no-backup folder, read as the app itself, or null.
+const savedFile = () => adb('shell', 'run-as', PACKAGE, 'cat', 'no_backup/saved-journey.json').then((t) => t, () => null)
+const listed = (dir) => adb('shell', 'run-as', PACKAGE, 'ls', dir).then((t) => t.trim().split(/\s+/).filter(Boolean), () => [])
+const service_calls = () => calls.filter((c) => c.path.startsWith('/rendezvous/'))
+// The app's location requests, from the location service's event log: the
+// ones still open, keyed by provider and listener, and every provider it
+// used. Events are matched by this install's uid, which no earlier install
+// shares, so the device clock is not needed.
+let uid = ''
+/** The title and text of the app's guidance notification, or null when none is shown. */
+async function notified() {
+  const records = (await adb('shell', 'dumpsys', 'notification', '--noredact')).split('NotificationRecord(')
+  const ours = records.find((r) => r.includes('pkg=' + PACKAGE) && r.includes('android.title='))
+  if (!ours) return null
+  const field = (name) => ours.match(new RegExp('android\\.' + name + '=String \\((.*)\\)'))?.[1] ?? ''
+  return field('title') + ' · ' + field('text')
+}
+
+async function registrations() {
+  const events = (await adb('shell', 'dumpsys', 'location'))
+    .split('\n')
+    .map((l) => l.trim().match(/^\S+ \S+: (\w+) provider ([+-])registration (\d+)\/([\w.]+)\/(\w+)/))
+    .filter((m) => m && m[3] === uid && m[4] === PACKAGE)
+  const open = new Set()
+  const providers = new Set()
+  for (const [, provider, sign, , , listener] of events) {
+    providers.add(provider)
+    if (sign === '+') open.add(provider + '/' + listener)
+    else open.delete(provider + '/' + listener)
+  }
+  return { open: [...open], providers: [...providers], events: events.length }
+}
+const port = String(server.address().port)
+
+// A screenshot of each stage, for reading the layout; kept in the build folder.
+const shots = join(out, 'screens')
+mkdirSync(shots, { recursive: true })
+const shot = async (name) =>
+  writeFileSync(join(shots, name + '.png'), (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout)
+const results = []
+const pass = (text) => (results.push(text), console.log('  ok  ' + text))
+// An emulator only, and its settings as they were before.
+if ((await adb('shell', 'getprop', 'ro.kernel.qemu')).trim() !== '1' && (await adb('shell', 'getprop', 'ro.boot.qemu')).trim() !== '1')
+  throw Error(process.env.ANDROID_SERIAL + ' is not an emulator; the check runs only on one')
+const wasNight = (await adb('shell', 'cmd', 'uimode', 'night')).trim().replace(/^Night mode: /, '')
+// The network as it was before the offline step, put back after it (null when not offline).
+let airplane = null
+const online = async ({ wifi, data }) => {
+  await adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'disable')
+  if (wifi !== '0') await adb('shell', 'svc', 'wifi', 'enable')
+  if (data !== '0') await adb('shell', 'svc', 'data', 'enable')
+}
+const wasLocation = (await adb('shell', 'cmd', 'location', 'is-location-enabled')).trim()
+const night = async (on) => {
+  await adb('shell', 'cmd', 'uimode', 'night', on ? 'yes' : 'no')
+  await sleep(1500)
+}
+// ---------- Design gallery (--gallery) ----------
+// Every state is built by the app itself from fixture bytes given to the real
+// core (Gallery.kt), then photographed in each shape. Settings the walk
+// changes are read first and put back, whatever happens.
+async function runGallery() {
+  const calling = calls.length
+  const dir = join(out, 'gallery')
+  mkdirSync(dir, { recursive: true })
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
+  const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
+  const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
+  const orients = (process.env.GALLERY_ORIENTS ?? 'portrait,landscape').split(',')
+  const setting = async (ns, key) => (await adb('shell', 'settings', 'get', ns, key)).trim()
+  const was = { scale: await setting('system', 'font_scale'), accel: await setting('system', 'accelerometer_rotation'), rotation: await setting('system', 'user_rotation') }
+  const density = Number((await adb('shell', 'wm', 'density')).match(/(?:Override|Physical) density: (\d+)/g).at(-1).match(/\d+/)[0])
+  const targets = []
+  const covered = []
+  const clipped = []
+  let shape = [0, 0]
+  const written = []
+  // The navigation bar's frame in pixels, read once per shape from the window manager.
+  const bars = new Map()
+  const barFrame = async (key) => {
+    if (!bars.has(key)) {
+      const text = await adb('shell', 'dumpsys', 'window')
+      const m = text.match(/type=(?:ITYPE_)?navigationBars[^\n]*?frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/)
+      bars.set(key, m ? m.slice(1).map(Number) : null)
+    }
+    return bars.get(key)
+  }
+  const png = async (name) => {
+    const bytes = (await exec(join(sdk, 'platform-tools/adb'), ['-s', process.env.ANDROID_SERIAL, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout
+    // The shot must be the shape its name says: a tall "landscape" shot is a fault in the walk.
+    const wide = bytes.readUInt32BE(16) > bytes.readUInt32BE(20)
+    const wanted = name.includes('-landscape-')
+    if (!name.endsWith('-rtl') && wide !== wanted) throw Error(name + ' is ' + bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20) + ' but is labelled ' + (wanted ? 'landscape' : 'portrait'))
+    shape = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
+    writeFileSync(join(dir, name + '.png'), bytes)
+    written.push(name + '.png')
+  }
+  const open = async (state) => {
+    await adb('shell', 'am', 'force-stop', PACKAGE)
+    await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity', '--es', 'gallery', state)
+    await sleep(1800)
+  }
+  try {
+    await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
+    for (const device of devices) {
+      if (device === 'tablet') {
+        // The display's natural orientation is portrait, so rotation 1 is the wide one.
+        await adb('shell', 'wm', 'size', '1600x2560')
+        await adb('shell', 'wm', 'density', '320')
+      }
+      for (const orient of orients) {
+        await adb('shell', 'settings', 'put', 'system', 'user_rotation', orient === 'landscape' ? '1' : '0')
+        for (const scale of scales) {
+          await adb('shell', 'settings', 'put', 'system', 'font_scale', scale)
+          for (const mode of modes) {
+            await night(mode === 'dark')
+            for (const state of states) {
+              await open(state)
+              await png(`${state}-${orient}-${mode}-${scale}-${device}`)
+              // Targets: no clickable node under 48 dp, in any state (measured once per shape),
+              // and none under the navigation bar. Guidance nodes are also kept for the contrast script.
+              const keep = device === 'phone' && scale === '1.0' && state.startsWith('guide-')
+              if (mode === 'light' || keep) {
+                const dpi = device === 'tablet' ? 320 : density
+                const all = await screen()
+                const nodes = all.filter((n) => !n.package || n.package === PACKAGE)
+                // The keyboard's top edge, when one is up: a control it cuts is scrolled, not undersized.
+                const imeTop = Math.min(Infinity, ...all.filter((n) => /inputmethod|latin/i.test(n.package ?? '') && n.bounds).map((n) => Number(n.bounds.match(/\d+/g)[1])))
+                const lists = nodes.filter((n) => n.scrollable === 'true' && n.bounds).map((n) => n.bounds.match(/\d+/g).map(Number))
+                const frame = await barFrame(device + orient)
+                if (keep) writeFileSync(join(dir, `${state}-${orient}-${mode}-${scale}-${device}.nodes.json`), JSON.stringify(nodes))
+                for (const n of nodes) {
+                  if (n.clickable !== 'true' || !n.bounds) continue
+                  const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number)
+                  const w = ((x2 - x1) * 160) / dpi
+                  const h = ((y2 - y1) * 160) / dpi
+                  const what = `${state} ${orient} ${device}: ${n.class} "${n.text || n['content-desc']}"`
+                  // Cut by the screen's edge, the keyboard or the edge of a scrolling list: part of a control in view.
+                  const cut = y1 <= 0 || x1 <= 0 || y2 >= shape[1] || x2 >= shape[0] || Math.abs(y2 - imeTop) <= 2 ||
+                    lists.some(([lx1, ly1, lx2, ly2]) => x1 >= lx1 && x2 <= lx2 && y1 >= ly1 && y2 <= ly2 && (y1 - ly1 <= 2 || ly2 - y2 <= 2))
+                  if (scale === '1.0' && (w < 47.5 || h < 47.5)) (cut ? clipped : targets).push(`${what} ${w.toFixed(0)}x${h.toFixed(0)} dp`)
+                  // Only controls pinned in place must clear the navigation bar; a list scrolls clear of it.
+                  const pinned = /^(Start|Stop|Done|Save for offline)$/.test(n.text ?? '') || n['content-desc'] === 'Back' || /android:id\/button\d/.test(n['resource-id'] ?? '')
+                  if (pinned && frame && Math.min(x2, frame[2]) > Math.max(x1, frame[0]) && Math.min(y2, frame[3]) > Math.max(y1, frame[1]))
+                    covered.push(`${state} ${orient} ${mode} ${scale} ${device}: ${n.class} "${n.text || n['content-desc']}" ${n.bounds} meets the navigation bar [${frame}]`)
+                }
+              }
+            }
+          }
+        }
+      }
+      if (device === 'tablet') {
+        await adb('shell', 'wm', 'size', 'reset')
+        await adb('shell', 'wm', 'density', 'reset')
+      }
+    }
+    // A right-to-left locale, set for this app only: the glyph must still point right.
+    await adb('shell', 'settings', 'put', 'system', 'user_rotation', '0')
+    await adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0')
+    await night(false)
+    await adb('shell', 'cmd', 'locale', 'set-app-locales', PACKAGE, '--locales', 'ar').catch(() => {})
+    await open('guide-following')
+    await png('guide-following-portrait-light-1.0-phone-rtl')
+  } finally {
+    await adb('shell', 'cmd', 'locale', 'set-app-locales', PACKAGE, '--locales', '').catch(() => {})
+    await adb('shell', 'wm', 'size', 'reset').catch(() => {})
+    await adb('shell', 'wm', 'density', 'reset').catch(() => {})
+    await adb('shell', 'settings', 'put', 'system', 'font_scale', was.scale === 'null' ? '1.0' : was.scale).catch(() => {})
+    await adb('shell', 'settings', 'put', 'system', 'user_rotation', was.rotation === 'null' ? '0' : was.rotation).catch(() => {})
+    await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', was.accel === 'null' ? '1' : was.accel).catch(() => {})
+  }
+  writeFileSync(join(dir, 'navbar.txt'), covered.length ? covered.join('\n') + '\n' : 'No clickable node meets the navigation bar in any shot checked (' + [...bars].map(([k, f]) => k + ' ' + (f ? '[' + f + ']' : 'no frame found')).join(', ') + ').\n')
+  writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge, the keyboard or the edge of a scrolling list (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
+  console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more') + '; ' + (covered.length ? covered.length + ' controls meet the navigation bar (see navbar.txt)' : 'no control meets the navigation bar'))
+  // The guidance colours, read back from this run's pixels; a pair under 7:1 fails the run.
+  if (written.some((f) => f.startsWith('guide-'))) {
+    writeFileSync(join(out, 'gallery-shots.txt'), written.join('\n') + '\n')
+    execFileSync('node', [join(here, 'scripts', 'contrast-guidance.mjs'), 'android', dir, join(dir, 'contrast-guidance.txt'), join(out, 'gallery-shots.txt')], { stdio: 'inherit' })
+  }
+  for (const file of written) console.log('  ' + file)
+  assert.deepEqual(targets, [], 'Every control is 48 dp or more (see targets.txt)')
+  assert.deepEqual(covered, [], 'No pinned control meets the navigation bar (see navbar.txt)')
+  assert.equal(calls.length, calling, 'The gallery sent nothing to the service')
+}
+
+try {
+  await adb('reverse', 'tcp:' + port, 'tcp:' + port)
+  await adb('uninstall', PACKAGE).catch(() => {})
+  await adb('install', '-t', apk)
+  await adb('shell', 'cmd', 'location', 'set-location-enabled', 'true').catch(() => {})
+  uid = (await adb('shell', 'cmd', 'package', 'list', 'packages', '-U', PACKAGE)).match(/uid:(\d+)/)?.[1] ?? ''
+  assert.match(uid, /^\d+$/, 'The installed app has a uid')
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+
+  // Launch: our screen, no permission prompt, no request, no location granted.
+  const nodes = await waitFor(withText('Find routes'), 'the plan screen').then(() => screen())
+  assert.ok(nodes.every((n) => !n.package || n.package === PACKAGE), 'Only the app is on screen at launch, with no permission prompt')
+  assert.equal(calls.length, 0, 'Nothing is requested at launch')
+  assert.match(await adb('shell', 'dumpsys', 'package', PACKAGE), /ACCESS_FINE_LOCATION: granted=false/)
+  assert.equal((await registrations()).events, 0, 'No location request at launch')
+  await shot('1-plan')
+  pass('launch shows the plan screen with no request and no location prompt')
+
+  // Destination and start, typed as coordinates and chosen from the matches.
+  // Fields move as matches appear, so each is found afresh before it is tapped.
+  const field = async (i) => (await screen()).filter((n) => n.class === 'android.widget.EditText')[i]
+  await tap(await field(0))
+  await adb('shell', 'input', 'text', `${senedd.lat},${senedd.lon}`)
+  await tap(await waitFor(containing('Typed coordinates'), 'the destination match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === '51.46430, -3.16310', 'the chosen destination')
+  await tap(await field(1))
+  await adb('shell', 'input', 'text', `${castle.lat},${castle.lon}`)
+  await tap(await waitFor(containing('Typed coordinates'), 'the start match'))
+  pass('typed coordinates are matched on the device')
+
+  // Routes are asked for only after consent.
+  await tap(await waitFor(withText('Find routes'), 'Find routes'))
+  await waitFor(withText('Find routes online'), 'the route consent')
+  await shot('2-consent')
+  assert.equal(service_calls().length, 0, 'Nothing is sent before consent')
+  await tap(await waitFor(isYes, 'Continue'))
+  // Rebuild the screen while the answer is on its way: the routes must still arrive.
+  // Find routes stays disabled while the request is out; the status line may be below the fold.
+  const waiting = (n) => n.text === 'Finding routes…' && n.enabled === 'false'
+  await waitFor(waiting, 'the request in progress')
+  await night(true)
+  await waitFor(waiting, 'the request still in progress on the rebuilt screen')
+  release()
+  await waitFor(containing('Routes to '), 'the routes on the rebuilt screen')
+  await shot('3-routes-dark')
+  await night(false)
+  await waitFor(containing('Routes to '), 'the routes screen')
+  const sent = service_calls()
+  assert.equal(sent.length, 1, 'One route request')
+  assert.equal(sent[0].path, '/rendezvous/api/route')
+  const body = JSON.parse(sent[0].body)
+  assert.deepEqual(body.locations, [{ lat: castle.lat, lon: castle.lon }, { lat: senedd.lat, lon: senedd.lon }], 'Only the two points are sent')
+  // Every header, pinned: none may vary with the device, its language or its user.
+  const { host, 'content-length': length, ...headers } = sent[0].headers
+  assert.deepEqual(headers, {
+    'user-agent': 'Navigate',
+    'content-type': 'application/json',
+    connection: 'Keep-Alive',
+    'accept-encoding': 'gzip',
+  }, 'Only fixed headers are sent')
+  assert.equal(Number(length), Buffer.byteLength(sent[0].body))
+  const options = (await screen()).filter((n) => n.checkable === 'true' && /^\d+ min, /.test(n.text ?? ''))
+  assert.equal(options.length, 2, 'Both routes are offered, one node each')
+  assert.equal(options.filter((n) => n.checked === 'true').length, 1, 'Exactly one is checked')
+  assert.equal(options[0].class, 'android.widget.RadioButton')
+  await shot('3-routes')
+  pass('the routes arrive on a screen rebuilt while they were requested, in light and dark')
+  pass('one route request after consent, carrying only the two points, and every header is a fixed value')
+
+  // Traffic reports: asked once a visit. Refusing sends nothing. After consent, exactly the two
+  // shared files are fetched, with no body and fixed headers; chips appear on the covered cards and
+  // the chosen route's reports are listed. Reports never change a time, an order or a reason.
+  const cards = async () => (await screen()).filter((n) => n.checkable === 'true' && /^\d+ min, /.test(n.text ?? '')).map((n) => n.text)
+  const toTop = async () => {
+    for (let i = 0; i < 3; i++) await adb('shell', 'input', 'swipe', '540', '1000', '540', '2100', '300')
+  }
+  const plain = await cards()
+  const beforeTraffic = calls.length
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports'))
+  await waitFor(dialogTitled('Check traffic reports'), 'the traffic consent')
+  await shot('3-consent-traffic')
+  await tap(await waitFor(isNo, 'Not now'))
+  await scrolled(withText('Not checked. Routes are compared without reports.'), 'the refusal note')
+  await sleep(800)
+  assert.equal(calls.length, beforeTraffic, 'Refusing the traffic check sends nothing')
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports, again'))
+  await waitFor(dialogTitled('Check traffic reports'), 'the traffic consent, asked again after a refusal')
+  assert.equal(calls.length, beforeTraffic, 'Nothing is sent while the question is open')
+  await tap(await waitFor(isYes, 'Check reports'))
+  await toTop()
+  await waitFor((n) => n.checkable === 'true' && /1 report nearby$/.test(n.text ?? ''), 'the traffic chip on the first route')
+  await waitFor((n) => n.checkable === 'true' && /No reports nearby$/.test(n.text ?? ''), 'the traffic chip on the second route')
+  const traffic = calls.slice(beforeTraffic)
+  assert.deepEqual(traffic.map((c) => c.path).sort(), ['/rendezvous/traffic/scotland-v1.json', '/rendezvous/traffic/wales-v1.json'], 'Exactly the two shared files')
+  for (const c of traffic) {
+    assert.equal(c.method, 'GET')
+    assert.equal(c.body, '', 'No body')
+    const { host: h, ...fixed } = c.headers
+    assert.deepEqual(fixed, { 'user-agent': 'Navigate', connection: 'Keep-Alive', 'accept-encoding': 'gzip' }, 'Only fixed headers are sent')
+  }
+  const tagged = await cards()
+  tagged.forEach((text, i) => assert.ok(text.startsWith(plain[i] + ', '), 'A report changes no time, order or reason: ' + text))
+  assert.match(tagged[0], /, 1 report nearby$/)
+  assert.match(tagged[1], /, No reports nearby$/)
+  await scrolled(containing('Bute Street: lane closed for resurfacing'), "the chosen route's report")
+  await scrolled((n) => /^Roadworks · [\d.]+ k?m along/.test(n.text ?? ''), 'its label and distance along')
+  await shot('3-routes-traffic')
+  await toTop()
+  // Checking again in the same visit asks nothing; the second route lists no reports.
+  await tap(await scrolled(withText('Check again'), 'Check again'))
+  await toTop()
+  await waitFor((n) => n.checkable === 'true' && /1 report nearby$/.test(n.text ?? ''), 'the chips after checking again')
+  assert.ok(!(await screen()).some((n) => n['resource-id'] === 'android:id/alertTitle'), 'Asked once a visit')
+  assert.equal(calls.length, beforeTraffic + 4, 'Four traffic requests in all, and nothing else')
+  pass('traffic: refusing sends nothing; after consent exactly the two shared files are fetched, with no body and fixed headers; chips and the chosen route reports appear, and no time, order or reason changes')
+
+  // Saving is asked about every time. Refusing writes nothing and sends nothing;
+  // a save lands in the app's no-backup folder, and saving again says what it replaces.
+  // The destination was typed as coordinates, so that is its name.
+  const dest = '51.46430, -3.16310'
+  const beforeSave = calls.length
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent')
+  assert.ok(!(await screen()).some(withText('Replaces')), 'Nothing is replaced when nothing is saved')
+  await shot('3-consent-save')
+  await tap(await waitFor(isNo, 'Not now'))
+  await sleep(800)
+  assert.equal(await savedFile(), null, 'Refusing the save writes nothing')
+  assert.deepEqual(await listed('no_backup'), [], 'No file at all in the no-backup folder')
+  assert.equal(calls.length, beforeSave, 'Refusing the save sends nothing')
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline, again'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent, asked again')
+  assert.equal(await savedFile(), null, 'Nothing is written while the question is open')
+  await tap(await waitFor(isYes, 'Save'))
+  await waitFor(containing('Saved on this device. Open it from the start screen'), 'the saved status')
+  const file = await savedFile()
+  assert.ok(file, 'The saved route is in the no-backup folder, and only there')
+  const kept = JSON.parse(file)
+  assert.equal(JSON.parse(kept.journey).name, `${dest}`, 'The file holds the chosen route, with its name')
+  assert.ok(Number.isFinite(kept.savedAt))
+  assert.deepEqual(await listed('no_backup'), ['saved-journey.json'], 'The route is in the no-backup folder, and only it')
+  assert.ok(!(await listed('files')).includes('saved-journey.json'), 'Not in the backed-up files folder')
+  assert.equal(calls.length, beforeSave, 'Saving sends nothing')
+  await tap(await waitFor(withText('Save for offline'), 'Save for offline, a third time'))
+  await waitFor(dialogTitled('Save for offline use'), 'the save consent, asked every time')
+  await waitFor(withText('Replaces'), 'the Replaces fact')
+  await waitFor(withText(`Your saved route to ${dest}`), 'what it replaces')
+  await shot('3-consent-save-replaces')
+  await tap(await waitFor(isNo, 'Not now, keeping the saved route'))
+  pass('saving asks every time; refusing writes and sends nothing; the file lands in no_backup; a second save names what it replaces')
+
+  // Guidance asks for consent, then for location, and follows the drive.
+  await tap(await waitFor(withText('Start'), 'Start'))
+  await waitFor(withText('Follow with your location'), 'the guidance consent')
+  await tap(await waitFor(isYes, 'Continue'))
+  await tap(await waitFor((n) => /permission_allow_foreground_only_button|permission_allow_one_time_button/.test(n['resource-id'] ?? ''), 'the location permission prompt'))
+  // Refuse notifications this time: guidance must then pause out of sight.
+  await tap(await waitFor((n) => /permission_deny_button$/.test(n['resource-id'] ?? ''), 'the notification permission prompt'))
+  await waitFor(containing('Waiting for your position'), 'the guidance screen')
+  const track = prepareTrack(bayDrives().paths[0])
+  const fix = async ([lat, lon]) => {
+    await adb('emu', 'geo', 'fix', String(lon), String(lat))
+    await sleep(1100)
+  }
+  // The first turn is about 270 m along; then the roundabout.
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(startsWith('Turn right onto Westgate Street'), 'the turn onto Westgate Street')
+  await waitFor((n) => /^\d+ m$/.test(n.text ?? ''), 'the distance to the turn')
+  await waitFor(containing(' left'), 'the remaining distance')
+  await shot('4-guidance')
+  // Rebuilding the screen mid-guidance must neither lose the guidance nor
+  // leave location tied to the old screen.
+  await night(true)
+  await waitFor(startsWith('Turn right onto Westgate Street'), 'the guidance after switching to dark mode')
+  await shot('4-guidance-dark')
+  for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
+  await waitFor(startsWith('Enter the roundabout'), 'the roundabout on the rebuilt screen')
+  await night(false)
+  await waitFor(startsWith('Enter the roundabout'), 'the guidance after switching back')
+  const following = await registrations()
+  assert.deepEqual(following.providers, ['gps'], 'Satellite positioning only')
+  assert.equal(following.open.length, 1, 'One location request while following, across screen rebuilds')
+  pass('guidance follows positions and names the next turn, through screen rebuilds')
+  // Without notifications, leaving the app pauses location; returning resumes it.
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(1500)
+  assert.deepEqual((await registrations()).open, [], 'No location out of sight without the notification')
+  assert.equal(await notified(), null, 'No notification without permission')
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(startsWith('Enter the roundabout'), 'the guidance on returning')
+  assert.equal((await registrations()).open.length, 1, 'Location resumes on returning')
+  pass('without notifications, leaving the app pauses location, and returning resumes guidance')
+  // Paused guidance does not outlive a long absence (8 seconds in the check's
+  // build): it ends, rather than taking location again, and consent is asked afresh.
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(9500)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(containing('Guidance ended after a long time away'), 'paused guidance ending after a long absence')
+  assert.deepEqual((await registrations()).open, [], 'No location after a long absence')
+  await tap(await waitFor(withText('Start'), 'Start after the absence'))
+  await tap(await waitFor(isYes, 'Continue, asked again'))
+  await waitFor(withText('Stop'), 'guidance again')
+  assert.equal((await registrations()).open.length, 1, 'Following again')
+  pass('paused guidance ends after a long absence, and consent is asked again')
+
+  // Off route, a new route is offered and asked about every time. Refusing
+  // sends nothing; a failure keeps guidance and location running; the answer
+  // replaces the route, starting from the last position.
+  const before = calls.length
+  const [lat0, lon0] = track.pointAt(420)
+  const away = Array.from({ length: 6 }, (_, k) => [lat0, lon0 + (250 + k * 10) / 69000])
+  for (const p of away) await fix(p)
+  await waitFor(withText('Off route'), 'off route')
+  const offer = withText('New route from here')
+  await tap(await waitFor(offer, 'the new-route button'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent')
+  await tap(await waitFor(isNo, 'Not now'))
+  await sleep(1000)
+  assert.equal(calls.length, before, 'Following, going off route and refusing a new route send nothing')
+  reroutes.fail = true
+  await tap(await waitFor(offer, 'the new-route button again'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent, asked again')
+  await tap(await waitFor(isYes, 'Find new route'))
+  await waitFor(containing('No new route'), 'the failed new route')
+  await fix(away.at(-1))
+  await waitFor(containing('No new route'), 'the failure, still shown after the next position')
+  assert.equal((await registrations()).open.length, 1, 'Location keeps running after a failed new route')
+  reroutes.fail = false
+  await tap(await waitFor(offer, 'the new-route button after the failure'))
+  await waitFor(dialogTitled('New route from here'), 'the new-route consent, asked every time')
+  await tap(await waitFor(isYes, 'Find new route again'))
+  await waitFor(containing('New route ready'), 'the new route')
+  await waitFor(startsWith('Head west to rejoin Bute Street'), "the new route's first instruction")
+  assert.equal(calls.length, before + 2, 'Two new-route requests, both after consent')
+  const asked = JSON.parse(calls.at(-1).body)
+  assert.equal(asked.locations.length, 2)
+  assert.deepEqual(Object.keys(asked.locations[0]).sort(), ['lat', 'lon'], 'The start carries only its two numbers')
+  assert.ok(Math.abs(asked.locations[0].lat - away.at(-1)[0]) < 1e-5 && Math.abs(asked.locations[0].lon - away.at(-1)[1]) < 1e-5, 'The new route starts from the last position')
+  const end = bayDrives().paths[0].at(-1)
+  assert.ok(Math.abs(asked.locations[1].lat - end[0]) < 1e-6 && Math.abs(asked.locations[1].lon - end[1]) < 1e-6, "The new route ends at the route's end")
+  assert.equal(asked.costing, 'auto', 'By the same mode')
+  assert.equal(asked.alternates, undefined, 'One new route, with no alternatives asked for')
+  assert.equal((await registrations()).open.length, 1, 'The same location request carries on')
+  pass('off route, a new route is asked about every time; refusing sends nothing, and the new route starts from the last position')
+
+  const fresh = prepareTrack(reroutes.made.path)
+  for (let m = 0; m <= fresh.lengthMetres; m += 60) await fix(fresh.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(reroutes.made.path.at(-1))
+  await waitFor(withText('Arrived'), 'arrival')
+  await waitFor(withText('Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'), 'the arrival line')
+  await shot('5-arrived')
+  await waitFor(containing('Location stopped'), 'location stopping on arrival')
+  assert.deepEqual((await registrations()).open, [], 'The location request is removed on arrival')
+  // A rebuild after arrival must not start location again.
+  await night(true)
+  await waitFor(withText('Arrived'), 'arrival after switching to dark mode')
+  await night(false)
+  await waitFor(withText('Arrived'), 'arrival after switching back')
+  const after = await registrations()
+  assert.deepEqual(after.open, [], 'No location request after arrival, through screen rebuilds')
+  assert.deepEqual(after.providers, ['gps'], 'Satellite positioning only')
+  pass('arrival stops location, and a screen rebuild does not start it again')
+
+  // After arrival the button reads Done; it returns to the routes. Starting again
+  // in the same visit asks nothing, and Stop then reads as before.
+  assert.equal((await screen()).some(withText('Stop')), false, 'No Stop after arrival')
+  await tap(await waitFor(withText('Done'), 'Done'))
+  await waitFor(containing('You arrived. Location is off.'), 'the arrival message')
+  await tap(await waitFor(withText('Start'), 'Start after Done'))
+  await tap(await waitFor(withText('Stop'), 'Stop'))
+  await waitFor(containing('Guidance stopped. Location is off.'), 'the stopped message')
+
+  // With notifications allowed, guidance carries on out of sight, and the
+  // notification follows the next turn.
+  await adb('shell', 'pm', 'grant', PACKAGE, 'android.permission.POST_NOTIFICATIONS')
+  await tap(await waitFor(withText('Start'), 'Start again'))
+  await waitFor(withText('Stop'), 'guidance without asking again in the same visit')
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(startsWith('Turn right onto Westgate Street'), 'guidance from the start again')
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  const leftAt = Date.now()
+  await sleep(1500)
+  assert.equal((await registrations()).open.length, 1, 'Location carries on out of sight')
+  assert.match(await notified() ?? '', /Westgate Street/, 'The notification names the next turn')
+  for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
+  await sleep(1000)
+  assert.match(await notified() ?? '', /Bute Street/, 'The notification follows the drive out of sight')
+  pass('with notifications allowed, guidance carries on out of sight and the notification names the next turn')
+
+  // Guiding out of sight is not an absence: past the idle limit (8 seconds in
+  // the check's build), the notification opens guidance still running, with
+  // no new consent.
+  await sleep(Math.max(0, 9500 - (Date.now() - leftAt)))
+  await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+  await shot('6-notification')
+  await tap(await waitFor((n) => n.package === 'com.android.systemui' && /Bute Street/.test(n.text ?? ''), 'the notification'))
+  await waitFor(startsWith('Enter the roundabout'), 'guidance on opening the notification')
+  assert.equal((await registrations()).open.length, 1, 'Still one location request')
+  assert.ok(!(await screen()).some((n) => n.text === 'Follow with your location'), 'No consent asked again')
+  pass('guiding out of sight past the idle limit is not an absence: the notification opens guidance still running')
+
+  // Arrival out of sight ends location and takes the notification away.
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(1000)
+  for (let m = 360; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(bayDrives().paths[0].at(-1))
+  await sleep(1500)
+  assert.deepEqual((await registrations()).open, [], 'Arrival out of sight ends location')
+  assert.equal(await notified(), null, 'Arrival takes the notification away')
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(withText('Arrived'), 'the arrival, on returning')
+  pass('arrival out of sight ends location and takes the notification away')
+  await tap(await waitFor(withText('Done'), 'Done after arriving out of sight'))
+
+  // The notification's Stop ends guidance and location.
+  await fix(track.pointAt(0))
+  await tap(await waitFor(withText('Start'), 'Start once more'))
+  await waitFor(withText('Stop'), 'guidance once more')
+  await fix(track.pointAt(30))
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(1500)
+  assert.equal((await registrations()).open.length, 1, 'Following once more, out of sight')
+  await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true', 'the notification Stop'))
+  await sleep(1500)
+  await adb('shell', 'cmd', 'statusbar', 'collapse')
+  assert.deepEqual((await registrations()).open, [], 'Stop in the notification ends location')
+  assert.equal(await notified(), null, 'The notification goes with guidance')
+  pass('the notification Stop ends guidance and location')
+
+  // A long absence starts a new visit, so consent is asked afresh. The
+  // check's build counts 8 seconds as long, from when guidance ended.
+  await sleep(9500)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(containing('Guidance stopped. Location is off.'), 'the routes after the notification Stop')
+  assert.deepEqual((await registrations()).open, [], 'No location after a long absence')
+  await tap(await waitFor(withText('Start'), 'Start after the absence'))
+  await waitFor(withText('Follow with your location'), 'consent asked again')
+  await tap(await waitFor((n) => n.text?.toLowerCase() === 'not now', 'Not now'))
+  await waitFor(containing('Location not used'), 'the refusal')
+  assert.deepEqual((await registrations()).open, [], 'Refusing takes no location')
+  pass('a long absence asks for consent again')
+
+  // A start from the device's position is named with its time and refused
+  // once old (10 seconds in the check's build), before anything is sent.
+  await tap(await waitFor(withBack, 'Back'))
+  await tap(await waitFor(withText('Use my location'), 'Use my location'))
+  await tap(await waitFor(isYes, 'Continue for location'))
+  await sleep(1000)
+  await fix([castle.lat, castle.lon])
+  await waitFor((n) => n.class === 'android.widget.EditText' && /^Your location at \d\d:\d\d$/.test(n.text ?? ''), 'the start from the device')
+  assert.deepEqual((await registrations()).open, [], 'One position taken, then location stopped')
+  await sleep(10_500)
+  await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
+  await waitFor(containing('is out of date'), 'the old start refused')
+  pass('a start from the device names its time and is refused once old')
+  assert.deepEqual(service_calls().map((c) => c.path).sort(), [
+    ...Array(2).fill('/rendezvous/traffic/scotland-v1.json'),
+    ...Array(2).fill('/rendezvous/traffic/wales-v1.json'),
+    ...Array(3).fill('/rendezvous/api/route'),
+  ].sort(), 'Following sent nothing')
+  assert.deepEqual(service_calls().filter((c) => c.path.includes('/traffic/')).map((c) => c.method + c.body), Array(4).fill('GET'), 'The report files were fetched with GET and no body')
+  assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
+  pass('following sent nothing; the only requests were the routes, the two new routes asked for, and the two shared report files twice')
+
+  // The saved route, on a cold start in airplane mode with the service unreachable: the app
+  // reads the device's own connection record, says it is offline, asks nothing of the network,
+  // the route opens, Start guides it, and Delete asks first.
+  await adb('reverse', '--remove', 'tcp:' + port)
+  // Airplane mode can leave the emulator's Wi-Fi up, so Wi-Fi and data go off too, and the step
+  // waits until the system has no default network before the app starts.
+  airplane = { wifi: (await adb('shell', 'settings', 'get', 'global', 'wifi_on')).trim(), data: (await adb('shell', 'settings', 'get', 'global', 'mobile_data')).trim() }
+  await adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'enable')
+  await adb('shell', 'svc', 'wifi', 'disable')
+  await adb('shell', 'svc', 'data', 'disable')
+  for (const end = Date.now() + 20000; !/Active default network: none/.test(await adb('shell', 'dumpsys', 'connectivity')); await sleep(500))
+    if (Date.now() > end) throw Error('The emulator still has a network in airplane mode')
+  const offlineCalls = calls.length
+  await adb('shell', 'am', 'force-stop', PACKAGE)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(withText('Find routes'), 'the plan screen after a cold start')
+  await waitFor(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line, from the device\'s own connection record')
+  await scrolled(withText('Saved route'), 'the saved route card')
+  await scrolled(containing(`${dest}`), 'the saved route name')
+  await scrolled((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open')
+  await shot('7-plan-saved')
+  assert.equal(calls.length, offlineCalls, 'Launching with a saved route asks nothing of the network')
+  await tap(await waitFor((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open'))
+  await waitFor(withText(`Saved route to ${dest}`), 'the saved route opened')
+  await waitFor(withText('Saved on this device'), 'the saved card')
+  assert.ok(!(await screen()).some(withText('Save for offline')), 'A saved route is not saved again')
+  await shot('7-routes-saved')
+  await tap(await waitFor(withText('Start'), 'Start on the saved route'))
+  await waitFor(withText('Follow with your location'), 'the guidance consent, asked in the new visit')
+  await tap(await waitFor(isYes, 'Start guidance'))
+  await waitFor(containing('Waiting for your position'), 'guidance on the saved route')
+  for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  await waitFor(startsWith('Turn right onto Westgate Street'), 'the saved route followed offline')
+  await tap(await waitFor(withText('Stop'), 'Stop'))
+  await waitFor(containing('Guidance stopped. Location is off.'), 'back on the saved route')
+  assert.equal(calls.length, offlineCalls, 'Opening and following the saved route sent nothing')
+  pass('in airplane mode a saved route is offered on a cold start, opens with the service unreachable, and Start guides it')
+  // A long absence after arriving on the saved route returns to it, not to the plan with the route still open.
+  await tap(await waitFor(withText('Start'), 'Start on the saved route again'))
+  await waitFor(withText('Stop'), 'guidance on the saved route again')
+  for (let m = 0; m <= track.lengthMetres; m += 60) await fix(track.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(track.pointAt(track.lengthMetres))
+  await waitFor(withText('Arrived'), 'arrival on the saved route')
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+  await sleep(9500)
+  await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+  await waitFor(withText(`Saved route to ${dest}`), 'the saved route after a long absence')
+  assert.ok(!(await screen()).some(withText('Find routes')), 'The plan screen is not shown with the saved route open')
+  assert.deepEqual((await registrations()).open, [], 'No location after arrival and a long absence')
+  assert.equal(calls.length, offlineCalls, 'Guiding the saved route to arrival sent nothing')
+  pass('after arriving on the saved route, a long absence returns to it')
+  await tap(await waitFor(withBack, 'Back'))
+  await tap(await scrolled((n) => n['content-desc'] === 'Delete saved route', 'Delete'))
+  await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation')
+  await waitFor(withText(`The route to ${dest} is removed from this device.`), 'what Delete removes')
+  await shot('7-delete-confirm')
+  await tap(await waitFor((n) => n['resource-id'] === 'android:id/button2' && n.text?.toLowerCase() === 'cancel', 'Cancel'))
+  await sleep(600)
+  assert.ok(await savedFile(), 'Cancel keeps the file')
+  await tap(await scrolled((n) => n['content-desc'] === 'Delete saved route', 'Delete, again'))
+  await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation, again')
+  await tap(await waitFor((n) => n['resource-id'] === 'android:id/button1' && n.text?.toLowerCase() === 'delete', 'Delete'))
+  await scrolled(containing('Saved route deleted from this device.'), 'the deletion status')
+  assert.equal(await savedFile(), null, 'Delete removes the file')
+  assert.deepEqual(await listed('no_backup'), [], 'Nothing is left in the no-backup folder')
+  assert.ok(!(await screen()).some(withText('Saved route')), 'The card is gone')
+  assert.equal(calls.length, offlineCalls, 'Deleting sends nothing')
+  pass('Delete asks first: Cancel keeps the file, Delete removes it')
+  await online(airplane)
+  airplane = null
+  await adb('reverse', 'tcp:' + port, 'tcp:' + port)
+  if (gallery) await runGallery()
+  console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
+} finally {
+  if (airplane) await online(airplane).catch(() => {})
+  await adb('shell', 'cmd', 'uimode', 'night', wasNight).catch(() => {})
+  if (wasLocation === 'false') await adb('shell', 'cmd', 'location', 'set-location-enabled', 'false').catch(() => {})
+  await adb('uninstall', PACKAGE).catch(() => {})
+  await adb('reverse', '--remove', 'tcp:' + port).catch(() => {})
+  server.close()
+}

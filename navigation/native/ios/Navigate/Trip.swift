@@ -1,0 +1,342 @@
+import Foundation
+import Network
+
+/** The visit's time rules, from build settings so the UI test can use seconds. */
+enum Limits {
+    private static func seconds(_ key: String, _ fallback: TimeInterval) -> TimeInterval {
+        (Bundle.main.object(forInfoDictionaryKey: key) as? String).flatMap(TimeInterval.init) ?? fallback
+    }
+
+    /// A start from the device's position is refused after this long.
+    static let staleStart = seconds("NavigationStaleStart", 5 * 60)
+    /// After this long in the background, the next return starts a new visit.
+    static let idleVisit = seconds("NavigationIdleVisit", 30 * 60)
+}
+
+/** A chosen start or destination; `at` is when a location fix gave it. */
+struct Place {
+    let name: String
+    let lat: Double
+    let lon: Double
+    var at: Date? = nil
+}
+
+/// The report files fetched for the open routes, and how they were last judged.
+final class Traffic {
+    let held: [ReportSource: Held]
+    var judged: Judged?
+    init(_ held: [ReportSource: Held]) { self.held = held }
+}
+
+/**
+ * What one visit holds, for the life of the process only. The one thing
+ * written to storage is a route the person chose to save (see `Saved`), and
+ * a refusal is never remembered as consent.
+ */
+final class Trip {
+    /// Core work that may take a moment runs here, in turn; screens update on the main queue.
+    let work = DispatchQueue(label: "navigate.work", qos: .userInitiated)
+    var to: Place?
+    var from: Place?
+    /// The destination and travel mode the current routes were requested for.
+    var planTo: Place?
+    var planFrom: Place?
+    var planMode = "drive"
+    var mode = "drive"
+    var avoid: [String] = []
+    var towns: NavCore.Towns?
+    var plan: NavCore.Plan?
+    var summary: [[String: Any]] = []
+    var selected = 0
+    var session: NavCore.Guide?
+    var info: [String: Any] = [:]
+    let locator = Locator()
+    lazy var voice = Voice()
+    var voiceOn = false
+    var allowed = Set<String>()
+    /// The saved route, read at launch and after each save or delete; nil when there is none.
+    var saved: Saved.Journey?
+    /// Set when a saved file was there but could not be read, so the card says so once.
+    var savedLost = false
+    /// The saved route open in saved mode on Routes, with the core's details of it; there is no plan then.
+    var opened: Saved.Journey?
+    var openedInfo: [String: Any] = [:]
+    /// Whether the device reported no connection at launch. It is never found out by sending a request.
+    var offline = false
+    /// Posted when the saved route, or what the device says of its connection, changes.
+    static let savedChanged = Notification.Name("navigate.saved")
+    /// Traffic reports for the open routes; nil until checked. Never kept past them.
+    var traffic: Traffic?
+    static let trafficPrompt = "Optional. Official reports for Wales and road works in Scotland."
+    var trafficNote = Trip.trafficPrompt
+    var trafficBusy = false
+    /// Posted when the traffic shown changes.
+    static let trafficChanged = Notification.Name("navigate.traffic")
+    private var trafficRound = 0
+    private var rejudge: DispatchWorkItem?
+    /// The time reports are judged at, in milliseconds. Only the gallery pins it, so a shot never goes stale.
+    var pinned: Double?
+    func now() -> Double { pinned ?? Date().timeIntervalSince1970 * 1000 }
+    private var monitor: NWPathMonitor?
+    private var leftAt: Date?
+    /// Guidance is following the position, in the foreground or the background.
+    var following = false
+
+    /// The app went to the background: screens stop location.
+    func left() {
+        leftAt = Date()
+        NotificationCenter.default.post(name: Trip.paused, object: self)
+    }
+
+    /**
+     * The app came back. After a long absence the visit ends first: consent
+     * is asked again, a location start is dropped and guidance stops, so
+     * nothing resumes location without consent. Then screens may resume.
+     */
+    func returned() {
+        // Time spent guiding in the background is not an absence; guidance
+        // whose location was turned off meanwhile is not guiding.
+        if following, locator.watching { leftAt = nil }
+        if let leftAt, Date().timeIntervalSince(leftAt) > Limits.idleVisit {
+            allowed.removeAll()
+            if from?.at != nil { from = nil }
+            stopGuidance()
+            NotificationCenter.default.post(name: Trip.expired, object: self)
+        }
+        leftAt = nil
+        NotificationCenter.default.post(name: Trip.resumed, object: self)
+    }
+
+    /// Guidance that ends while the app is away starts the clock on a new visit from then.
+    func endedAway() {
+        if leftAt != nil { leftAt = Date() }
+    }
+
+    static let paused = Notification.Name("navigate.paused")
+    static let resumed = Notification.Name("navigate.resumed")
+    static let expired = Notification.Name("navigate.expired")
+
+    /// The town directory shipped with the app, indexed on first use. Called on `work`.
+    func directory() throws -> NavCore.Towns {
+        if let towns { return towns }
+        guard let url = Bundle.main.url(forResource: "cities.json", withExtension: "gz") else { throw Service.Failed(message: "The town list is missing.") }
+        let data = try gunzip(Data(contentsOf: url), limit: 32 << 20)
+        let made = try NavCore.towns(rows: String(decoding: data, as: UTF8.self))
+        towns = made
+        return made
+    }
+
+    init() {
+        refreshSaved()
+        #if DEBUG
+        // The gallery sets the connection itself, so an answer from the system must not undo it.
+        if UserDefaults.standard.string(forKey: "NavGallery") != nil { return }
+        #endif
+        // The system's own record of the connection, read once at launch: it answers without a request.
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self, self.monitor != nil else { return }
+                self.monitor?.cancel()
+                self.monitor = nil
+                self.offline = path.status != .satisfied
+                self.refreshSaved()
+            }
+        }
+        self.monitor = monitor
+        monitor.start(queue: DispatchQueue(label: "navigate.path"))
+    }
+
+    /// Read the saved route again. A file that no longer reads is removed, and said so once.
+    func refreshSaved() {
+        saved = Saved.read()
+        savedLost = saved == nil && Saved.exists()
+        if savedLost { try? Saved.forget() }
+        NotificationCenter.default.post(name: Trip.savedChanged, object: self)
+    }
+
+    /// Open the saved route in saved mode; false when it is gone or no longer reads.
+    func openSaved() -> Bool {
+        guard let now = Saved.read(), let guide = try? NavCore.guide(journey: now.journey) else {
+            refreshSaved()
+            return false
+        }
+        defer { guide.close() }
+        guard let details = (try? parsed(guide.info())) as? [String: Any] else {
+            refreshSaved()
+            return false
+        }
+        closePlan()
+        opened = now
+        openedInfo = details
+        planTo = nil
+        planFrom = nil
+        planMode = now.mode
+        summary = []
+        selected = 0
+        return true
+    }
+
+    // MARK: Traffic reports
+
+    /// Forget the reports and anything still on its way. Called before the plan they were matched to is closed.
+    func clearTraffic(note: String = Trip.trafficPrompt) {
+        trafficRound += 1
+        rejudge?.cancel()
+        rejudge = nil
+        traffic = nil
+        trafficNote = note
+        trafficBusy = false
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    /// Say something under the traffic section, without touching the reports.
+    func noteTraffic(_ text: String) {
+        trafficNote = text
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    /// Download the two shared files, each on its own so one failing never hides the other, then match them
+    /// to the routes on this device. Called only after consent; nothing about the routes is sent.
+    func checkTraffic() {
+        guard let asked = plan else { return }
+        trafficRound += 1
+        let round = trafficRound
+        rejudge?.cancel()
+        trafficBusy = true
+        trafficNote = "Checking…"
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+        Task { @MainActor [self] in
+            let got = await Task.detached { () async -> [Result<String, Error>] in
+                var out: [Result<String, Error>] = []
+                for source in reportSources {
+                    do { out.append(.success(String(decoding: try await Service.request(source.file, limit: source.limit, timeout: 15), as: UTF8.self))) }
+                    catch { out.append(.failure(error)) }
+                }
+                return out
+            }.value
+            // Answers for routes that have gone, or a newer check, are dropped.
+            guard round == trafficRound, plan === asked else { return }
+            var held: [ReportSource: Held] = [:]
+            for (source, result) in zip(reportSources, got) {
+                switch result {
+                case let .success(text): held[source] = Held(bytes: text)
+                case let .failure(error): held[source] = Held(error: "\(source.label) unavailable: \(error.localizedDescription)")
+                }
+            }
+            traffic = Traffic(held)
+            trafficBusy = false
+            judgeTraffic()
+        }
+    }
+
+    /// Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download.
+    func judgeTraffic() {
+        guard let held = traffic, let plan else { return }
+        rejudge?.cancel()
+        rejudge = nil
+        let at = now()
+        let judged = judge(plan, held.held, count: summary.count, now: at)
+        held.judged = judged
+        trafficNote = judged.note
+        if judged.due.isFinite, pinned == nil {
+            let item = DispatchWorkItem { [weak self] in self?.judgeTraffic() }
+            rejudge = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, (judged.due - at) / 1000) + 0.05, execute: item)
+        }
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    #if DEBUG
+    /// Gallery: reports from fixture bytes, judged at `at`.
+    func galleryTraffic(wales: String, scotland: String, at: Double) {
+        pinned = at
+        traffic = Traffic([reportSources[0]: Held(bytes: wales), reportSources[1]: Held(bytes: scotland)])
+        judgeTraffic()
+    }
+
+    /// Gallery: judge again at a later time, as the device would when reports have expired.
+    func galleryLater(at: Double) {
+        pinned = at
+        judgeTraffic()
+    }
+    #endif
+
+    func closePlan() {
+        clearTraffic()
+        opened = nil
+        openedInfo = [:]
+        stopGuidance()
+        let plan = self.plan
+        self.plan = nil
+        work.async { plan?.close() }
+    }
+
+    /// The route being followed; the last position the core took while
+    /// following, with its time; and whether a new route is being found.
+    var journey: String?
+    var lastFix: (lat: Double, lon: Double, at: Date)?
+    var rerouting = false
+
+    /// The request for a new route from the last position to this route's end,
+    /// by the same mode and avoiding the same roads; nil without a position to
+    /// start from. Asked for every time, and never sent unasked.
+    func rerouteRequest() -> String? {
+        // Only a current position is sent: not one from before a pause.
+        guard following, !rerouting, let here = lastFix, abs(here.at.timeIntervalSinceNow) <= 20, let journey,
+              let made = try? parsed(journey) as? [String: Any],
+              let path = made["path"] as? [[Double]], let end = path.last, end.count >= 2,
+              let mode = made["mode"] as? String, ["drive", "cycle", "walk"].contains(mode) else { return nil }
+        var request = "{\"from\":{\"lat\":\(number(here.lat)),\"lon\":\(number(here.lon))},\"to\":{\"lat\":\(number(end[0])),\"lon\":\(number(end[1]))},\"mode\":\"\(mode)\""
+        let avoid = (made["avoid"] as? [String] ?? []).filter { ["tolls", "motorways", "ferries"].contains($0) }
+        if !avoid.isEmpty { request += ",\"avoid\":[" + avoid.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
+        return request + "}"
+    }
+
+    /// Ask for a new route and, if the guidance that asked is still
+    /// following, follow it in place of the current one with location still
+    /// running. `done` runs on the main queue with the new route's details,
+    /// or the error; it does not run for guidance that has ended.
+    func reroute(_ request: String, done: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard let asked = session, let journey, let name = (try? parsed(journey) as? [String: Any])?["name"] as? String else { return }
+        rerouting = true
+        Task { @MainActor [self] in
+            let outcome = await Task.detached { try await Trip.newRoute(request, name: name) }.result
+            guard session === asked, following else { return }
+            rerouting = false
+            do {
+                let next = try outcome.get()
+                let made = try NavCore.guide(journey: next)
+                let details = try parsed(made.info()) as? [String: Any] ?? [:]
+                session = made
+                info = details
+                self.journey = next
+                asked.close()
+                done(.success(details))
+            } catch { done(.failure(error)) }
+        }
+    }
+
+    /// Ask the service for `request` and return its fastest route as a journey named `name`.
+    static func newRoute(_ request: String, name: String) async throws -> String {
+        let body = NavCore.routeRequest(request)
+        _ = try parsed(body)
+        let bytes = try await Service.request("api/route", body: body, limit: 16 << 20, timeout: 30)
+        let plan = try NavCore.plan(request: request, response: String(decoding: bytes, as: UTF8.self))
+        defer { plan.close() }
+        return try plan.journey(0, name: name)
+    }
+
+    func stopGuidance() {
+        following = false
+        journey = nil
+        lastFix = nil
+        rerouting = false
+        locator.stop()
+        locator.background(false)
+        let session = self.session
+        self.session = nil
+        session?.close()
+        if voiceOn { voice.stop() }
+    }
+}

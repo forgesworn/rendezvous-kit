@@ -29,9 +29,30 @@ jobs:
       - run: cargo test --manifest-path map-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path footpath-kit/rust/Cargo.toml --locked
       - run: cargo test --manifest-path itinerary-kit/rust/Cargo.toml --locked
+      - run: cargo test --manifest-path traffic-kit/rust/Cargo.toml --locked
+      - run: cargo test --manifest-path navigation/core/Cargo.toml --locked
+      - name: Check the Welsh and Scottish traffic importers
+        working-directory: server
+        run: python3 -m unittest traffic_test scotland_test
+      - name: Check the navigation core against the planner
+        run: |
+          node navigation/scripts/conformance.mjs
+          node navigation/scripts/mutate.mjs
+          node navigation/scripts/scotland-contract.mjs
+          rustup target add wasm32-unknown-unknown
+          node navigation/scripts/build.mjs --wasm
+          node navigation/scripts/conformance.mjs
+          git checkout -- navigation/web/core.wasm
+          node traffic-kit/build.mjs
+          node traffic-kit/test.mjs
+          git checkout -- traffic-kit/traffic.wasm
+      - name: Check the navigation core's C and JVM bindings
+        run: node navigation/scripts/native.mjs c jvm
       - run: npm run pack:standalone
       - name: Check the playground on desktop and mobile
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright@1.65.0
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" npm run check:browser
+      - name: Check the navigation app journey and privacy contract
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" node navigation/scripts/e2e.mjs

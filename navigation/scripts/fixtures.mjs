@@ -1,0 +1,156 @@
+// Synthetic router responses and traffic snapshots around public Cardiff
+// landmarks. Shapes are drawn by hand, not taken from any person's journey.
+import { encodeLine } from '../../scripts/route-fixture.mjs'
+
+const rad = Math.PI / 180
+export function metres(a, b) {
+  const dLat = (b[0] - a[0]) * rad
+  const dLon = (b[1] - a[1]) * rad
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2
+  return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)))
+}
+
+/** Densify corners every ~25 m and record where each corner lands. */
+function densify(corners) {
+  const path = [corners[0]]
+  const at = [0]
+  for (let i = 1; i < corners.length; i++) {
+    const [a, b] = [corners[i - 1], corners[i]]
+    const n = Math.max(1, Math.round(metres(a, b) / 25))
+    for (let k = 1; k <= n; k++) path.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n])
+    at.push(path.length - 1)
+  }
+  return { path, at }
+}
+
+/**
+ * A Valhalla trip over `corners`, with one manoeuvre per corner.
+ * `turns[i]` describes the manoeuvre at corner i (the last is arrival).
+ */
+export function trip(corners, turns, { speed = 8, toll = false, motorway = false } = {}) {
+  const { path, at } = densify(corners)
+  const length = (from, to) => {
+    let m = 0
+    for (let i = from; i < to; i++) m += metres(path[i], path[i + 1])
+    return m
+  }
+  const maneuvers = turns.map((turn, i) => {
+    const end = i + 1 < at.length ? at[i + 1] : at[i]
+    const m = i + 1 < at.length ? length(at[i], end) : 0
+    return {
+      type: turn.type,
+      instruction: turn.text,
+      verbal_pre_transition_instruction: turn.speech ?? turn.text,
+      ...(turn.street ? { street_names: [turn.street] } : {}),
+      ...(turn.exit ? { roundabout_exit_count: turn.exit } : {}),
+      ...(turn.towards ? { sign: { exit_toward_elements: [{ text: turn.towards }] } } : {}),
+      ...(toll && i === 1 ? { toll: true } : {}),
+      ...(motorway && i === 1 ? { highway: true } : {}),
+      length: m / 1000,
+      time: m / speed,
+      begin_shape_index: at[i],
+      end_shape_index: end,
+    }
+  })
+  const total = length(0, path.length - 1)
+  return {
+    path,
+    trip: {
+      summary: { time: total / speed, length: total / 1000, has_toll: toll, has_highway: motorway, has_ferry: false },
+      legs: [{ shape: encodeLine(path.map(([lat, lon]) => ({ lat, lon }))), maneuvers }],
+    },
+  }
+}
+
+export const castle = { name: 'Cardiff Castle', lat: 51.4822, lon: -3.1812 }
+export const senedd = { name: 'Senedd, Cardiff Bay', lat: 51.4643, lon: -3.1631 }
+
+/** Two drives from Cardiff Castle to Cardiff Bay. */
+export function bayDrives() {
+  const a = trip(
+    [
+      [51.4821, -3.1811],
+      [51.4801, -3.1789],
+      [51.476, -3.17],
+      [51.47, -3.168],
+      [51.4651, -3.1641],
+      [51.4643, -3.1632],
+    ],
+    [
+      { type: 2, text: 'Drive south-east on Castle Street.', street: 'Castle Street' },
+      { type: 10, text: 'Turn right onto Westgate Street.', street: 'Westgate Street' },
+      { type: 26, text: 'Enter the roundabout and take the 2nd exit onto Bute Street.', street: 'Bute Street', exit: 2, towards: 'Cardiff Bay' },
+      { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+      { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+  )
+  const b = trip(
+    [
+      [51.4821, -3.1811],
+      [51.4801, -3.1789],
+      [51.481, -3.165],
+      [51.472, -3.158],
+      [51.466, -3.158],
+      [51.4643, -3.1632],
+    ],
+    [
+      { type: 2, text: 'Drive south-east on Castle Street.', street: 'Castle Street' },
+      { type: 15, text: 'Turn left onto Queen Street.', street: 'Queen Street' },
+      { type: 10, text: 'Turn right onto Lloyd George Avenue.', street: 'Lloyd George Avenue' },
+      { type: 8, text: 'Continue onto Roald Dahl Plass.', street: 'Roald Dahl Plass' },
+      { type: 10, text: 'Turn right onto Pierhead Street.', street: 'Pierhead Street' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+    { speed: 7.2, toll: true },
+  )
+  return { paths: [a.path, b.path], response: { trip: a.trip, alternates: [{ trip: b.trip }] } }
+}
+
+/** A Traffic Wales snapshot with one report beside the first drive. */
+export function bulletin(asOf, reports) {
+  return {
+    version: 1,
+    asOf,
+    credit: 'Traffic Wales © Crown copyright ' + new Date(asOf).getUTCFullYear(),
+    source: 'https://traffic.wales/rss',
+    adapted: true,
+    licence: 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
+    reports: reports ?? [
+      { lat: 51.4735, lon: -3.1692, kind: 'works', title: 'Bute Street: lane closed for resurfacing', times: '14/12/2026 08:00 – 15/12/2026 18:00' },
+      { lat: 52.3, lon: -3.5, kind: 'event', title: 'A470 Rhayader: road closed both ways', times: '' },
+    ],
+  }
+}
+
+/** A Princes Street drive in Edinburgh, west to east, as one Valhalla trip. */
+export function edinburghDrive() {
+  return trip(
+    [[55.9496, -3.2105], [55.9512, -3.2035], [55.9526, -3.1953], [55.9533, -3.1883]],
+    [
+      { type: 2, text: 'Drive east on Princes Street.', street: 'Princes Street' },
+      { type: 8, text: 'Continue on Princes Street.', street: 'Princes Street' },
+      { type: 8, text: 'Continue onto Waterloo Place.', street: 'Waterloo Place' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+  )
+}
+
+/** A daily Scottish road works snapshot in the scotland-v1 shape. */
+export function scottishWorks(asOf, reports) {
+  return {
+    version: 1,
+    asOf,
+    lifetime: 30 * 3600000,
+    interval: 'daily',
+    credit: 'Contains Scottish Road Works Register data, 2026. Public sector information licensed under the Open Government Licence v3.0.',
+    source: 'https://roadworks.scot/publications/scottish-road-works-register-open-data',
+    adapted: true,
+    licence: 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
+    coverage: 'Planned and current road works on Scottish public roads. Not incidents or congestion.',
+    reports: reports ?? [
+      { id: 'EX001-SYNTHETIC/1', lat: 57.1497, lon: -2.0943, kind: 'works', title: 'Union Street, Aberdeen: lane closure', status: 'active', start: asOf - 3600000, end: asOf + 48 * 3600000, geometry: [[[57.1494, -2.0953], [57.1497, -2.0943], [57.1500, -2.0933]]] },
+      { id: 'EX005-SYNTHETIC/1', lat: 57.1478, lon: -2.0981, kind: 'closure', title: 'Bridge Street, Aberdeen: road closed', status: 'planned', start: asOf + 3600000, end: asOf + 8 * 3600000, geometry: [[[57.1475, -2.0985], [57.1478, -2.0981]], [[57.1481, -2.0977]]] },
+    ],
+  }
+}

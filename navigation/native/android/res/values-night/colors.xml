@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="canvas">#0D1B2A</color>
+    <color name="surface">#13263A</color>
+    <color name="ink">#F1F5F9</color>
+    <color name="muted">#B6C3D1</color>
+    <color name="outline">#6F87A0</color>
+    <color name="line">#2B4560</color>
+    <color name="accent">#4CC9F0</color>
+    <color name="on_accent">#04121F</color>
+    <color name="accent_container">#123A4F</color>
+    <color name="danger">#FF8A80</color>
+    <color name="guide_panel">#13263A</color>
+    <color name="guide_canvas">#08121C</color>
+    <color name="guide_text">#F1F5F9</color>
+    <color name="guide_subtle">#B6C3D1</color>
+    <color name="guide_action">#4CC9F0</color>
+    <color name="guide_on_action">#04121F</color>
+    <color name="map_land">#1D3349</color>
+    <color name="map_route">#FFB627</color>
+    <color name="map_route_alt">#6F87A0</color>
+    <color name="map_works">#FFD166</color>
+    <color name="map_event">#FF6B6B</color>
+</resources>

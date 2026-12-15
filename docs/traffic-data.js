@@ -1,37 +1,53 @@
 import { home } from './places.js'
+import { createTraffic } from './traffic-kit/index.js'
 
 const limit = 512 * 1024
-export const lifetime = 20 * 60000
+let kit = null
+let loading = null
 
-/** Reject a whole expired or incomplete snapshot. An empty feed can be genuine. */
+/**
+ * Load Traffic Kit once, which decides whether a snapshot is current and
+ * complete. The page fetches its own copy; tests pass the bytes. Callers
+ * share one load, bounded by its own timeout. Each caller's signal ends only
+ * that caller's wait. A failed load is forgotten, so the next request tries
+ * again.
+ */
+export function loadTraffic(bytes, signal) {
+  if (kit) return Promise.resolve(kit)
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  loading ??= (async () => {
+    let wasm = bytes
+    if (!wasm) {
+      const response = await fetch(new URL('./traffic-kit/traffic.wasm', import.meta.url), {
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000),
+      })
+      if (!response.ok) throw Error('Traffic Kit is unavailable')
+      wasm = new Uint8Array(await response.arrayBuffer())
+    }
+    return (kit = await createTraffic(wasm))
+  })().catch((error) => {
+    loading = null
+    throw error
+  })
+  if (!signal) return loading
+  const shared = loading
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    shared.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
+/**
+ * Reject a whole expired or incomplete snapshot. An empty feed can be
+ * genuine. The result carries `expires` and `near`, the distance reports
+ * are matched within, from Traffic Kit.
+ */
 export function parseBulletin(data, now = Date.now()) {
-  if (
-    data.version !== 1 ||
-    !Number.isSafeInteger(data.asOf) ||
-    data.asOf > now + 120000 ||
-    now - data.asOf >= lifetime ||
-    typeof data.credit !== 'string' ||
-    !/^Traffic Wales © Crown copyright \d{4}$/.test(data.credit) ||
-    !Array.isArray(data.reports) ||
-    data.reports.length > 1000 ||
-    !data.reports.every(
-      ({ lat, lon, kind, title, times }) =>
-        Number.isFinite(lat) &&
-        lat >= 51 &&
-        lat <= 54 &&
-        Number.isFinite(lon) &&
-        lon >= -6 &&
-        lon <= -2 &&
-        (kind === 'event' || kind === 'works') &&
-        typeof title === 'string' &&
-        title.trim() &&
-        title.length <= 500 &&
-        typeof times === 'string' &&
-        times.length <= 40,
-    )
-  )
-    throw Error('No current bulletin')
-  return data
+  if (!kit) throw Error('Traffic Kit is not loaded')
+  return kit.read('wales', data, now)
 }
 
 /** Fetch the same file for every route. Never persist or follow redirects. */
@@ -56,17 +72,19 @@ export async function readBulletin(signal) {
       if (size > limit) throw Error('Large bulletin')
       text += decoder.decode(value, { stream: true })
     }
-    return parseBulletin(JSON.parse(text + decoder.decode()))
+    text += decoder.decode()
+    await loadTraffic(undefined, signal)
+    return parseBulletin(text)
   } finally {
     await reader.cancel()
   }
 }
 
 /** Order reports by progress along the drive, including mid-segment matches. */
-export function alertsNear(track, reports) {
-  return reports
+export function alertsNear(track, bulletin) {
+  return bulletin.reports
     .map((report) => ({ report, ...track.locate(report.lat, report.lon) }))
-    .filter((hit) => hit.offsetMetres <= 500)
+    .filter((hit) => hit.offsetMetres <= bulletin.near)
     .sort((a, b) => a.metres - b.metres)
 }
 

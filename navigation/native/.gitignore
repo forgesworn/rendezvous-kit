@@ -1,0 +1,4 @@
+build/
+apple/.swiftpm/
+ios/Navigate.xcodeproj/xcuserdata/
+ios/Navigate.xcodeproj/project.xcworkspace/xcuserdata/

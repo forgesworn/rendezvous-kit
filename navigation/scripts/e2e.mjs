@@ -1,0 +1,581 @@
+// End-to-end journey against a mocked ForgeSworn service, with the privacy
+// contract written as assertions. Public landmarks and synthetic shapes only.
+//   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [NAV_BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
+import assert from 'node:assert/strict'
+import { gzipSync } from 'node:zlib'
+import { startServer } from './serve.mjs'
+import { bayDrives, bulletin, castle, edinburghDrive, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { prepareTrack } from '../../map-kit/index.js'
+
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const engine = process.env.NAV_BROWSER || 'chromium'
+if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw Error('NAV_BROWSER must be chromium, firefox or webkit, not ' + engine)
+const { response, paths } = bayDrives()
+const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
+
+// The mocked ForgeSworn service. It runs in the local server, so every
+// browser sends it real requests, including through a service worker.
+const calls = []
+const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null }
+const edinburgh = edinburghDrive()
+// Carlisle to Lockerbie: it crosses the border at Gretna, so only part of it is in Scotland.
+const border = trip(
+  [[54.892, -2.932], [54.95, -2.98], [55.0, -3.06], [55.12, -3.35]],
+  [
+    { type: 2, text: 'Drive north on the A7.', street: 'A7' },
+    { type: 8, text: 'Continue on the A74(M).', street: 'A74(M)' },
+    { type: 8, text: 'Continue on the A74(M).', street: 'A74(M)' },
+    { type: 4, text: 'You have arrived at your destination.' },
+  ],
+  { speed: 25, motorway: true },
+)
+async function answer(req, res, path) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const entry = { url: path, method: req.method, body: chunks.length ? Buffer.concat(chunks).toString() : null, referer: req.headers.referer, cookie: req.headers.cookie }
+  calls.push(entry)
+  const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+  if (path === 'api/route' && req.method === 'POST') {
+    const [from] = JSON.parse(entry.body).locations
+    if (from.lat > 55) return json({ trip: edinburgh.trip })
+    if (from.lat > 54.5) return json({ trip: border.trip })
+    // A router snaps a new start to the road; rejoin the first drive.
+    if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+      mock.rerouted = trip(
+        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+        [
+          { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+          { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+          { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+          { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+          { type: 4, text: 'You have arrived at your destination.' },
+        ],
+      )
+      return json({ trip: mock.rerouted.trip })
+    }
+    return json(response)
+  }
+  if (path === 'traffic/wales-v1.json' && req.method === 'GET') return json(mock.traffic())
+  if (path === 'traffic/scotland-v1.json' && req.method === 'GET') return json(mock.scotland())
+  if (path === 'postal/CF.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(pack)
+  entry.unknown = true
+  return res.writeHead(404).end()
+}
+// Requests to any other origin, from every browser context in this check.
+const unexpected = []
+const errors = []
+const watch = (ctx) => {
+  ctx.on('request', (r) => !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
+  ctx.on('page', (p) => {
+    p.on('pageerror', (e) => errors.push(e.message))
+    p.on('console', (m) => m.type() === 'error' && !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(m.text()) && errors.push(m.text()))
+  })
+}
+let unreachable = false
+const server = await startServer({ service: answer, unreachable: () => unreachable })
+
+// Positions every `step` metres along a path, as [lat, lon].
+function along(path, from = 0, to = Infinity, step = 30) {
+  const track = prepareTrack(path)
+  const out = []
+  for (let m = from; m <= Math.min(to, track.lengthMetres); m += step) out.push(track.pointAt(m))
+  return out
+}
+
+// Replace device location and speech before any page script runs.
+function devices({ localVoice = false, wakeLock = true } = {}) {
+  addEventListener('unhandledrejection', (e) => console.error('Unhandled: ' + (e.reason?.stack || e.reason)))
+  const geo = { watches: new Map(), next: 1, cleared: [], starts: 0, single: 0 }
+  window.__geo = geo
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      watchPosition(success, error) {
+        const id = geo.next++
+        geo.watches.set(id, { success, error })
+        geo.starts++
+        return id
+      },
+      clearWatch(id) {
+        geo.watches.delete(id)
+        geo.cleared.push(id)
+      },
+      getCurrentPosition(success, error) {
+        geo.single++
+        if (geo.position) success({ coords: { ...geo.position, accuracy: 5 }, timestamp: Date.now() })
+        else error({ code: 1, message: 'denied' })
+      },
+    },
+  })
+  window.__emit = (points, accuracy = 5, offset = 0) => {
+    let t = Date.now() + offset
+    for (const [lat, lon] of points)
+      for (const w of [...geo.watches.values()]) w.success({ coords: { latitude: lat, longitude: lon, accuracy }, timestamp: t++ * 1 + 0 })
+  }
+  window.__deny = () => {
+    for (const w of [...geo.watches.values()]) w.error({ code: 1, message: 'denied' })
+  }
+  // A screen wake lock that counts what is asked of it.
+  const wake = { requests: 0, released: 0 }
+  window.__wake = wake
+  if (wakeLock)
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: {
+        request: async () => {
+          wake.requests++
+          const lock = new EventTarget()
+          lock.release = async () => {
+            wake.released++
+            lock.dispatchEvent(new Event('release'))
+          }
+          return lock
+        },
+      },
+    })
+  window.__blocked = []
+  addEventListener('securitypolicyviolation', (e) => window.__blocked.push(e.blockedURI + ' ' + e.violatedDirective))
+  window.__spoken = []
+  const voices = [{ name: 'Cloud voice', lang: 'en-GB', localService: false }]
+  if (localVoice) voices.push({ name: 'Device voice', lang: 'en-GB', localService: true })
+  window.SpeechSynthesisUtterance = class {
+    constructor(text) {
+      this.text = text
+    }
+  }
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    value: {
+      getVoices: () => voices,
+      speak: (u) => window.__spoken.push(u.voice.name + ': ' + u.text),
+      cancel() {},
+    },
+  })
+}
+
+const scheme = process.env.CAPTURE_SCHEME || 'light'
+const shot = async (page, name) => process.env.CAPTURE && (await page.screenshot({ path: process.env.CAPTURE + '/' + name + '-' + scheme + '.png' }))
+const browser = await playwright[engine].launch()
+console.log('Browser:', engine, browser.version())
+let failures = 0
+let lastPage = null
+try {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce', colorScheme: scheme })
+  await context.addInitScript(devices)
+  // Anything outside this origin is a failure; the page's policy should
+  // also refuse it, which the init script records.
+  watch(context)
+  // A cookie for this origin must never be sent with a service request.
+  await context.addCookies([{ name: 'tracker', value: 'should-not-leave', url: server.site }])
+  const page = await context.newPage()
+  lastPage = page
+  page.setDefaultTimeout(15000)
+  const $ = (id) => page.locator('#' + id)
+  const consent = async (answer) => {
+    await $('consent').waitFor({ state: 'visible' })
+    await page.locator('#consent button[value=' + answer + ']').click()
+    await $('consent').waitFor({ state: 'hidden' })
+  }
+  const count = (path) => calls.filter((c) => c.url === path).length
+
+  await page.goto(server.site)
+  await page.waitForSelector('body[data-ready=true]')
+  assert.equal(calls.length, 0, 'Nothing is requested from the service on load')
+  assert.equal(await $('guide-announce').getAttribute('aria-live'), 'polite', 'The announcer is present from load')
+  await shot(page, 'plan')
+
+  // Destination by postcode: only the area letters leave the device.
+  await $('to').fill('CF99 1SN')
+  await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-postcode')
+  await page.locator('#consent button[value=no]').click()
+  assert.equal(count('postal/CF.json.gz'), 0, 'Refusing sends nothing')
+  await page.getByRole('button', { name: 'Look up postcode CF99 1SN' }).click()
+  await consent('yes')
+  await page.waitForFunction(() => document.getElementById('to').value === 'CF99 1SN, Cardiff')
+  assert.equal(count('postal/CF.json.gz'), 1)
+  // Another postcode area is a new disclosure and is asked about again.
+  await $('from').fill('NP20 1AA')
+  await page.getByRole('button', { name: 'Look up postcode NP20 1AA' }).click()
+  await consent('no')
+  assert.equal(calls.filter((c) => c.url.startsWith('postal/NP')).length, 0, 'A new area is not fetched without asking')
+
+  // Start from the local directory; declining location reads no position.
+  await $('here').click()
+  await consent('no')
+  assert.equal(await page.evaluate(() => window.__geo.single), 0, 'Declined location is never read')
+  // A start from the device names its time and is refused once over five
+  // minutes old, before any request.
+  await page.evaluate(() => (window.__geo.position = { latitude: 51.4821, longitude: -3.1811 }))
+  await $('here').click()
+  await consent('yes')
+  await page.waitForFunction(() => /^Your location at \d\d:\d\d$/.test(document.getElementById('from').value))
+  await page.evaluate(() => {
+    const real = Date.now
+    window.__realNow = real
+    Date.now = () => real() + 6 * 60_000
+  })
+  await $('find').click()
+  await page.locator('#status', { hasText: 'is out of date' }).waitFor()
+  assert.equal(await $('from').inputValue(), '', 'The old start is cleared')
+  await page.evaluate(() => {
+    Date.now = window.__realNow
+    window.__geo.position = null
+  })
+  await $('from').fill('Cardiff')
+  await page.locator('#from-results button', { hasText: 'Cardiff, GB' }).first().click()
+  assert.equal(calls.length, 1, 'Town search stays on the device')
+
+  // Routes need explicit consent; refusal sends nothing.
+  await $('find').click()
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-route')
+  await page.locator('#consent button[value=no]').click()
+  assert.equal(count('api/route'), 0)
+  await $('find').click()
+  await consent('yes')
+  await $('routes').waitFor({ state: 'visible' })
+  assert.equal(count('api/route'), 1)
+  const sent = calls.find((c) => c.url === 'api/route')
+  const body = JSON.parse(sent.body)
+  assert.ok(!sent.referer, 'No referrer')
+  assert.equal(sent.cookie, undefined, 'The origin cookie was not sent')
+  assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
+  assert.equal(body.costing, 'auto')
+  assert.equal(body.alternates, 2)
+  await shot(page, 'routes')
+  const options = page.locator('#route-list .route')
+  assert.equal(await page.locator('#route-list input[type=radio]:checked').count(), 1, 'One card is checked')
+  assert.equal(await options.count(), 2)
+  assert.match(await options.nth(0).textContent(), /Fastest/)
+  assert.match(await options.nth(0).textContent(), /No tolls/)
+  assert.match(await options.nth(1).textContent(), /Toll/)
+  await options.nth(1).click()
+  await options.nth(0).click()
+  assert.equal(calls.length, 2, 'Comparing loaded routes sends nothing')
+  assert.match(await $('step-list').textContent(), /Turn right onto Westgate Street/)
+
+  // Traffic: refusal sends nothing; consent fetches one shared file.
+  await $('check-traffic').click()
+  await consent('no')
+  assert.equal(count('traffic/wales-v1.json'), 0)
+  await $('check-traffic').click()
+  await consent('yes')
+  await page.locator('#route-list .route', { hasText: 'report nearby' }).first().waitFor()
+  assert.match(await options.nth(0).textContent(), /1 report nearby/)
+  assert.match(await options.nth(1).textContent(), /No reports nearby$/, 'A route wholly in Wales is fully covered')
+  assert.match(await $('alerts').textContent(), /Bute Street: lane closed/)
+  await shot(page, 'routes-traffic')
+  assert.match(await $('traffic-note').textContent(), /Traffic Wales © Crown copyright/)
+  assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register data, 2026.*Published 4 hours ago/)
+  assert.equal(count('traffic/wales-v1.json'), 1)
+  assert.equal(count('traffic/scotland-v1.json'), 1)
+  // A snapshot past its lifetime is rejected outright.
+  mock.traffic = () => bulletin(Date.now() - 21 * 60000)
+  await $('check-traffic').click()
+  await page.locator('#traffic-note', { hasText: 'No current Welsh reports' }).waitFor()
+  assert.match(await $('traffic-note').textContent(), /Scottish Road Works Register/, 'Scotland is judged on its own')
+  assert.match(await $('traffic-note').textContent(), /No current official reports cover these routes/)
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/, 'A Cardiff route is not told "no reports" from Scottish data')
+  // A current snapshot expires on the device without another request.
+  mock.traffic = () => bulletin(Date.now() - 20 * 60000 + 3000)
+  await $('check-traffic').click()
+  await page.locator('#route-list .route', { hasText: '1 report nearby' }).waitFor()
+  await page.locator('#traffic-note', { hasText: 'Welsh reports have expired' }).waitFor({ timeout: 10000 })
+  assert.doesNotMatch(await options.nth(0).textContent(), /report/)
+  assert.equal(count('traffic/wales-v1.json'), 3)
+  assert.equal(count('traffic/scotland-v1.json'), 3)
+  console.log('Search, consent, route comparison and Welsh reports passed')
+
+  // Save the chosen journey for offline use.
+  await $('save').click()
+  await consent('yes')
+  await page.locator('#routes-status', { hasText: 'Saved on this device' }).waitFor()
+
+  // Follow it. Location starts only now, and only on the device.
+  await $('start').click()
+  await $('consent').waitFor({ state: 'visible' })
+  await shot(page, 'consent-follow')
+  await page.locator('#consent button[value=yes]').click()
+  await $('guide').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => window.__geo.starts === 1)
+  assert.equal(await page.evaluate(() => window.__wake.requests), 1, 'Start holds the screen awake once')
+  await shot(page, 'guide-waiting')
+  const before = calls.length
+  const route = paths[0]
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 300)])
+  assert.match(await $('turn-text').textContent(), /Westgate Street|Bute Street/)
+  assert.match(await $('eta').textContent(), /Arrive about \d\d:\d\d/)
+  assert.match(await $('left').textContent(), /left$/)
+  assert.ok(await $('glyph').locator('svg').count(), 'The panel draws a turn glyph')
+  await shot(page, 'guide-following')
+  // Voice: a cloud voice is never used.
+  await $('voice').click()
+  assert.equal(await $('voice').getAttribute('aria-checked'), 'false')
+  assert.match(await $('guide-status').textContent(), /No English on-device voice/)
+  // A missed turn: the banner changes at once; a spoken warning waits for a
+  // sustained deviation (checked with the on-device voice below).
+  const [lat, lon] = along(route, 300, 300)[0]
+  const away = Array.from({ length: 6 }, (_, k) => [lat, lon + (250 + k * 10) / 69000])
+  for (let k = 0; k < away.length; k++) await page.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[away[k]], k * 1000])
+  await page.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  assert.match(await $('turn-text').textContent(), /Head (west|north-west|south-west) to rejoin/)
+  assert.ok(await $('reroute').isVisible())
+  await page.locator('#guide-announce', { hasText: /Off route\. Head/ }).waitFor()
+  await shot(page, 'guide-away')
+  assert.equal(calls.length, before, 'Following and deviation send nothing')
+  // A new route is a separate choice.
+  await $('reroute').click()
+  await consent('no')
+  assert.equal(calls.length, before)
+  // Losing the connection keeps guidance and location running.
+  unreachable = true
+  await $('reroute').click()
+  await consent('yes')
+  await page.locator('#guide-status', { hasText: 'cannot be reached' }).waitFor()
+  assert.match(await $('guide-status').textContent(), /a new one needs a connection/)
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 1, 'Location keeps running')
+  await page.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[away.at(-1)], 6000])
+  assert.match(await $('turn-distance').textContent(), /Off route/)
+  unreachable = false
+  assert.equal(calls.length, before)
+  await $('reroute').click()
+  await consent('yes')
+  await page.locator('#guide-status', { hasText: 'New route ready' }).waitFor()
+  assert.equal(calls.length, before + 1)
+  const reroute = JSON.parse(calls.at(-1).body)
+  assert.deepEqual(Object.keys(reroute.locations[0]).sort(), ['lat', 'lon'])
+  assert.ok(Math.abs(reroute.locations[0].lon - away.at(-1)[1]) < 1e-9, 'Reroute starts from the last fix')
+  // Follow the new route to the end.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(mock.rerouted.path, 0, Infinity, 25)])
+  const end = mock.rerouted.path.at(-1)
+  await page.evaluate(([pts]) => window.__emit(pts, 4), [[end, end, end]])
+  await page.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  assert.equal(await $('stop').textContent(), 'Done', 'After arrival the button reads Done')
+  assert.match(await $('arrival').textContent(), /^Location stopped\. This app did not send your position while you followed the route, except with a new route you asked for\.$/)
+  assert.doesNotMatch(await $('guide').innerText(), /Arrive about|left/, 'No ETA after arrival')
+  assert.equal(await page.evaluate(() => window.__wake.released), 1, 'Arrival releases the wake lock')
+  await shot(page, 'guide-arrived')
+  assert.deepEqual(await page.evaluate(() => window.__spoken), [], 'With only a remote voice installed, nothing is spoken')
+  const geo = await page.evaluate(() => ({ live: window.__geo.watches.size, cleared: window.__geo.cleared.length }))
+  assert.deepEqual(geo, { live: 0, cleared: 1 }, 'Arrival stops location')
+  assert.equal(calls.length, before + 1)
+  await $('stop').click()
+  await $('routes').waitFor({ state: 'visible' })
+  assert.match(await $('routes-status').textContent(), /You arrived\. Location is off\./)
+  console.log('Guidance, deviation, opt-in reroute, arrival and location stop passed')
+
+  // Denied permission keeps the directions usable.
+  await $('start').click()
+  await $('guide').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => window.__geo.starts === 2)
+  await page.evaluate(() => window.__deny())
+  await page.locator('#guide-status', { hasText: 'permission denied' }).waitFor()
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 0)
+  await $('stop').click()
+  assert.deepEqual(await page.evaluate(() => [window.__wake.requests, window.__wake.released]), [2, 2], 'Stop releases the wake lock')
+
+  // Cold restart without a connection: the saved journey still guides.
+  // Playwright's WebKit offline mode also bypasses the service worker, so
+  // WebKit runs this part with the host unreachable instead.
+  unreachable = true
+  if (engine !== 'webkit') await context.setOffline(true)
+  await page.reload()
+  await page.waitForSelector('body[data-ready=true]')
+  await $('saved').waitFor({ state: 'visible' })
+  assert.match(await $('saved-name').textContent(), /Senedd|CF99/)
+  await $('open-saved').click()
+  await $('routes').waitFor({ state: 'visible' })
+  assert.match(await $('step-list').textContent(), /Westgate Street/)
+  await $('start').click()
+  await consent('yes')
+  await page.waitForFunction(() => window.__geo.starts === 1)
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 900, 30)])
+  assert.match(await $('turn-text').textContent(), /onto/)
+  assert.match(await $('left').textContent(), /left$/)
+  await $('stop').click()
+  assert.equal(await page.evaluate(() => window.__geo.watches.size), 0, 'Stop clears the watch')
+  // Finding a new route explains that it needs a connection.
+  await $('back').click()
+  await $('to').fill('51.4643, -3.1631')
+  await page.locator('#to-results button').first().click()
+  await $('from').fill('51.4821, -3.1811')
+  await page.locator('#from-results button').first().click()
+  await $('find').click()
+  await consent('yes')
+  await page.locator('#status', { hasText: 'Finding a route needs a connection; saved journeys still work.' }).waitFor()
+  assert.match(await $('status').textContent(), engine === 'webkit' ? /cannot be reached/ : /You are offline/)
+  await context.setOffline(false)
+  unreachable = false
+  console.log('Offline cold restart, saved guidance and offline routing notice passed')
+
+  // Deleting the saved journey removes it from the device.
+  await $('forget-saved').click()
+  await $('saved').waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(async () => (await caches.keys()).includes('navigation-journey-v1')), false)
+
+  assert.deepEqual(unexpected, [], 'Nothing outside the app origin was requested')
+  assert.deepEqual(await page.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  assert.deepEqual(calls.filter((c) => c.unknown).map((c) => c.url), [], 'Only the known service paths were used')
+  assert.ok(!calls.some((c) => /CF99\s*1SN/i.test(decodeURIComponent(c.url) + (c.body ?? ''))), 'The full postcode never left the device')
+  console.log(calls.length, 'service requests in total, all after consent:', [...new Set(calls.map((c) => c.url))].join(', '))
+  await context.close()
+
+  // Layout in other shapes: no sideways scrolling and large touch targets.
+  for (const [width, height] of [[320, 640], [844, 390], [1280, 800], ...(process.env.CAPTURE ? [[768, 1024], [1180, 820]] : [])]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce', colorScheme: scheme })
+    watch(ctx)
+    await ctx.addInitScript(devices)
+    const p = await ctx.newPage()
+    await p.goto(server.site)
+    await p.waitForSelector('body[data-ready=true]')
+    await shot(p, 'plan-' + width + 'x' + height)
+    await p.fill('#to', '51.4643, -3.1631')
+    await p.locator('#to-results button').first().click()
+    await p.fill('#from', '51.4821, -3.1811')
+    await p.locator('#from-results button').first().click()
+    await p.click('#find')
+    await p.locator('#consent button[value=yes]').click()
+    await p.locator('#routes').waitFor({ state: 'visible' })
+    const layout = await p.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth - innerWidth,
+      small: [...document.querySelectorAll('#routes button')].filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.id || b.textContent),
+      map: document.getElementById('canvas').getBoundingClientRect().height,
+      start: ((r) => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)(document.getElementById('start').getBoundingClientRect()),
+    }))
+    assert.ok(layout.start, width + 'x' + height + ' Start is out of view')
+    assert.ok(layout.overflow <= 0, width + 'x' + height + ' scrolls sideways')
+    assert.deepEqual(layout.small, [], width + 'x' + height + ' small targets')
+    assert.ok(layout.map > 150, width + 'x' + height + ' map too small: ' + layout.map)
+    await shot(p, 'routes-' + width + 'x' + height)
+    if (process.env.CAPTURE) {
+      await p.click('#start')
+      await p.locator('#consent button[value=yes]').click()
+      await p.locator('#guide').waitFor({ state: 'visible' })
+      await p.waitForFunction(() => window.__geo.starts === 1)
+      await p.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 300)])
+      await shot(p, 'guide-' + width + 'x' + height)
+    }
+    await ctx.close()
+    console.log(width + 'x' + height, 'layout passed')
+  }
+
+  // With an on-device voice, prompts are spoken by that voice only.
+  const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(spoken)
+  await spoken.addInitScript(devices, { localVoice: true })
+  const v = await spoken.newPage()
+  v.setDefaultTimeout(15000)
+  await v.goto(server.site)
+  await v.waitForSelector('body[data-ready=true]')
+  await v.fill('#to', '51.4643, -3.1631')
+  await v.locator('#to-results button').first().click()
+  await v.fill('#from', '51.4821, -3.1811')
+  await v.locator('#from-results button').first().click()
+  await v.click('#find')
+  await v.locator('#consent button[value=yes]').click()
+  await v.click('#start')
+  await v.locator('#consent button[value=yes]').click()
+  await v.locator('#guide').waitFor({ state: 'visible' })
+  await v.waitForFunction(() => window.__geo.starts === 1)
+  await v.click('#voice')
+  assert.equal(await v.getAttribute('#voice', 'aria-checked'), 'true')
+  await v.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 600, 20)])
+  const said = await v.evaluate(() => window.__spoken)
+  assert.equal(await v.textContent('#guide-announce'), '', 'With the voice on, nothing is announced')
+  // A hidden page pauses location and the wake lock; showing it again says so.
+  const toggle = (hidden) => v.evaluate((h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')) }, hidden)
+  await toggle(true)
+  assert.equal(await v.evaluate(() => window.__geo.watches.size), 0, 'A hidden page stops location')
+  await toggle(false)
+  await v.locator('#guide-status', { hasText: 'Guidance paused while this page was hidden.' }).waitFor()
+  assert.equal(await v.evaluate(() => window.__wake.requests), 2, 'Returning asks for the wake lock again')
+  assert.ok(said.length > 0, 'Prompts are spoken')
+  assert.ok(said.every((s) => s.startsWith('Device voice: ')), 'Only the on-device voice speaks: ' + said.join(' | '))
+  // Leaving the route is spoken only once it is sustained.
+  const [vlat, vlon] = along(paths[0], 600, 600)[0]
+  await v.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[[vlat, vlon + 300 / 69000]], 1000])
+  await v.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  assert.ok(!(await v.evaluate(() => window.__spoken)).some((t) => /Off route/.test(t)), 'One stray fix is not announced')
+  for (let k = 1; k <= 6; k++) await v.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[[vlat, vlon + (300 + k * 10) / 69000]], 1000 + k * 1000])
+  assert.ok((await v.evaluate(() => window.__spoken)).some((t) => /Device voice: Off route\. Head \w/.test(t)), 'A sustained deviation is announced')
+  await spoken.close()
+  console.log('On-device voice passed:', said[0])
+
+  // Scotland: a closure on the drive ends on the device while Welsh reports
+  // stay current, and a stale Scottish file is refused on its own.
+  const closureEnds = Date.now() + 8000
+  mock.scotland = () =>
+    scottishWorks(Date.now() - 3 * 3600000, [
+      { id: 'EX002-SYNTHETIC/1', lat: 55.9519, lon: -3.1994, kind: 'closure', title: 'Princes Street, Edinburgh: road closed', detail: 'between Hanover Street and Frederick Street', status: 'active', start: Date.now() - 3600000, end: closureEnds },
+      // Rose Street, about 120 m north of the drive: within the Welsh radius, beyond the Scottish one.
+      { id: 'EX003-SYNTHETIC/1', lat: 55.9530, lon: -3.1994, kind: 'works', title: 'Rose Street, Edinburgh: lane closure', status: 'active', start: Date.now() - 3600000, end: Date.now() + 3600000 },
+      // Scheduled to have started, but not reported as started.
+      { id: 'EX004-SYNTHETIC/1', lat: 55.9504, lon: -3.2070, kind: 'works', title: 'Princes Street, Edinburgh: temporary traffic lights', status: 'planned', start: Date.now() - 2 * 3600000, end: Date.now() + 5 * 3600000 },
+    ])
+  mock.traffic = () => bulletin(Date.now() - 60000)
+  const scot = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(scot)
+  await scot.addInitScript(devices)
+  const e = await scot.newPage()
+  e.setDefaultTimeout(15000)
+  await e.goto(server.site)
+  await e.waitForSelector('body[data-ready=true]')
+  await e.fill('#to', '55.9533, -3.1883')
+  await e.locator('#to-results button').first().click()
+  await e.fill('#from', '55.9496, -3.2105')
+  await e.locator('#from-results button').first().click()
+  await e.click('#find')
+  await e.locator('#consent button[value=yes]').click()
+  await e.locator('#routes').waitFor({ state: 'visible' })
+  const scotBefore = calls.filter((c) => c.url === 'traffic/scotland-v1.json').length
+  await e.click('#check-traffic')
+  await e.locator('#consent button[value=yes]').click()
+  await e.locator('#route-list .route', { hasText: '2 reports nearby, 1 planned' }).waitFor()
+  const closure = await e.textContent('#alerts')
+  assert.match(closure, /Road closed · .* along Princes Street, Edinburgh: road closed, between Hanover Street and Frederick Street \(until /)
+  assert.match(closure, /Planned road works · .* along Princes Street, Edinburgh: temporary traffic lights \(planned from .*, not confirmed as started; until /)
+  assert.doesNotMatch(closure, /Rose Street/, 'Works on a parallel street 120 m away are not on this drive')
+  await e.locator('#route-list .route', { hasText: '1 report nearby, 1 planned' }).waitFor({ timeout: 15000 })
+  assert.ok(Date.now() >= closureEnds, 'The closure dropped out when it ended')
+  assert.doesNotMatch(await e.textContent('#alerts'), /Road closed/)
+  assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/, 'Welsh reports are still current')
+  assert.equal(calls.filter((c) => c.url === 'traffic/scotland-v1.json').length, scotBefore + 1, 'No new download')
+  // A route partly in Scotland is told which part was checked, never plainly
+  // "No reports nearby".
+  mock.scotland = () => scottishWorks(Date.now() - 3600000)
+  await e.click('#back')
+  await e.fill('#to', '55.1200, -3.3500')
+  await e.locator('#to-results button').first().click()
+  await e.fill('#from', '54.8920, -2.9320')
+  await e.locator('#from-results button').first().click()
+  await e.click('#find')
+  await e.locator('#routes').waitFor({ state: 'visible' })
+  await e.click('#check-traffic')
+  await e.locator('#route-list .route', { hasText: 'No reports nearby in Scotland (rest of route not covered)' }).waitFor()
+  mock.scotland = () => scottishWorks(Date.now() - 31 * 3600000)
+  await e.click('#check-traffic') // consent for the shared files holds for this visit
+  await e.locator('#traffic-note', { hasText: 'No current Scottish road works are available.' }).waitFor()
+  assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/)
+  await scot.close()
+  console.log('Scottish closure ended on the device and a stale Scottish file was refused, with Welsh reports current')
+  assert.deepEqual(unexpected, [], 'No context requested anything outside the app origin')
+  assert.deepEqual(errors, [], 'No page in any context reported an error')
+} catch (e) {
+  failures++
+  console.error(e)
+  console.error('Page errors:', errors)
+  if (lastPage && !lastPage.isClosed()) {
+    const seen = await lastPage
+      .evaluate(() => ['status', 'routes-status', 'guide-status', 'turn-distance', 'turn-text'].map((id) => id + ': ' + document.getElementById(id)?.textContent))
+      .catch((e) => [String(e)])
+    console.error(seen.join('\n'))
+    console.error('Service requests:', calls.map((c) => c.method + ' ' + c.url).join(', '))
+    console.error('Controlled by a service worker:', await lastPage.evaluate(() => !!navigator.serviceWorker?.controller).catch(() => 'unknown'))
+  }
+} finally {
+  await browser.close()
+  await server.close()
+}
+process.exit(failures ? 1 : 0)

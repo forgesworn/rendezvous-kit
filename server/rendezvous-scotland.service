@@ -1,0 +1,20 @@
+[Unit]
+Description=Refresh the Scottish road works snapshot for Rendezvous Kit
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/opt/bulk
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/opt/bulk/rendezvous
+ExecStart=/usr/bin/python3 -B server/scotland.py
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/bulk/rendezvous/traffic
+MemoryMax=192M
+TimeoutStartSec=120s
+LimitCORE=0

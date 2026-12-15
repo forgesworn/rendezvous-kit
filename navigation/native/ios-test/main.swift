@@ -1,0 +1,36 @@
+// Plain Swift test of Glyphs.swift: glyph choice for every manoeuvre type,
+// leg distances, the announcement policy and haptic moments.
+import Foundation
+
+func check(_ ok: Bool, _ what: String) {
+    if !ok { print("FAIL: " + what); exit(1) }
+}
+
+let none: Set<Int> = [0, 25, 30, 31, 32, 33, 34, 35, 36]
+for type in 0...38 {
+    let g = glyphFor(type)
+    if none.contains(type) { check(g == nil, "type \(type) draws nothing") } else { check(g != nil && glyphPaths[g!.shape] != nil, "type \(type) has a glyph") }
+}
+check(glyphFor(nil) == nil, "an absent type draws nothing")
+check(glyphFor(10) == Glyph(shape: "right", mirror: false, count: nil), "right")
+check(glyphFor(15) == Glyph(shape: "right", mirror: true, count: nil), "left is the right glyph mirrored")
+check(glyphFor(7)?.shape == "straight", "becomes shows straight")
+check(glyphFor(26, roundaboutExit: 2) == Glyph(shape: "circle", mirror: false, count: 2), "a roundabout shows its exit")
+check(glyphFor(27, roundaboutExit: 2)?.count == nil, "an exit shows no count")
+check(glyphFor(25) == nil, "merge with no side draws nothing")
+
+// The core's cumulative distances for bayDrives route 0.
+let between = legs([0, 269.6, 1036.2, 1717.6, 2325.8, 2434.4]).map { $0.map(distance) }
+check(between == ["270 m", "770 m", "680 m", "610 m", "110 m", nil], "leg distances: \(between)")
+
+var heard: [String] = []
+let announcer = Announcer { heard.append($0) }
+announcer.prompt("Turn right.", voiceOn: false)
+announcer.prompt("Turn left.", voiceOn: true)
+check(heard == ["Turn right."], "announcements: \(heard)")
+
+check(buzzFor(prompt: "now", deviation: false, arrived: false) == .now, "now buzzes")
+check(buzzFor(prompt: nil, deviation: true, arrived: false) == .deviation, "deviation buzzes")
+check(buzzFor(prompt: nil, deviation: false, arrived: true) == .arrived, "arrival buzzes")
+check(buzzFor(prompt: "approach", deviation: false, arrived: false) == nil, "other prompts do not")
+print("iOS UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics")

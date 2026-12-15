@@ -1,0 +1,4 @@
+module CNav {
+    header "../../../nav.h"
+    export *
+}

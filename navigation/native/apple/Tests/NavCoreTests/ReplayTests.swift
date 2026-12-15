@@ -1,0 +1,69 @@
+import XCTest
+@testable import NavCore
+
+/// Replays the vectors through ``NavCore`` and compares every output byte for
+/// byte with the C harness's on this platform (navigation/native/build/native.tsv),
+/// which in turn agrees with the WebAssembly core.
+final class ReplayTests: XCTestCase {
+    func testEveryCallMatchesTheCHarness() throws {
+        // This platform's C outputs: NAV_NATIVE_TSV on a simulator, else the host's.
+        let path = ProcessInfo.processInfo.environment["NAV_NATIVE_TSV"].map(URL.init(fileURLWithPath:))
+            ?? URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../build/native.tsv").standardized
+        guard let text = try? String(contentsOf: path, encoding: .utf8) else {
+            return XCTFail("Run node navigation/scripts/native.mjs first, which writes \(path.lastPathComponent)")
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast()
+        var open: [String: NavCore.Owned] = [:]
+        var checked = 0, failures = 0
+        func expect(_ line: Int, _ got: String, _ want: Substring) {
+            checked += 1
+            // Bytes, not Swift's String equality, which treats canonically equivalent text as equal.
+            if !got.utf8.elementsEqual(want.utf8) {
+                failures += 1
+                if failures <= 5 { XCTFail("line \(line) differs\n  got:  \(got.prefix(160))\n  want: \(want.prefix(160))") }
+            }
+        }
+        func made(_ line: Int, _ name: Substring, _ want: Substring, _ make: () throws -> NavCore.Owned) {
+            do {
+                open[String(name)] = try make()
+                expect(line, "ok", want)
+            } catch NavError.refused(let json) {
+                expect(line, json, want)
+            } catch {
+                XCTFail("line \(line): \(error)")
+            }
+        }
+        func plan(_ name: Substring) -> NavCore.Plan { open[String(name)] as! NavCore.Plan }
+        func guide(_ name: Substring) -> NavCore.Guide { open[String(name)] as! NavCore.Guide }
+        for (i, row) in lines.enumerated() {
+            let f = row.split(separator: "\t", omittingEmptySubsequences: false)
+            let line = i + 1
+            let n = { (k: Int) in Double(f[k])! }
+            switch f[0] {
+            case "route_request": expect(line, NavCore.routeRequest(String(f[1])), f[2])
+            case "plan_new": made(line, f[1], f[4]) { try NavCore.plan(request: String(f[2]), response: String(f[3])) }
+            case "plan_summary": expect(line, try plan(f[1]).summary(), f[2])
+            case "plan_traffic": expect(line, try plan(f[1]).traffic(String(f[2]), now: n(3), code: UInt32(f[4])!), f[5])
+            case "plan_journey": expect(line, try plan(f[1]).journey(UInt32(f[2])!, name: String(f[3])), f[4])
+            case "guide_new": made(line, f[1], f[3]) { try NavCore.guide(journey: String(f[2])) }
+            case "guide_info": expect(line, try guide(f[1]).info(), f[2])
+            case "guide_fix": expect(line, try guide(f[1]).fix(lat: n(2), lon: n(3), accuracy: n(4), time: n(5)), f[6])
+            case "guide_reset": try guide(f[1]).reset()
+            case "towns_new": made(line, f[1], f[3]) { try NavCore.towns(rows: String(f[2])) }
+            case "towns_search": expect(line, try (open[String(f[1])] as! NavCore.Towns).search(String(f[2])), f[3])
+            case "plan_free", "guide_free", "towns_free": open.removeValue(forKey: String(f[1]))!.close()
+            case "postcode_area": expect(line, NavCore.postcodeArea(String(f[1])), f[2])
+            case "postcode_match": expect(line, NavCore.postcodeMatch(pack: String(f[1]), query: String(f[2])), f[3])
+            default: return XCTFail("line \(line): unknown operation \(f[0])")
+            }
+        }
+        XCTAssertTrue(open.isEmpty, "Handles left open: \(open.keys)")
+        // A released handle refuses further use instead of reaching freed memory.
+        let released = try NavCore.towns(rows: #"[["Cardiff","GB",51.48,-3.18]]"#)
+        released.close()
+        XCTAssertThrowsError(try released.search("Cardiff")) { XCTAssertEqual($0 as? NavError, .released) }
+        released.close()
+        print("Swift: \(checked - failures) of \(checked) outputs match the C harness byte for byte over \(lines.count) calls, from \(path.deletingLastPathComponent().lastPathComponent)/\(path.lastPathComponent)")
+        XCTAssertEqual(failures, 0)
+    }
+}

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { routeRequest } from '../server/limits.mjs'
 import { driveFetch } from '../docs/drive.js'
 import { home } from '../docs/places.js'
 import { clearOf, clearChoices } from '../docs/detours.js'
-import { alertsNear, reportChanges, parseBulletin, readBulletin } from '../docs/traffic-data.js'
+import { alertsNear, loadTraffic, reportChanges, parseBulletin, readBulletin } from '../docs/traffic-data.js'
 import { prepareTrack } from '../docs/map/index.js'
 import { distanceFromCoords } from '../docs/lib/geohash/geodesy.js'
 
@@ -42,7 +43,8 @@ const data = {
   reports: [alert, { ...alert, kind: 'event', lon: -3.23, lat: 51.501 }, { ...alert, lat: 51.51 }],
 }
 const track = prepareTrack(locations.map((p) => [p.lat, p.lon]))
-const near = alertsNear(track, parseBulletin(data, now).reports)
+await loadTraffic(readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url)))
+const near = alertsNear(track, parseBulletin(data, now))
 assert.deepEqual(
   near.map((n) => n.report.kind),
   ['event', 'works'],
@@ -119,3 +121,72 @@ try {
   globalThis.fetch = original
 }
 console.log('Traffic freshness, corridor, local matching and bounded road avoidance passed')
+
+// A fresh copy of the module fetches the kit itself: once for concurrent
+// loads, never with credentials, and again after a failed load. One caller
+// abandoning its wait does not fail the others.
+{
+  const fresh = await import('../docs/traffic-data.js?kit-fetch')
+  const wasm = readFileSync(new URL('../docs/traffic-kit/traffic.wasm', import.meta.url))
+  const original = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = async (url, options) => {
+      calls++
+      assert.ok(String(url).endsWith('/docs/traffic-kit/traffic.wasm'), String(url))
+      assert.equal(options.credentials, 'omit')
+      assert.equal(options.redirect, 'error')
+      assert.ok(options.signal)
+      return new Response('missing', { status: 404 })
+    }
+    await assert.rejects(fresh.loadTraffic(), /unavailable/)
+    await assert.rejects(fresh.loadTraffic(undefined, AbortSignal.abort()), { name: 'AbortError' })
+    assert.equal(calls, 1)
+    let arrive
+    globalThis.fetch = () =>
+      new Promise((resolve) => {
+        calls++
+        arrive = () => resolve(new Response(wasm))
+      })
+    const job = new AbortController()
+    const abandoned = fresh.loadTraffic(undefined, job.signal)
+    const waiting = [fresh.loadTraffic(), fresh.loadTraffic(undefined, new AbortController().signal)]
+    job.abort()
+    await assert.rejects(abandoned, { name: 'AbortError' })
+    arrive()
+    const [a, b] = await Promise.all(waiting)
+    assert.equal(a, b)
+    assert.equal(calls, 2)
+    assert.equal(await fresh.loadTraffic(), a)
+    assert.equal(calls, 2)
+    assert.equal(fresh.parseBulletin(data, now).reports.length, data.reports.length)
+  } finally {
+    globalThis.fetch = original
+  }
+  console.log('Traffic Kit loads once, without credentials, retries after a failure, and one caller abandoning its wait leaves the others waiting')
+}
+
+// The planner reads Welsh snapshots through Traffic Kit and matches them with
+// Map Kit's track: check that path against the shared vectors.
+{
+  const vectors = JSON.parse(readFileSync(new URL('../traffic-kit/vectors.json', import.meta.url)))
+  const expand = (v) =>
+    Array.isArray(v) ? v.map(expand)
+    : v && typeof v === 'object' ? ('$repeat' in v ? Array(v.$repeat).fill(v.item) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)])))
+    : v
+  let checked = 0
+  for (const c of vectors.cases.filter((c) => c.source === 'wales')) {
+    const snapshot = expand(c.snapshot)
+    if (c.expect.error) {
+      assert.throws(() => parseBulletin(snapshot, c.now), c.name)
+    } else {
+      const bulletin = parseBulletin(snapshot, c.now)
+      assert.equal(bulletin.reports.length, c.expect.reports, c.name)
+      assert.equal(bulletin.expires, c.expect.expires, c.name)
+      const titles = alertsNear(prepareTrack(vectors.routes[c.route]), bulletin).map((hit) => hit.report.title)
+      assert.deepEqual(titles, c.expect.alerts, c.name)
+    }
+    checked++
+  }
+  assert.ok(checked >= 20)
+}
