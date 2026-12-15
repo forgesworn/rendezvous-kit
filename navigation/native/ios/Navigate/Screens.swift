@@ -23,6 +23,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private let fromField = FieldView()
     private let toResults = stack(spacing: 4)
     private let fromResults = stack(spacing: 4)
+    /// Beside the map the title is this heading in the list, not the navigation bar's.
+    private let splitHeading = label("Where to?", style: .largeTitle, bold: true)
     private let toError = label("", style: .footnote)
     private let fromError = label("", style: .footnote)
     private let driveOptions = stack(spacing: 8)
@@ -107,6 +109,9 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         note.accessibilityIdentifier = "privacy"
         for e in [toError, fromError] { e.textColor = Palette.danger; e.isHidden = true }
         let fromHeading = heading("From")
+        splitHeading.accessibilityTraits = .header
+        splitHeading.isHidden = true
+        a.addArrangedSubview(splitHeading); a.setCustomSpacing(16, after: splitHeading)
         a.addArrangedSubview(toField); a.addArrangedSubview(toError); a.addArrangedSubview(toResults)
         a.setCustomSpacing(20, after: toResults)
         a.addArrangedSubview(fromHeading); a.addArrangedSubview(fromField); a.addArrangedSubview(fromError); a.addArrangedSubview(fromResults)
@@ -256,13 +261,12 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let next = Shape(view.bounds.size)
-        // Beside the map, the title collapsed by scrolling sits over the list, not in the middle of the map.
-        let shift = next == .split ? -(view.bounds.width - scrollWidth.constant) / 2 : 0
-        if navigationItem.standardAppearance?.titlePositionAdjustment.horizontal ?? 0 != shift {
-            let look = (navigationController?.navigationBar.standardAppearance ?? UINavigationBarAppearance()).copy()
-            look.titlePositionAdjustment = UIOffset(horizontal: shift, vertical: 0)
-            navigationItem.standardAppearance = look
-        }
+        // Beside the map the title is a heading in the list: the navigation bar's, collapsed by scrolling,
+        // would sit over the middle of the map.
+        let split = next == .split
+        if splitHeading.isHidden == split { splitHeading.isHidden = !split }
+        let wanted: String? = split ? nil : "Where to?"
+        if title != wanted { title = wanted }
         guard next != shape else { return }
         shape = next
         outer.axis = next == .columns ? .horizontal : .vertical
@@ -276,7 +280,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         let readable = max(16, (view.bounds.width - 560) / 2)
         side[0].constant = next == .single ? readable : 16
         side[1].constant = next == .single ? -readable : -16
-        navigationItem.largeTitleDisplayMode = next == .columns ? .never : .always
+        // Two columns, or the list beside the map (which has its own heading), keep the bar compact.
+        navigationItem.largeTitleDisplayMode = next == .single ? .always : .never
     }
 
     private func configure(_ field: UITextField, _ which: String, _ name: String) {
