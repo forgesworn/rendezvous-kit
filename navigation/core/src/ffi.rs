@@ -358,8 +358,11 @@ pub unsafe extern "C" fn nav_towns_free(towns: *mut Towns) {
     }
 }
 
-/// Index the town list (JSON rows), the landmark list (JSON rows) and the
-/// town-centre street index (uncompressed RVS1). The last two may be empty.
+/// Index the town list (JSON rows), a landmark list (JSON rows) and a
+/// street index (uncompressed RVS1); the last two may be empty. `complete`
+/// is false for the bundled landmark and town-centre street subsets, and
+/// true for the planner's full venue and street lists, which join results
+/// as the planner does once both are loaded.
 ///
 /// # Safety
 /// Each input must be a readable byte range.
@@ -371,11 +374,10 @@ pub unsafe extern "C" fn nav_directory_new(
     landmarks_len: usize,
     streets_ptr: *const u8,
     streets_len: usize,
+    complete: bool,
 ) -> *mut Directory {
-    let landmarks = input(landmarks_ptr, landmarks_len);
     let made = parse(input(towns_ptr, towns_len)).and_then(|v| Towns::read(&v)).and_then(|towns| {
-        let rows = if landmarks.is_empty() { Value::Null } else { parse(landmarks)? };
-        Directory::new(towns, &rows, input(streets_ptr, streets_len).to_vec())
+        Directory::new(towns, input(landmarks_ptr, landmarks_len), input(streets_ptr, streets_len).to_vec(), complete)
     });
     match made {
         Ok(directory) => Box::into_raw(Box::new(directory)),

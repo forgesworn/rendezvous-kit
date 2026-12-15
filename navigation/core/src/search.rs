@@ -8,7 +8,7 @@
 //! a miss never proves that a place does not exist.
 
 use crate::geo::distance;
-use crate::json::{js_len, js_slice, obj, Value};
+use crate::json::{each_element, js_len, js_slice, obj, Value};
 use crate::name_fold::{DECOMPOSE, LETTER, MARK, NUMBER};
 use crate::places::{coordinates, same_name, same_town, Place, Towns};
 use forgesworn_map::streets::Index;
@@ -514,12 +514,15 @@ struct Pin {
     lon: f64,
 }
 
-/// The town directory with the bundled landmark and town-centre street lists.
+/// The town directory with a landmark list and an RVS1 street list: the
+/// bundled subsets, or the planner's full lists once downloaded.
 pub struct Directory {
     towns: Towns,
     landmarks: Vec<Landmark>,
     index: NameIndex,
-    centres: Vec<u8>,
+    streets: Vec<u8>,
+    /// The full venue and street lists, which the planner joins differently.
+    complete: bool,
     by_latitude: Vec<usize>,
     /// Town centres with complete street coverage, first row wins.
     radius: Vec<((u64, u64), f64)>,
@@ -530,15 +533,18 @@ fn point_key(lat: f64, lon: f64) -> (u64, u64) {
 }
 
 impl Directory {
-    /// Index the lists. An empty landmark or street list is allowed; any
+    /// Index the lists: landmark rows as JSON and an RVS1 street index.
+    /// `complete` says they are the planner's full lists rather than the
+    /// bundled subsets. An empty landmark or street list is allowed; any
     /// other unreadable input is refused.
-    pub fn new(towns: Towns, landmarks: &Value, centres: Vec<u8>) -> Result<Directory, &'static str> {
-        let rows = match landmarks {
-            Value::Null => Vec::new(),
-            v => v.arr().ok_or("Invalid landmark list")?.iter().filter_map(Landmark::read).collect(),
-        };
-        if !centres.is_empty() {
-            Index::new(&centres).map_err(|_| "Invalid street index")?;
+    pub fn new(towns: Towns, landmarks: &[u8], streets: Vec<u8>, complete: bool) -> Result<Directory, &'static str> {
+        let mut rows = Vec::new();
+        if !landmarks.is_empty() {
+            // Row by row, so the full list never exists as one parsed tree.
+            each_element(landmarks, |row| rows.extend(Landmark::read(&row))).map_err(|e| if e == "Expected an array" { "Invalid landmark list" } else { e })?;
+        }
+        if !streets.is_empty() {
+            Index::new(&streets).map_err(|_| "Invalid street index")?;
         }
         let index = NameIndex::new(&rows);
         let mut by_latitude: Vec<usize> = (0..towns.rows().len()).collect();
@@ -561,7 +567,7 @@ impl Directory {
             .collect();
         radius.sort_by_key(|(key, _)| *key);
         radius.dedup_by_key(|(key, _)| *key);
-        Ok(Directory { towns, landmarks: rows, index, centres, by_latitude, radius })
+        Ok(Directory { towns, landmarks: rows, index, streets, complete, by_latitude, radius })
     }
 
     // ----- lookup.js helpers -----
@@ -884,10 +890,10 @@ impl Directory {
         })
     }
 
-    // ----- streets.js streetSearch and the centres branch of directory.js -----
+    // ----- streets.js streetSearch and the street branch of directory.js -----
 
     fn street_search(&self, text: &str, rank: &dyn Fn(f64, f64) -> f64, limit: usize) -> Vec<Pin> {
-        let Ok(index) = Index::new(&self.centres) else { return Vec::new() };
+        let Ok(index) = Index::new(&self.streets) else { return Vec::new() };
         let key = street_key(text);
         if js_len(&key) < 2 {
             return Vec::new();
@@ -949,7 +955,9 @@ impl Directory {
         best.into_iter().map(|b| b.pin).collect()
     }
 
-    fn centre_streets(&self, query: &str, centre: Option<&Centre>, metres: Option<f64>) -> Vec<Pin> {
+    /// The town-centre list keeps only exact names; the full list keeps
+    /// longer names that start with the query unless `exact_only`.
+    fn find_streets(&self, query: &str, centre: Option<&Centre>, metres: Option<f64>, exact_only: bool) -> Vec<Pin> {
         let rank = |lat: f64, lon: f64| match centre {
             Some(c) => {
                 let d = distance(c.lat, c.lon, lat, lon);
@@ -963,7 +971,9 @@ impl Directory {
         };
         let key = street_key(query);
         let mut pins = self.street_search(query, &rank, 24);
-        pins.retain(|p| street_key(&p.name) == key);
+        if !self.complete || exact_only {
+            pins.retain(|p| street_key(&p.name) == key);
+        }
         let other = if let Some(rest) = key.strip_prefix("st ") {
             format!("saint {rest}")
         } else if let Some(rest) = key.strip_prefix("saint ") {
@@ -1057,7 +1067,7 @@ impl Directory {
         let Some(options) = options else { return places };
         let radius = options.metres.and(options.centre.as_ref()).map_or(0., |c| self.centre_radius(c));
         let roads = || {
-            let pins = self.centre_streets(&options.query, options.centre.as_ref(), Some(radius));
+            let pins = self.find_streets(&options.query, options.centre.as_ref(), Some(radius), true);
             self.street_results(options, pins)
         };
         if options.likely {
@@ -1089,9 +1099,30 @@ impl Directory {
         roads()
     }
 
-    /// Towns first, then exact local matches; without those, landmark names
-    /// that start with or contain the typed words. `near` is a point the
-    /// traveller already chose, such as the other end of the journey.
+    // ----- maps.js localMatches, with both full lists loaded -----
+
+    fn complete_matches(&self, text: &str, near: Option<&Centre>, options: Option<&StreetQuery>, has_locality: bool) -> Vec<Hit> {
+        let places = self.named_places(text, near, false);
+        let Some(options) = options else { return places };
+        let use_street = options.likely
+            || (!has_locality
+                && match options.metres {
+                    Some(m) if m != 0. => !places.iter().any(|v| v.station || same_name(v.alias.as_deref().unwrap_or(&v.name), &options.query)),
+                    _ => places.is_empty(),
+                });
+        if !use_street {
+            return places;
+        }
+        let pins = self.find_streets(&options.query, options.centre.as_ref(), options.metres, false);
+        let streets = self.street_results(options, pins);
+        self.combine(places, streets, options, text)
+    }
+
+    /// Towns first, then local matches. With the bundled subsets: exact
+    /// matches, and without those, landmark names that start with or contain
+    /// the typed words. With the full lists: places by name, then streets when
+    /// the text reads as one. `near` is a point the traveller already chose,
+    /// such as the other end of the journey.
     pub fn search(&self, text: &str, near: Option<(f64, f64)>) -> Vec<Hit> {
         let q = trim(text);
         if js_len(q) < 2 {
@@ -1105,10 +1136,16 @@ impl Directory {
         let near = near.map(|(lat, lon)| Centre { name: None, lat, lon });
         let towns: Vec<Hit> = self.towns.search(q).iter().map(Hit::place).collect();
         let options = self.street_query(q, near.as_ref());
-        let mut items = self.first_matches(q, near.as_ref(), options.as_ref(), !towns.is_empty());
-        if items.is_empty() {
-            items = self.named_places(q, near.as_ref(), false);
-        }
+        let mut items = if self.complete {
+            self.complete_matches(q, near.as_ref(), options.as_ref(), !towns.is_empty())
+        } else {
+            let first = self.first_matches(q, near.as_ref(), options.as_ref(), !towns.is_empty());
+            if first.is_empty() {
+                self.named_places(q, near.as_ref(), false)
+            } else {
+                first
+            }
+        };
         for item in &mut items {
             if let Some((_, _, label)) = &mut item.door {
                 // selectedPoint: the name, with the entrance, in 100 units.
@@ -1178,7 +1215,64 @@ mod tests {
 
     fn directory(towns: &str, landmarks: &str) -> Directory {
         let towns = Towns::read(&crate::json::parse(towns.as_bytes()).unwrap()).unwrap();
-        Directory::new(towns, &crate::json::parse(landmarks.as_bytes()).unwrap(), Vec::new()).unwrap()
+        Directory::new(towns, landmarks.as_bytes(), Vec::new(), false).unwrap()
+    }
+
+    /// A minimal RVS1 file: labels in key order, one street pin each.
+    fn rvs1(rows: &[(&str, i32, i32)]) -> Vec<u8> {
+        fn varint(out: &mut Vec<u8>, mut n: u32) {
+            while n >= 128 {
+                out.push((n & 127) as u8 | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        }
+        let zigzag = |n: i32| ((n << 1) ^ (n >> 31)) as u32;
+        let bodies: Vec<Vec<u8>> = rows
+            .iter()
+            .map(|(label, y, x)| {
+                let mut row = vec![label.len() as u8];
+                row.extend(label.as_bytes());
+                for n in [0, zigzag(*y), zigzag(*x)] {
+                    varint(&mut row, n);
+                }
+                row
+            })
+            .collect();
+        let mut out = b"RVS1".to_vec();
+        out.extend((rows.len() as u32).to_le_bytes());
+        let mut at = 12 + 4 * rows.len() as u32;
+        for body in &bodies {
+            out.extend(at.to_le_bytes());
+            at += body.len() as u32;
+        }
+        out.extend(at.to_le_bytes());
+        bodies.iter().for_each(|b| out.extend(b));
+        out
+    }
+
+    // The full street list also offers longer names that start with the
+    // text; the town-centre subset, and an exact-only search, never do.
+    #[test]
+    fn complete_lists_match_streets_by_prefix() {
+        let streets = rvs1(&[("Bute Street", 5147555, -317307), ("Bute Terrace", 5147700, -317200)]);
+        let towns = || Towns::read(&crate::json::parse(br#"[["Cardiff","GB",51.48,-3.18]]"#).unwrap()).unwrap();
+        let names = |d: &Directory, exact| d.find_streets("Bute", None, None, exact).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let complete = Directory::new(towns(), b"[]", streets.clone(), true).unwrap();
+        let subset = Directory::new(towns(), b"[]", streets, false).unwrap();
+        assert_eq!(names(&complete, false), ["Bute Street", "Bute Terrace"]);
+        assert!(names(&complete, true).is_empty());
+        assert!(names(&subset, false).is_empty());
+        assert_eq!(names(&subset, false), names(&subset, true));
+    }
+
+    #[test]
+    fn landmark_rows_are_read_one_at_a_time() {
+        let towns = || Towns::read(&crate::json::parse(br#"[["Cardiff","GB",51.48,-3.18]]"#).unwrap()).unwrap();
+        let d = Directory::new(towns(), br#" [["Hall","museum",5148000,-318000], 7, ["Bad"]] "#, Vec::new(), true).unwrap();
+        assert_eq!(d.landmarks.len(), 1, "Unreadable rows are skipped, as before");
+        assert_eq!(Directory::new(towns(), br#"{"rows":[]}"#, Vec::new(), false).err(), Some("Invalid landmark list"));
+        assert_eq!(Directory::new(towns(), br#"[["Hall","museum",1,2],"#, Vec::new(), false).err(), Some("Unexpected end of JSON"));
     }
 
     // Edges the bundled files rarely reach, so the conformance sample cannot

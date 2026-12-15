@@ -170,10 +170,10 @@ JNIEXPORT void JNICALL FN(nTownsFree)(JNIEnv *env, jclass cls, jlong towns) {
   nav_towns_free(HANDLE(NavTowns, towns));
 }
 
-JNIEXPORT jlong JNICALL FN(nDirectoryNew)(JNIEnv *env, jclass cls, jbyteArray towns, jbyteArray landmarks, jbyteArray streets) {
+JNIEXPORT jlong JNICALL FN(nDirectoryNew)(JNIEnv *env, jclass cls, jbyteArray towns, jbyteArray landmarks, jbyteArray streets, jboolean complete) {
   (void)cls;
   Borrowed a = {0}, b = {0}, c = {0};
-  jlong out = borrow(env, towns, &a) && borrow(env, landmarks, &b) && borrow(env, streets, &c) ? made(env, nav_directory_new(IN(a), IN(b), IN(c))) : 0;
+  jlong out = borrow(env, towns, &a) && borrow(env, landmarks, &b) && borrow(env, streets, &c) ? made(env, nav_directory_new(IN(a), IN(b), IN(c), complete == JNI_TRUE)) : 0;
   give_back(env, &c);
   give_back(env, &b);
   give_back(env, &a);

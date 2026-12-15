@@ -31,10 +31,11 @@ public enum NavCore {
         Towns(try made(bytes(rows) { nav_towns_new($0, $1) }), release: { nav_towns_free($0) })
     }
 
-    /// Index the town list with the bundled landmark list and town-centre
-    /// street index, all uncompressed bytes; either list may be empty.
-    public static func directory(towns: Data, landmarks: Data, streets: Data) throws -> Directory {
-        let handle = raw(towns) { t, tl in raw(landmarks) { l, ll in raw(streets) { nav_directory_new(t, tl, l, ll, $0, $1) } } }
+    /// Index the town list with a landmark list and an RVS1 street index, all
+    /// uncompressed bytes; either list may be empty. `complete` marks the
+    /// planner's full venue and street lists rather than the bundled subsets.
+    public static func directory(towns: Data, landmarks: Data, streets: Data, complete: Bool = false) throws -> Directory {
+        let handle = raw(towns) { t, tl in raw(landmarks) { l, ll in raw(streets) { nav_directory_new(t, tl, l, ll, $0, $1, complete) } } }
         return Directory(try made(handle), release: { nav_directory_free($0) })
     }
 

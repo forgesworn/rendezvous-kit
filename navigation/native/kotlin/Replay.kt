@@ -47,7 +47,7 @@ fun main(args: Array<String>) {
             "guide_reset" -> handle<NavCore.Guide>(f[1]).reset()
             "towns_new" -> made(line, f[1], f[3]) { NavCore.towns(f[2]) }
             "towns_search" -> expect(line, handle<NavCore.Towns>(f[1]).search(f[2]), f[3])
-            "directory_new" -> made(line, f[1], f[5]) { NavCore.directory(f[2].toByteArray(Charsets.UTF_8), f[3].toByteArray(Charsets.UTF_8), hex(f[4])) }
+            "directory_new" -> made(line, f[1], f[6]) { NavCore.directory(f[2].toByteArray(Charsets.UTF_8), f[3].toByteArray(Charsets.UTF_8), hex(f[4]), f[5] == "1") }
             "directory_search" -> expect(line, handle<NavCore.Directory>(f[1]).search(f[2]), f[3])
             "plan_free", "guide_free", "towns_free", "directory_free" -> open.remove(f[1])!!.close()
             "postcode_area" -> expect(line, NavCore.postcodeArea(f[1]), f[2])

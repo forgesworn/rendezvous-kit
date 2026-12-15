@@ -28,11 +28,12 @@ object NavCore {
     fun towns(rows: String): Towns = Towns(nTownsNew(rows.utf8()))
 
     /**
-     * Index the town list with the bundled landmark list and town-centre
-     * street index, all uncompressed bytes; either list may be empty.
+     * Index the town list with a landmark list and an RVS1 street index, all
+     * uncompressed bytes; either list may be empty. [complete] marks the
+     * planner's full venue and street lists rather than the bundled subsets.
      */
-    fun directory(towns: ByteArray, landmarks: ByteArray, streets: ByteArray): Directory =
-        Directory(nDirectoryNew(towns, landmarks, streets))
+    fun directory(towns: ByteArray, landmarks: ByteArray, streets: ByteArray, complete: Boolean = false): Directory =
+        Directory(nDirectoryNew(towns, landmarks, streets, complete))
 
     fun postcodeArea(query: String): String = text(nPostcodeArea(query.utf8()))
 
@@ -102,7 +103,7 @@ object NavCore {
     @JvmStatic private external fun nTownsNew(rows: ByteArray): Long
     @JvmStatic private external fun nTownsSearch(towns: Long, query: ByteArray): ByteArray
     @JvmStatic private external fun nTownsFree(towns: Long)
-    @JvmStatic private external fun nDirectoryNew(towns: ByteArray, landmarks: ByteArray, streets: ByteArray): Long
+    @JvmStatic private external fun nDirectoryNew(towns: ByteArray, landmarks: ByteArray, streets: ByteArray, complete: Boolean): Long
     @JvmStatic private external fun nDirectorySearch(directory: Long, query: ByteArray): ByteArray
     @JvmStatic private external fun nDirectoryFree(directory: Long)
     @JvmStatic private external fun nPostcodeArea(query: ByteArray): ByteArray

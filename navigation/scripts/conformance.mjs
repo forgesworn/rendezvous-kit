@@ -281,7 +281,11 @@ async function expectedSearch(text, near) {
   const options = streetQuery(rows, q, near)
   let items = await firstMatches(q, near, options, found.length > 0)
   if (!items.length) items = await namedPlaces(rows, findLandmarks, q, near)
-  const shaped = items.map((p) => {
+  return plain([...found, ...shape(items)])
+}
+// A street keeps its pin; a place moves to its one tagged main entrance.
+function shape(items) {
+  return items.map((p) => {
     if (p.kind === 'street') return { kind: 'street', name: p.name, hint: p.hint, lat: p.lat, lon: p.lon }
     const chosen = chooseAccess(p)
     const door = chosen.entry > 0
@@ -294,7 +298,6 @@ async function expectedSearch(text, near) {
       label: door ? selectedPoint(chosen).name : undefined,
     }
   })
-  return plain([...found, ...shaped])
 }
 
 const local = core.directory(JSON.stringify(rows), landmarkBytes, streetBytes)
@@ -383,3 +386,74 @@ console.log(
   doors,
   'main entrances',
 )
+
+// 6. The planner's full venue and street lists, as after the traveller
+// downloads them. With both loaded, maps.js localMatches skips firstMatches:
+// places come from every venue name, and streets join, by prefix as well as
+// exact name, when the text reads as a street and no place answers it.
+const findVenues = await openDirectory(mapFile('venues.json.gz'), 'venues')
+const findAllStreets = await openDirectory(mapFile('streets.bin.gz'), 'streets')
+async function expectedComplete(text, near) {
+  const q = text.trim()
+  if (q.length < 2) return []
+  const found = towns(rows, q).map((p) => ({ kind: 'town', ...p }))
+  const options = streetQuery(rows, q, near)
+  const places = await namedPlaces(rows, findVenues, q, near)
+  const useStreet =
+    options &&
+    (options.likely ||
+      (!found.length &&
+        (options.metres
+          ? !places.some((v) => v.stationMatch || sameName(v.alias ?? v.name, options.query))
+          : !places.length)))
+  const items = useStreet ? combine(places, streetResults(rows, options, findAllStreets(options)), options, q) : places
+  return plain([...found, ...shape(items)])
+}
+const venueBytes = gunzipSync(mapFile('venues.json.gz'))
+const allStreetBytes = gunzipSync(mapFile('streets.bin.gz'))
+const complete = core.directory(JSON.stringify(rows), venueBytes, allStreetBytes, true)
+const venueRows = JSON.parse(new TextDecoder().decode(venueBytes))
+const allView = new DataView(allStreetBytes.buffer, allStreetBytes.byteOffset, allStreetBytes.byteLength)
+const allLabel = (i) => {
+  const at = allView.getUint32(8 + i * 4, true)
+  return new TextDecoder().decode(allStreetBytes.subarray(at + 1, at + 1 + allStreetBytes[at]))
+}
+const full = new Set([...searches].filter((s, i) => i < 120))
+for (const text of ['Senedd', 'The Senedd', 'Wales Millennium Centre', 'Bute', 'Bute Street', 'Queen St', 'Westgate', 'Hayes', 'The Hayes, Cardiff', 'Baker Street, London', 'Oxford Street', 'Oxford St, London', '221b Baker Street, London', 'Abbey Road', 'High St'])
+  full.add(text)
+for (let i = 0; i < venueRows.length; i += dense ? 131 : 397) {
+  const [name, type, y, x, , , aliases] = venueRows[i]
+  full.add(name)
+  full.add(name.slice(0, 5))
+  full.add('the ' + name)
+  if (aliases?.length) full.add(aliases[0])
+  if (type === 'station') full.add(name + ' station')
+  const town = ranked.find((r) => Math.abs(r[2] - y / 1e5) < 0.05 && Math.abs(r[3] - x / 1e5) < 0.08)
+  if (town) full.add(name + ', ' + town[0])
+}
+const allCount = allView.getUint32(4, true)
+for (let i = 0; i < allCount; i += dense ? 307 : 911) {
+  const name = allLabel(i)
+  full.add(name)
+  full.add(name.slice(0, 6))
+  const [pin] = findAllStreets({ query: name, exactOnly: true })
+  const town = pin && ranked.find((r) => Math.abs(r[2] - pin.lat) < 0.05 && Math.abs(r[3] - pin.lon) < 0.08)
+  if (!town) continue
+  full.add(name + ', ' + town[0])
+  full.add('7 ' + name + ' ' + town[0])
+}
+let fullHits = 0,
+  fullStreets = 0,
+  fullDoors = 0
+for (const text of full) {
+  for (const near of [undefined, nearCastle]) {
+    const expected = await expectedComplete(text, near)
+    assert.deepEqual(complete.search(text, near), expected, JSON.stringify(text) + (near ? ' near the castle' : '') + ' with the full lists')
+    fullHits += expected.filter((h) => h.kind !== 'town').length
+    fullStreets += expected.filter((h) => h.kind === 'street').length
+    fullDoors += expected.filter((h) => h.label).length
+  }
+}
+assert.ok(fullDoors > 0 && fullStreets > 100, 'The full-list sample must reach entrances and streets')
+complete.free()
+console.log(full.size * 2, 'searches over the full lists agree with the planner:', fullHits, 'local hits,', fullStreets, 'streets,', fullDoors, 'main entrances')

@@ -181,35 +181,39 @@ townsNew('empty-towns', '')
 // Street and landmark search: public landmarks and town-centre streets in
 // Cardiff and central London, cut from the bundled files. Street index rows
 // are self-contained, so a subset keeps the original bytes and order.
-const directoryNew = (name, towns, landmarks, streets) =>
-  record('directory_new', name, towns, landmarks, Buffer.from(streets).toString('hex'),
-    made(name, call(x.nav_directory_new, [field(towns), field(landmarks), streets])))
+const directoryNew = (name, towns, landmarks, streets, complete = false) =>
+  record('directory_new', name, towns, landmarks, Buffer.from(streets).toString('hex'), complete ? '1' : '0',
+    made(name, call(x.nav_directory_new, [field(towns), field(landmarks), streets], complete ? 1 : 0)))
 const directorySearch = (name, query) =>
   record('directory_search', name, query, take(call((p, l) => x.nav_directory_search(handles.get(name), p, l), [field(query)])))
 const near = (lat, lon) => lat > 51.45 && lat < 51.52 && lon > -3.22 && lon < -3.14 || lat > 51.49 && lat < 51.53 && lon > -0.16 && lon < -0.1
 const landmarkRows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/landmarks.json.gz', import.meta.url))))
 const someLandmarks = landmarkRows.filter((r) => near(r[2] / 1e5, r[3] / 1e5))
-const fullIndex = gunzipSync(readFileSync(new URL('../../docs/map/centres.bin.gz', import.meta.url)))
-const view = new DataView(fullIndex.buffer, fullIndex.byteOffset, fullIndex.byteLength)
-const at = (i) => view.getUint32(8 + 4 * i, true)
-const wanted = /^(Queen Street|St Mary Street|Saint Mary Street|Westgate Street|Castle Street|Bute Street|Strand|Trafalgar Square|Whitehall|Charing Cross Road|High Street)$/
-const picked = []
-for (let i = 0, n = view.getUint32(4, true); i < n; i++) {
-  const row = fullIndex.subarray(at(i), at(i + 1))
-  if (wanted.test(decoder.decode(row.subarray(1, 1 + row[0])))) picked.push(row)
+/** The rows of an RVS1 file whose labels match, as a smaller RVS1 file. */
+function streetSubset(file, wanted) {
+  const index = gunzipSync(readFileSync(new URL('../../docs/map/' + file, import.meta.url)))
+  const view = new DataView(index.buffer, index.byteOffset, index.byteLength)
+  const at = (i) => view.getUint32(8 + 4 * i, true)
+  const picked = []
+  for (let i = 0, n = view.getUint32(4, true); i < n; i++) {
+    const row = index.subarray(at(i), at(i + 1))
+    if (wanted.test(decoder.decode(row.subarray(1, 1 + row[0])))) picked.push(row)
+  }
+  const header = 12 + 4 * picked.length
+  const bytes = new Uint8Array(header + picked.reduce((sum, r) => sum + r.length, 0))
+  const out = new DataView(bytes.buffer)
+  bytes.set(encoder.encode('RVS1'))
+  out.setUint32(4, picked.length, true)
+  let offset = header
+  picked.forEach((row, i) => {
+    out.setUint32(8 + 4 * i, offset, true)
+    bytes.set(row, offset)
+    offset += row.length
+  })
+  out.setUint32(8 + 4 * picked.length, offset, true)
+  return bytes
 }
-const header = 12 + 4 * picked.length
-const streets = new Uint8Array(header + picked.reduce((sum, r) => sum + r.length, 0))
-const out = new DataView(streets.buffer)
-streets.set(encoder.encode('RVS1'))
-out.setUint32(4, picked.length, true)
-let offset = header
-picked.forEach((row, i) => {
-  out.setUint32(8 + 4 * i, offset, true)
-  streets.set(row, offset)
-  offset += row.length
-})
-out.setUint32(8 + 4 * picked.length, offset, true)
+const streets = streetSubset('centres.bin.gz', /^(Queen Street|St Mary Street|Saint Mary Street|Westgate Street|Castle Street|Bute Street|Strand|Trafalgar Square|Whitehall|Charing Cross Road|High Street)$/)
 const placeTowns = JSON.stringify(rows.filter((r, i) => /^(Cardiff|London|Westminster|Penarth|Newport)$/.test(r[0]) || i % 4000 === 0))
 directoryNew('places', placeTowns, JSON.stringify(someLandmarks), streets)
 for (const text of [
@@ -226,7 +230,24 @@ free('directory_free', 'places', x.nav_directory_free)
 directoryNew('towns-only', placeTowns, '', new Uint8Array())
 directorySearch('towns-only', { text: 'Cardiff Castle' })
 free('directory_free', 'towns-only', x.nav_directory_free)
+// The planner's full lists, joined as the planner joins them once both are
+// loaded: venues near Cardiff's centre and Westminster, and streets whose
+// names start with the searched ones, so longer names can match.
+const inner = (lat, lon) => lat > 51.47 && lat < 51.49 && lon > -3.19 && lon < -3.16 || lat > 51.495 && lat < 51.51 && lon > -0.135 && lon < -0.12
+const venueRows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/venues.json.gz', import.meta.url))))
+const someVenues = venueRows.filter((r) => inner(r[2] / 1e5, r[3] / 1e5) || /^(Senedd|Wales Millennium Centre)$/.test(r[0]))
+const fullStreets = streetSubset('streets.bin.gz', /^(Queen Street|Queen Square|St Mary Street|Saint Mary Street|Westgate Street|Bute (Street|Terrace|Place)|Strand|Whitehall|The Hayes|Hayes)/)
+directoryNew('complete', placeTowns, JSON.stringify(someVenues), fullStreets, true)
+for (const text of [
+  'Senedd', 'Wales Millennium Centre', 'Queen Street, Cardiff', 'Queen St Cardiff', 'Bute', 'Bute Street, Cardiff', 'The Hayes, Cardiff',
+  'Hayes', '10 Queen Street, Cardiff', 'Whitehall', 'Cardiff Central station', 'Strand London', 'Cardiff', 'Ca', '',
+])
+  directorySearch('complete', { text })
+directorySearch('complete', { text: 'Queen Street', near: { lat: 51.4822, lon: -3.1812 } })
+directorySearch('complete', { text: 'Westgate', near: { lat: 51.4822, lon: -3.1812 } })
+free('directory_free', 'complete', x.nav_directory_free)
 directoryNew('bad-landmarks', placeTowns, '{"rows":1}', new Uint8Array())
+directoryNew('bad-landmark-json', placeTowns, '[["Castle","castle",5148000,-318000],', new Uint8Array(), true)
 directoryNew('bad-streets', placeTowns, '[]', streets.subarray(0, 40))
 directoryNew('bad-towns', 'nonsense', '[]', streets)
 

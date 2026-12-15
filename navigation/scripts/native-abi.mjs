@@ -13,6 +13,7 @@ const types = {
   usize: 'size_t',
   f64: 'double',
   u32: 'uint32_t',
+  bool: 'bool',
   '*mut NavBuffer': 'NavBuffer *',
   '*const Plan': 'const NavPlan *',
   '*mut Plan': 'NavPlan *',

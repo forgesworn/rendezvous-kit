@@ -16,6 +16,7 @@
 #ifndef FORGESWORN_NAV_H
 #define FORGESWORN_NAV_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -62,11 +63,13 @@ NavTowns *nav_towns_new(const uint8_t *ptr, size_t len);
 NavBuffer *nav_towns_search(const NavTowns *towns, const uint8_t *ptr, size_t len);
 void nav_towns_free(NavTowns *towns);
 
-/* The town directory (JSON rows) with the bundled landmark list (JSON rows)
- * and town-centre street index (uncompressed RVS1); either list may be empty.
- * Searches take {"text":"...","near":{"lat":..,"lon":..}}, near optional,
- * and run on the device. */
-NavDirectory *nav_directory_new(const uint8_t *towns_ptr, size_t towns_len, const uint8_t *landmarks_ptr, size_t landmarks_len, const uint8_t *streets_ptr, size_t streets_len);
+/* The town directory (JSON rows) with a landmark list (JSON rows) and a
+ * street index (uncompressed RVS1); either list may be empty. complete is
+ * false for the bundled landmark and town-centre street subsets, true for the
+ * planner's full venue and street lists. Searches take
+ * {"text":"...","near":{"lat":..,"lon":..}}, near optional, and run on the
+ * device. */
+NavDirectory *nav_directory_new(const uint8_t *towns_ptr, size_t towns_len, const uint8_t *landmarks_ptr, size_t landmarks_len, const uint8_t *streets_ptr, size_t streets_len, bool complete);
 NavBuffer *nav_directory_search(const NavDirectory *directory, const uint8_t *ptr, size_t len);
 void nav_directory_free(NavDirectory *directory);
 

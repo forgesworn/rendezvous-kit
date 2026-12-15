@@ -94,10 +94,12 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
         free: h.free,
       }
     },
-    /** Index the town list with the bundled landmark and town-centre street
-     * lists (uncompressed bytes; either may be empty). Searching sends nothing. */
-    directory(towns, landmarks = new Uint8Array(), streets = new Uint8Array()) {
-      const h = owned(handle(call(x.nav_directory_new, [towns, landmarks, streets])), x.nav_directory_free)
+    /** Index the town list with a landmark list and an RVS1 street index
+     * (uncompressed bytes; either may be empty). `complete` marks the
+     * planner's full venue and street lists rather than the bundled subsets.
+     * Searching sends nothing. */
+    directory(towns, landmarks = new Uint8Array(), streets = new Uint8Array(), complete = false) {
+      const h = owned(handle(call(x.nav_directory_new, [towns, landmarks, streets], complete ? 1 : 0)), x.nav_directory_free)
       return {
         /** `near` is a point already chosen, such as the other end of the trip. */
         search: (text, near) => take(call((p, l) => x.nav_directory_search(h.ptr, p, l), [near ? { text, near } : { text }])),

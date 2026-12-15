@@ -264,9 +264,9 @@ int main(int argc, char **argv) {
     else if (IS("towns_new") && n == 4) made("towns_new", f[1], 't', nav_towns_new(bytes(f[2]), f[2].len), f[3]);
     else if (IS("towns_search") && n == 4) output("towns_search", nav_towns_search(find(f[1], 't'), bytes(f[2]), f[2].len), f[3]);
     else if (IS("towns_free") && n == 2) nav_towns_free(find(f[1], 't')), drop(f[1]);
-    else if (IS("directory_new") && n == 6) {
+    else if (IS("directory_new") && n == 7) {
       Bytes streets = unhex(f[4]);
-      made("directory_new", f[1], 'd', nav_directory_new(bytes(f[2]), f[2].len, bytes(f[3]), f[3].len, streets.ptr, streets.len), f[5]);
+      made("directory_new", f[1], 'd', nav_directory_new(bytes(f[2]), f[2].len, bytes(f[3]), f[3].len, streets.ptr, streets.len, f[5].len == 1 && f[5].text[0] == '1'), f[6]);
       free(streets.ptr);
     } else if (IS("directory_search") && n == 4)
       output("directory_search", nav_directory_search(find(f[1], 'd'), bytes(f[2]), f[2].len), f[3]);

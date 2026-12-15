@@ -58,7 +58,7 @@ final class ReplayTests: XCTestCase {
             case "towns_new": made(line, f[1], f[3]) { try NavCore.towns(rows: String(f[2])) }
             case "towns_search": expect(line, try (open[String(f[1])] as! NavCore.Towns).search(String(f[2])), f[3])
             case "directory_new":
-                made(line, f[1], f[5]) { try NavCore.directory(towns: Data(f[2].utf8), landmarks: Data(f[3].utf8), streets: hex(f[4])) }
+                made(line, f[1], f[6]) { try NavCore.directory(towns: Data(f[2].utf8), landmarks: Data(f[3].utf8), streets: hex(f[4]), complete: f[5] == "1") }
             case "directory_search": expect(line, try (open[String(f[1])] as! NavCore.Directory).search(String(f[2])), f[3])
             case "plan_free", "guide_free", "towns_free", "directory_free": open.removeValue(forKey: String(f[1]))!.close()
             case "postcode_area": expect(line, NavCore.postcodeArea(String(f[1])), f[2])
