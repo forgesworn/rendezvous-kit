@@ -1,7 +1,7 @@
 // Offline shell. Serves only the application's own fixed files. Routes,
 // traffic and postcode packs are never cached here, and a saved journey
 // lives in a separate cache that only the page reads.
-const shell = 'navigation-shell-v2'
+const shell = 'navigation-shell-v3'
 const files = [
   './',
   './index.html',
@@ -15,6 +15,8 @@ const files = [
   './manifest.webmanifest',
   './icon.svg',
   './shared/cities.json.gz',
+  './shared/landmarks.json.gz',
+  './shared/centres.bin.gz',
   './shared/land.json',
 ]
 self.addEventListener('install', (event) => {

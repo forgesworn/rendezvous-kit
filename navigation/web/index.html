@@ -30,13 +30,13 @@
             <h1 id="plan-title">Where to?</h1>
             <div class="field">
               <label for="to" class="sr-only">Destination</label>
-              <input id="to" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="to-results" aria-describedby="to-error" />
+              <input id="to" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="to-results" aria-describedby="to-error" />
               <p id="to-error" class="error" hidden></p>
               <ul id="to-results" class="results" aria-label="Destination matches"></ul>
             </div>
             <div class="field">
               <label for="from">From</label>
-              <input id="from" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="from-results" aria-describedby="from-error" />
+              <input id="from" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="from-results" aria-describedby="from-error" />
               <p id="from-error" class="error" hidden></p>
               <ul id="from-results" class="results" aria-label="Start matches"></ul>
               <button id="here" type="button" class="secondary">Use my location</button>
@@ -86,6 +86,7 @@
               <ul>
                 <li>Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).</li>
                 <li>Town names and postcodes from GeoNames, CC BY 4.0.</li>
+                <li>Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.</li>
                 <li>Contains Royal Mail data © Royal Mail copyright and database right 2022.</li>
                 <li>Land outline from Natural Earth (public domain).</li>
                 <li>Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.</li>

@@ -223,6 +223,26 @@ try {
     Date.now = window.__realNow
     window.__geo.position = null
   })
+  // Streets and landmarks come from the bundled lists: typing sends nothing,
+  // and no request anywhere carries the text.
+  const seen = []
+  page.on('request', (r) => seen.push(decodeURIComponent(r.url())))
+  await $('from').fill('British Museum')
+  await page.locator('#from-results button[data-kind=place]', { hasText: 'British Museum' }).first().waitFor()
+  await shot(page, 'search-place')
+  await page.locator('#from-results button[data-kind=place]', { hasText: /^British Museummuseum/ }).click()
+  assert.equal(await $('from').inputValue(), 'British Museum · Main entrance', 'A single main entrance is chosen and named')
+  await $('from').fill('Queen Street, Cardiff')
+  const street = page.locator('#from-results button[data-kind=street]', { hasText: 'Queen Street, Cardiff' })
+  await street.waitFor()
+  assert.equal(await page.locator('#from-results li.credit').count(), 1, 'Local places are credited')
+  await street.click()
+  assert.equal(await $('from').inputValue(), 'Queen Street, Cardiff')
+  await $('from').fill('Senedd Cymru Quayside')
+  await page.locator('#from-results li', { hasText: 'Not in the built-in lists' }).waitFor()
+  assert.equal(calls.length, 1, 'Street and landmark search stays on the device')
+  // The lists were opened when a field first took focus, so searching requests nothing at all.
+  assert.deepEqual(seen, [], 'Searching streets and landmarks requests nothing')
   await $('from').fill('Cardiff')
   await page.locator('#from-results button', { hasText: 'Cardiff, GB' }).first().click()
   assert.equal(calls.length, 1, 'Town search stays on the device')

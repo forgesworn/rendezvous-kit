@@ -111,7 +111,7 @@ writeFileSync(
     `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n` +
     `    /** The debug state gallery: true only in the check's own build. */\n    const val GALLERY = ${gallery}\n}\n`,
 )
-copyFileSync(resolve(here, '../docs/map/cities.json.gz'), join(out, 'assets/cities.json.gz'))
+for (const file of ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz']) copyFileSync(resolve(here, '../docs/map', file), join(out, 'assets', file))
 writeFileSync(join(out, 'assets/land.json.gz'), gzipSync(readFileSync(resolve(here, '../docs/map/land.json')), { level: 9 }))
 // Fixture data for the gallery goes into the check build's assets only.
 const galleryFile = join(out, 'assets/gallery.json')
@@ -252,7 +252,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -289,6 +289,8 @@ async function runGallery() {
     await adb('shell', 'am', 'force-stop', PACKAGE)
     await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity', '--es', 'gallery', state)
     await sleep(1800)
+    // A cold start opens the place lists before the first search shows.
+    if (state === 'plan-places') await waitFor(withText('Cardiff Castle'), 'the place matches')
   }
   try {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
@@ -383,6 +385,8 @@ try {
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
 
   // Launch: our screen, no permission prompt, no request, no location granted.
+  // A shade left open by an earlier run would hide it.
+  await adb('shell', 'cmd', 'statusbar', 'collapse')
   const nodes = await waitFor(withText('Find routes'), 'the plan screen').then(() => screen())
   assert.ok(nodes.every((n) => !n.package || n.package === PACKAGE), 'Only the app is on screen at launch, with no permission prompt')
   assert.equal(calls.length, 0, 'Nothing is requested at launch')
@@ -394,6 +398,28 @@ try {
   // Destination and start, typed as coordinates and chosen from the matches.
   // Fields move as matches appear, so each is found afresh before it is tapped.
   const field = async (i) => (await screen()).filter((n) => n.class === 'android.widget.EditText')[i]
+  const clear = async (i) => {
+    await tap(await field(i))
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', ...Array(40).fill('67'))
+  }
+  // Landmarks and town-centre streets come from lists in the app: typing sends nothing.
+  await tap(await field(0))
+  await adb('shell', 'input', 'text', 'British%sMuseum')
+  await tap(await waitFor(containing('museum · near'), 'the landmark match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'British Museum · Main entrance', 'the main entrance, chosen and named')
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Queen%sStreet,%sCardiff')
+  await waitFor(withText('Places © OpenStreetMap contributors'), 'the credit under local matches')
+  await shot('1-search')
+  await tap(await waitFor(containing('Street pin'), 'the street match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'Queen Street, Cardiff', 'the chosen street')
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Senedd%sCymru%sQuayside')
+  await waitFor(containing('Not in the built-in lists'), 'the empty state')
+  await clear(0)
+  assert.equal(calls.length, 0, 'Searching landmarks and streets sends nothing')
+  pass('landmarks and town-centre streets are matched on the device, with a main entrance and a credit')
+
   await tap(await field(0))
   await adb('shell', 'input', 'text', `${senedd.lat},${senedd.lon}`)
   await tap(await waitFor(containing('Typed coordinates'), 'the destination match'))
@@ -696,7 +722,15 @@ try {
   await sleep(1500)
   assert.equal((await registrations()).open.length, 1, 'Following once more, out of sight')
   await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
-  await tap(await waitFor((n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true', 'the notification Stop'))
+  // A silent notification below a system one shows collapsed: drag it open.
+  const notificationStop = (n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true'
+  await waitFor(containing('Arrive about'), 'the guidance notification')
+  if (!(await screen()).some(notificationStop)) {
+    const [x1, y1, x2, y2] = (await waitFor(containing('Arrive about'), 'the guidance notification')).bounds.match(/\d+/g).map(Number)
+    const x = String((x1 + x2) >> 1)
+    await adb('shell', 'input', 'swipe', x, String((y1 + y2) >> 1), x, String(y2 + 400), '400')
+  }
+  await tap(await waitFor(notificationStop, 'the notification Stop'))
   await sleep(1500)
   await adb('shell', 'cmd', 'statusbar', 'collapse')
   assert.deepEqual((await registrations()).open, [], 'Stop in the notification ends location')

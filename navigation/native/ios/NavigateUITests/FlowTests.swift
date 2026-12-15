@@ -73,6 +73,31 @@ final class FlowTests: XCTestCase {
         try shot("1-plan")
         pass("launch shows the plan screen with no request and no location prompt")
 
+        // Landmarks and town-centre streets come from lists in the app: typing sends nothing.
+        let to = app.textFields["to"]
+        to.tap()
+        to.typeText("British Museum")
+        let museum = app.buttons.containing(NSPredicate(format: "label CONTAINS 'museum · near'")).firstMatch
+        wait(museum, "the landmark match")
+        museum.tap()
+        XCTAssertEqual(to.value as? String, "British Museum · Main entrance", "A single main entrance is chosen and named")
+        to.tap()
+        to.buttons["Clear text"].tap()
+        to.typeText("Queen Street, Cardiff")
+        let street = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Street pin'")).firstMatch
+        wait(street, "the street match")
+        XCTAssertTrue(text("Places © OpenStreetMap contributors").exists, "Local matches are credited")
+        try shot("1-search")
+        street.tap()
+        XCTAssertEqual(to.value as? String, "Queen Street, Cardiff")
+        to.tap()
+        to.buttons["Clear text"].tap()
+        to.typeText("Senedd Cymru Quayside")
+        wait(text("Not in the built-in lists"), "the empty state")
+        to.buttons["Clear text"].tap()
+        XCTAssertEqual(try received().count, 0, "Searching landmarks and streets sends nothing")
+        pass("landmarks and town-centre streets are matched on the device, with a main entrance and a credit")
+
         // Destination and start, typed as coordinates and chosen from the matches.
         for (field, typed) in [("to", try setting("NAV_TO")), ("from", try setting("NAV_FROM"))] {
             app.textFields[field].tap()

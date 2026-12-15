@@ -13,6 +13,8 @@ const root = await realpath(resolve(here, 'web'))
 // Fixed data shared with the planner, served under the app's own origin.
 const shared = {
   '/shared/cities.json.gz': resolve(here, '../docs/map/cities.json.gz'),
+  '/shared/landmarks.json.gz': resolve(here, '../docs/map/landmarks.json.gz'),
+  '/shared/centres.bin.gz': resolve(here, '../docs/map/centres.bin.gz'),
   '/shared/land.json': resolve(here, '../docs/map/land.json'),
 }
 const mime = {

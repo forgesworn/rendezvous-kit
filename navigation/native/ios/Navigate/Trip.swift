@@ -44,7 +44,7 @@ final class Trip {
     var planMode = "drive"
     var mode = "drive"
     var avoid: [String] = []
-    var towns: NavCore.Towns?
+    var places: NavCore.Directory?
     var plan: NavCore.Plan?
     var summary: [[String: Any]] = []
     var selected = 0
@@ -116,13 +116,16 @@ final class Trip {
     static let resumed = Notification.Name("navigate.resumed")
     static let expired = Notification.Name("navigate.expired")
 
-    /// The town directory shipped with the app, indexed on first use. Called on `work`.
-    func directory() throws -> NavCore.Towns {
-        if let towns { return towns }
-        guard let url = Bundle.main.url(forResource: "cities.json", withExtension: "gz") else { throw Service.Failed(message: "The town list is missing.") }
-        let data = try gunzip(Data(contentsOf: url), limit: 32 << 20)
-        let made = try NavCore.towns(rows: String(decoding: data, as: UTF8.self))
-        towns = made
+    /// The town, landmark and town-centre street lists shipped with the app,
+    /// indexed on first use. Called on `work`.
+    func directory() throws -> NavCore.Directory {
+        if let places { return places }
+        func read(_ name: String, _ kind: String) throws -> Data {
+            guard let url = Bundle.main.url(forResource: name, withExtension: kind) else { throw Service.Failed(message: "The place lists are missing.") }
+            return try gunzip(Data(contentsOf: url), limit: 32 << 20)
+        }
+        let made = try NavCore.directory(towns: read("cities.json", "gz"), landmarks: read("landmarks.json", "gz"), streets: read("centres.bin", "gz"))
+        places = made
         return made
     }
 

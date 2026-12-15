@@ -285,7 +285,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     }
 
     private func configure(_ field: UITextField, _ which: String, _ name: String) {
-        field.placeholder = "Town, postcode or coordinates"
+        field.placeholder = "Place, street or postcode"
         field.accessibilityLabel = name
         field.accessibilityIdentifier = which
         field.font = UIFont.preferredFont(forTextStyle: .body)
@@ -362,8 +362,12 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             return
         }
         let edit = edits[field, default: 0]
+        // The other end, once chosen, ranks nearby matches first. It stays here.
+        var query: [String: Any] = ["text": q]
+        if let other = field === toField ? trip.from : trip.to { query["near"] = ["lat": other.lat, "lon": other.lon] }
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: query)) ?? Data(), as: UTF8.self)
         trip.work.async { [trip] in
-            let outcome = Result { try parsed(trip.directory().search(q)) }
+            let outcome = Result { try parsed(trip.directory().search(text)) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, edits[field, default: 0] == edit else { return }
                 clear(list)
@@ -371,10 +375,15 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                 case let .failure(error): statusLine.text = error.localizedDescription
                 case let .success(value):
                     let hits = value as? [[String: Any]] ?? []
-                    if hits.isEmpty { list.addArrangedSubview(label("No town matches. Try a postcode or coordinates.", style: .subheadline, quiet: true)) }
+                    if hits.isEmpty { list.addArrangedSubview(label("Not in the built-in lists. Try a town, a postcode or coordinates.", style: .subheadline, quiet: true)) }
                     for hit in hits {
                         guard let name = hit["name"] as? String, let lat = hit["lat"] as? Double, let lon = hit["lon"] as? Double else { continue }
-                        list.addArrangedSubview(row(name, hit["hint"] as? String ?? "") { [unowned self] in self.choose(field, Place(name: name, lat: lat, lon: lon)) })
+                        // A landmark with one main entrance routes there, and says so.
+                        let place = Place(name: hit["label"] as? String ?? name, lat: lat, lon: lon)
+                        list.addArrangedSubview(row(name, keepUnits(hit["hint"] as? String ?? "")) { [unowned self] in self.choose(field, place) })
+                    }
+                    if hits.contains(where: { ["place", "street"].contains($0["kind"] as? String) }) {
+                        list.addArrangedSubview(label("Places © OpenStreetMap contributors", style: .footnote, quiet: true))
                     }
                 }
             }
@@ -382,7 +391,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     }
 
     private func lookUpPostcode(_ field: UITextField, _ area: String, _ q: String) {
-        ask(trip, "postcode", area, refused: { [weak self] in self?.statusLine.text = "Postcode not looked up. Try a town or coordinates." }) { [unowned self] in
+        ask(trip, "postcode", area, refused: { [weak self] in self?.statusLine.text = "Postcode not looked up. Try a place, a street or coordinates." }) { [unowned self] in
             statusLine.text = "Looking up the postcode…"
             let edit = edits[field, default: 0]
             // Unpacking and matching a postcode area is heavy: off the main thread.
@@ -507,6 +516,14 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         field.text = text
         search(field)
     }
+
+    /// Keep a distance with its unit when a hint wraps: "15 m", "1.8 km".
+    private func keepUnits(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(\d) (k?m)\b"#, with: "$1\u{00A0}$2", options: .regularExpression)
+    }
+
+    /// A start chosen as a tapped match would choose it, for the gallery.
+    func chooseStart(_ place: Place) { choose(fromField, place) }
 }
 
 // MARK: - Privacy and data
@@ -540,6 +557,7 @@ final class PrivacyController: UIViewController {
         rows += bullets([
             "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
             "Town names and postcodes from GeoNames, CC BY 4.0.",
+            "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
             "Land outline from Natural Earth (public domain).",
             "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",

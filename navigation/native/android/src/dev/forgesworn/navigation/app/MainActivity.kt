@@ -365,7 +365,7 @@ class MainActivity : Activity() {
         shownSaved = null
         val heading = heading("Where to?")
         a.addView(heading)
-        toField = field("Town, postcode or coordinates", "to").also { it.contentDescription = "Destination" }
+        toField = field("Place, street or postcode", "to").also { it.contentDescription = "Destination" }
         a.addView(toField, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         toError = label("", 14f, colour = "danger")
         a.addView(toError)
@@ -373,7 +373,7 @@ class MainActivity : Activity() {
         a.addView(toResults)
         val fromLabel = label("From", bold = true).apply { setPadding(0, dp(20), 0, dp(4)) }
         a.addView(fromLabel)
-        fromField = field("Town, postcode or coordinates", "from")
+        fromField = field("Place, street or postcode", "from")
         fromLabel.labelFor = View.generateViewId().also { fromField.id = it }
         a.addView(fromField)
         fromError = label("", 14f, colour = "danger")
@@ -1123,6 +1123,7 @@ class MainActivity : Activity() {
         for (line in listOf(
             "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
             "Town names and postcodes from GeoNames, CC BY 4.0.",
+            "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
             "Land outline from Natural Earth (public domain).",
             "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
@@ -1350,7 +1351,7 @@ class MainActivity : Activity() {
 
     private fun refused(kind: String) {
         when (kind) {
-            "postcode" -> v.planStatus = "Postcode not looked up. Try a town or coordinates."
+            "postcode" -> v.planStatus = "Postcode not looked up. Try a place, a street or coordinates."
             "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
             "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
@@ -1501,8 +1502,11 @@ class MainActivity : Activity() {
             return
         }
         val assets = assets
+        // The other end, once chosen, ranks nearby matches first. It stays here.
+        val query = JSONObject().put("text", q)
+        (if (which == "to") v.from else v.to)?.let { query.put("near", JSONObject().put("lat", it.lat).put("lon", it.lon)) }
         Visit.lookup.execute {
-            val outcome = runCatching { directory(assets).search(q) }
+            val outcome = runCatching { directory(assets).search(query.toString()) }
             v.main.post { v.screen?.showMatches(which, q, outcome) }
         }
     }
@@ -1512,22 +1516,34 @@ class MainActivity : Activity() {
         if (input.text.toString().trim() != q || (if (which == "to") v.to else v.from) != null) return
         val list = results(which)
         list.removeAllViews()
-        outcome.onFailure { status.update(it.message ?: "The town list could not be loaded.") }
+        outcome.onFailure { status.update(it.message ?: "The place lists could not be loaded.") }
         outcome.onSuccess { text ->
             val hits = parsed(text) as JSONArray
-            if (hits.length() == 0) list.addView(label("No town matches. Try a postcode or coordinates.", 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) })
+            if (hits.length() == 0) list.addView(muted("Not in the built-in lists. Try a town, a postcode or coordinates."))
+            var local = false
             for (i in 0 until hits.length()) {
                 val hit = hits.getJSONObject(i)
-                val place = Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon"))
-                list.addView(matchRow(place.name, hit.optString("hint", "")) { choose(which, place) })
+                val name = hit.getString("name")
+                local = local || hit.optString("kind") == "place" || hit.optString("kind") == "street"
+                // A landmark with one main entrance routes there, and says so.
+                val place = Place(hit.optString("label", name), hit.getDouble("lat"), hit.getDouble("lon"))
+                list.addView(matchRow(name, keepUnits(hit.optString("hint", ""))) { choose(which, place) })
             }
+            if (local) list.addView(muted("Places © OpenStreetMap contributors"))
         }
     }
 
-    /** The town directory shipped with the app, indexed on first use. */
-    private fun directory(assets: android.content.res.AssetManager): NavCore.Towns = synchronized(Visit) {
-        v.towns ?: NavCore.towns(String(gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "The town list is too large") }), Charsets.UTF_8))
-            .also { v.towns = it }
+    private fun muted(text: String) = label(text, 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) }
+
+    /** Keep a distance with its unit when a hint wraps: "15 m", "1.8 km". */
+    private fun keepUnits(text: String) = text.replace(Regex("(\\d) (k?m)\\b"), "$1\u00a0$2")
+
+    /** The town, landmark and town-centre street lists shipped with the app, indexed on first use. */
+    private fun directory(assets: android.content.res.AssetManager): NavCore.Directory = synchronized(Visit) {
+        v.places ?: run {
+            fun read(name: String) = gunzip(assets.open(name).use { bounded(it, 8 shl 20, "A place list is too large") }, 16 shl 20)
+            NavCore.directory(read("cities.json.gz"), read("landmarks.json.gz"), read("centres.bin.gz"))
+        }.also { v.places = it }
     }
 
     private fun lookUpPostcode(which: String, area: String, q: String) = ask("postcode", area) {

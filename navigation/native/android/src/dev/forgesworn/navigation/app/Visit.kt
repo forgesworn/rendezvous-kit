@@ -71,7 +71,7 @@ object Visit {
     var from: Place? = null
     var mode = "drive"
     val avoid = linkedSetOf<String>()
-    var towns: NavCore.Towns? = null
+    var places: NavCore.Directory? = null
     var plan: NavCore.Plan? = null
     var planTo = ""
     var summary = JSONArray()
@@ -277,7 +277,8 @@ object Visit {
     fun back() {
         if (leftAt > 0 && System.currentTimeMillis() - leftAt > Config.IDLE_VISIT_MS) expire()
         leftAt = 0
-        if (!following) return
+        // The gallery feeds its own fixes and never reads the device's position.
+        if (!following || gallery) return
         // Notifications allowed since guidance paused: it may now carry on out of sight.
         if (!background && GuidanceService.allowed(app)) {
             background = runCatching { GuidanceService.start(app) }.isSuccess

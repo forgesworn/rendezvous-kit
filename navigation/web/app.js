@@ -214,12 +214,22 @@ function ask(kind, ...args) {
 }
 
 // ---------- Search ----------
+/** Keep a distance with its unit when a hint wraps: "15 m", "1.8 km". */
+const keepUnits = (text) => text.replace(/(\d) (k?m)\b/g, '$1\u00a0$2')
+
+// The town, landmark and town-centre street lists ship with the app (sw.js
+// keeps them offline), so a search sends nothing and never names its text.
 let directory = null
 function loadDirectory() {
   directory ??= (async () => {
-    const res = await fetch('./shared/cities.json.gz')
-    if (!res.ok) throw Error('The town list could not be loaded.')
-    return core.towns(await gunzip(new Uint8Array(await res.arrayBuffer())))
+    const files = await Promise.all(
+      ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz'].map(async (name) => {
+        const res = await fetch('./shared/' + name)
+        if (!res.ok) throw Error('The place lists could not be loaded.')
+        return gunzip(new Uint8Array(await res.arrayBuffer()))
+      }),
+    )
+    return core.directory(...files)
   })().catch((e) => {
     directory = null // try again on the next search
     throw e
@@ -250,7 +260,7 @@ async function search(which) {
       element('span', { className: 'hint', textContent: 'Asks first. Sends only ' + area + '.' }),
     )
     button.addEventListener('click', async () => {
-      if (!(await ask('postcode', area))) return status('Postcode not looked up. Try a town or coordinates.')
+      if (!(await ask('postcode', area))) return status('Postcode not looked up. Try a place, a street or coordinates.')
       try {
         const pack = await gunzip(await request(new URL('postal/' + area + '.json.gz', service), { limit: 8 << 20 }))
         const [hit] = core.postcodeMatch(pack, q)
@@ -262,25 +272,32 @@ async function search(which) {
     })
     return list.replaceChildren(element('li', {}, button))
   }
-  const towns = await loadDirectory()
+  const places = await loadDirectory()
   if (input.value.trim() !== q) return
-  const hits = towns.search(q)
+  // The other end, once chosen, ranks nearby matches first. It stays here.
+  const other = state[which === 'to' ? 'from' : 'to']
+  const hits = places.search(q, other ? { lat: other.lat, lon: other.lon } : undefined)
   list.replaceChildren(
     ...hits.map((hit) => {
       const button = element(
         'button',
         { type: 'button', className: 'result' },
         element('span', { className: 'name', textContent: hit.name }),
-        hit.hint ? element('span', { className: 'hint', textContent: hit.hint }) : null,
+        hit.hint ? element('span', { className: 'hint', textContent: keepUnits(hit.hint) }) : null,
       )
-      button.addEventListener('click', () => choose(which, hit))
+      button.dataset.kind = hit.kind
+      button.addEventListener('click', () => choose(which, { name: hit.label ?? hit.name, lat: hit.lat, lon: hit.lon }))
       return element('li', {}, button)
     }),
   )
-  if (!hits.length) list.replaceChildren(element('li', { className: 'hint', textContent: 'No town matches. Try a postcode or coordinates.' }))
+  if (hits.some((hit) => hit.kind === 'place' || hit.kind === 'street'))
+    list.append(element('li', { className: 'hint credit', textContent: 'Places © OpenStreetMap contributors' }))
+  if (!hits.length) list.replaceChildren(element('li', { className: 'hint', textContent: 'Not in the built-in lists. Try a town, a postcode or coordinates.' }))
 }
 for (const which of ['to', 'from']) {
   let timer
+  // Open the bundled lists while the traveller starts typing.
+  $(which).addEventListener('focus', () => loadDirectory().catch(() => {}), { once: true })
   $(which).addEventListener('input', () => {
     clearTimeout(timer)
     timer = setTimeout(() => search(which).catch((e) => status(e.message)), 120)

@@ -103,6 +103,10 @@ enum Gallery {
         switch state {
         case "plan": break
         case "plan-matches": planScreen.type("Card", into: "to")
+        // Landmarks from the built-in lists, ranked near the chosen start, with their credit.
+        case "plan-places":
+            planScreen.chooseStart(Place(name: names["from"]!, lat: places["castle"]!["lat"] as! Double, lon: places["castle"]!["lon"] as! Double))
+            planScreen.type("Cardiff C", into: "to")
         case "plan-error": planScreen.findRoutes()
         case "consent-route": consent("route", nil, over: planScreen)
         case "consent-follow": consent("follow", nil, over: plan("routes-2"))

@@ -59,6 +59,12 @@ object Gallery {
         when (state) {
             "plan" -> {}
             "plan-matches" -> { v.toText = "Card"; v.fromText = ""; screen.typeInto("to") }
+            // Landmarks from the built-in lists, ranked near the chosen start, with their credit.
+            "plan-places" -> {
+                v.choose("from", Place(names.getString("from"), castle.getDouble("lat"), castle.getDouble("lon")))
+                v.toText = "Cardiff C"
+                screen.typeInto("to")
+            }
             "plan-error" -> screen.findFromGallery()
             "consent-route" -> screen.showConsentFromGallery("route", null)
             "consent-follow" -> screen.showConsentFromGallery("follow", null)

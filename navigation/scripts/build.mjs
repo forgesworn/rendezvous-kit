@@ -32,7 +32,7 @@ if (process.argv.includes('--wasm')) {
   rmSync(dist, { recursive: true, force: true })
   cpSync(resolve(here, 'web'), dist, { recursive: true })
   mkdirSync(resolve(dist, 'shared'))
-  for (const file of ['cities.json.gz', 'land.json']) copyFileSync(resolve(here, '../docs/map', file), resolve(dist, 'shared', file))
+  for (const file of ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz', 'land.json']) copyFileSync(resolve(here, '../docs/map', file), resolve(dist, 'shared', file))
   // The shell list in sw.js must name only files that exist in the build.
   const shell = [...readFileSync(resolve(dist, 'sw.js'), 'utf8').matchAll(/'\.\/([^']*)'/g)].map((m) => m[1]).filter(Boolean)
   for (const file of shell) readFileSync(resolve(dist, file))
