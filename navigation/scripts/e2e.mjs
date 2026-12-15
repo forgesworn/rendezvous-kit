@@ -556,6 +556,76 @@ try {
   await lists.close()
   console.log('full lists passed')
 
+  // Choosing a point on the map: drawn on the device, so moving it sends nothing.
+  const picking = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+  watch(picking)
+  await picking.addInitScript(devices)
+  const g = await picking.newPage()
+  g.setDefaultTimeout(15000)
+  lastPage = g
+  await g.goto(server.site)
+  await g.waitForSelector('body[data-ready=true]')
+  const pickBefore = calls.length
+  const pickSeen = []
+  g.on('request', (r) => {
+    if (!r.url().startsWith(server.site)) pickSeen.push(r.url())
+  })
+  const surface = g.locator('#picker .picker-map')
+  const use = g.locator('#picker [data-pick=use]')
+  // Drag a town's dot to the pin, in the middle of the map.
+  const toPin = async (name) => {
+    const box = await surface.boundingBox()
+    const at = await g.locator('#picker text.town-name', { hasText: new RegExp('^' + name + '$') }).first().evaluate((t) => t.dataset.at.split(',').map(Number))
+    await g.mouse.move(box.x + at[0], box.y + at[1])
+    await g.mouse.down()
+    await g.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+    await g.mouse.up()
+  }
+  // Leaving without a point changes nothing, and focus goes back to the button.
+  await g.click('button.pick[data-field=from]')
+  await g.locator('#picker').waitFor({ state: 'visible' })
+  assert.equal(await g.locator('#picker-title').innerText(), 'Choose the start')
+  await g.keyboard.press('Escape')
+  await g.locator('#picker').waitFor({ state: 'hidden' })
+  assert.equal(await g.locator('#from').inputValue(), '', 'Cancelling sets nothing')
+  assert.equal(await g.evaluate(() => document.activeElement?.dataset.field), 'from', 'Focus returns to the button')
+
+  await g.click('button.pick[data-field=to]')
+  await g.locator('#picker').waitFor({ state: 'visible' })
+  assert.equal(await g.locator('#picker-title').innerText(), 'Choose the destination')
+  await g.locator('#picker text.town-name', { hasText: /^London$/ }).waitFor()
+  assert.equal(await use.isDisabled(), true, 'The pin cannot be placed from the whole country')
+  await g.locator('#picker .picker-readout', { hasText: 'Zoom in to place the pin' }).waitFor()
+  await shot(g, 'picker-wide')
+  await toPin('London')
+  // Zoom by the buttons and the keys, keeping the pin where it is; then aim again closer in.
+  for (let i = 0; i < 2; i++) await g.click('#picker [data-pick=in]')
+  await surface.focus()
+  for (let i = 0; i < 2; i++) await g.keyboard.press('+')
+  await toPin('London')
+  await g.keyboard.press('ArrowLeft')
+  await g.keyboard.press('ArrowRight')
+  let presses = 0
+  while ((await use.isDisabled()) && presses < 12) {
+    await g.click('#picker [data-pick=in]')
+    presses++
+  }
+  assert.ok(presses >= 2, 'Still too wide after four doublings')
+  assert.equal(await use.isDisabled(), false, 'Close enough to place the pin')
+  // Once settled, the readout is the pin's point alone: it no longer asks to zoom.
+  await g.locator('#picker .picker-readout', { hasText: /^51\.50\d{3}, -0\.1\d{4}$/ }).waitFor()
+  await shot(g, 'picker-ready')
+  await use.click()
+  await g.locator('#status', { hasText: 'Destination set to the point on the map' }).waitFor()
+  const [pinLat, pinLon] = (await g.locator('#to').inputValue()).split(', ').map(Number)
+  // London's row in the town list: 51.50853, -0.12574.
+  assert.ok(Math.abs(pinLat - 51.50853) < 0.003 && Math.abs(pinLon + 0.12574) < 0.005, 'The pin is where London was dragged: ' + pinLat + ', ' + pinLon)
+  assert.equal(calls.length, pickBefore, 'Choosing on the map sends nothing to the service')
+  assert.deepEqual(pickSeen, [], 'Choosing on the map requests nothing from elsewhere')
+  assert.deepEqual(await g.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  await picking.close()
+  console.log('map picker passed')
+
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
   watch(spoken)

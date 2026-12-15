@@ -112,10 +112,15 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         splitHeading.accessibilityTraits = .header
         splitHeading.isHidden = true
         a.addArrangedSubview(splitHeading); a.setCustomSpacing(16, after: splitHeading)
-        a.addArrangedSubview(toField); a.addArrangedSubview(toError); a.addArrangedSubview(toResults)
-        a.setCustomSpacing(20, after: toResults)
+        let pickTo = plainButton("Choose on the map") { [unowned self] in pick(toField) }
+        pickTo.accessibilityIdentifier = "pick-to"
+        let pickFrom = plainButton("Choose on the map") { [unowned self] in pick(fromField) }
+        pickFrom.accessibilityIdentifier = "pick-from"
+        a.addArrangedSubview(toField); a.addArrangedSubview(toError); a.addArrangedSubview(toResults); a.addArrangedSubview(pickTo)
+        a.setCustomSpacing(20, after: pickTo)
         a.addArrangedSubview(fromHeading); a.addArrangedSubview(fromField); a.addArrangedSubview(fromError); a.addArrangedSubview(fromResults)
         a.addArrangedSubview(secondaryButton("Use my location") { [unowned self] in useLocation() })
+        a.addArrangedSubview(pickFrom)
         b.addArrangedSubview(heading("Travel by")); b.addArrangedSubview(modes); b.addArrangedSubview(driveOptions)
         b.addArrangedSubview(find); b.addArrangedSubview(statusLine); b.addArrangedSubview(note)
         renderSaved()
@@ -327,6 +332,49 @@ final class PlanController: UIViewController, UITextFieldDelegate {
 
     private func clear(_ list: UIStackView) {
         for view in list.arrangedSubviews { view.removeFromSuperview() }
+    }
+
+    /// Choose a point on the map: drawn on the device, so moving it sends nothing. The
+    /// town names are read off the main thread first. The gallery sets the first view.
+    func pick(_ field: UITextField, centre: (lat: Double, lon: Double)? = nil, across: Double = 6000, animated: Bool = true) {
+        let here = (field === toField ? trip.to : trip.from) ?? (field === toField ? trip.from : trip.to)
+        let marks = [trip.from.map { (lat: $0.lat, lon: $0.lon, start: true) }, trip.to.map { (lat: $0.lat, lon: $0.lon, start: false) }].compactMap { $0 }
+        let title = field === toField ? "Choose the destination" : "Choose the start"
+        let show = { [weak self] (towns: [TownLabel]) in
+            guard let self else { return }
+            let picker = PickerController(title: title, towns: towns, centre: centre ?? here.map { (lat: $0.lat, lon: $0.lon) }, across: across, marks: marks) { [weak self] lat, lon in
+                self?.usePoint(field, lat, lon)
+            }
+            present(picker, animated: animated)
+        }
+        if !animated { return show(TownLabels.all) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let towns = TownLabels.all
+            DispatchQueue.main.async { show(towns) }
+        }
+    }
+
+    func pick(_ which: String, centre: (lat: Double, lon: Double)?, across: Double) {
+        pick(which == "to" ? toField : fromField, centre: centre, across: across, animated: false)
+    }
+
+    /// Name the chosen point as typed coordinates are named, by the core, then use it.
+    private func usePoint(_ field: UITextField, _ lat: Double, _ lon: Double) {
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: ["text": String(format: "%.5f, %.5f", lat, lon)])) ?? Data(), as: UTF8.self)
+        let edit = edits[field, default: 0]
+        trip.work.async { [trip] in
+            let hits = (try? parsed(trip.directory().search(text))) as? [[String: Any]] ?? []
+            let hit = hits.first { $0["kind"] as? String == "coordinates" }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, edits[field, default: 0] == edit else { return }
+                guard let hit, let name = hit["name"] as? String, let lat = hit["lat"] as? Double, let lon = hit["lon"] as? Double else {
+                    statusLine.text = "That point could not be used. Try typing coordinates."
+                    return
+                }
+                choose(field, Place(name: name, lat: lat, lon: lon))
+                statusLine.text = (field === toField ? "Destination" : "Start") + " set to the point on the map."
+            }
+        }
     }
 
     func choose(_ field: UITextField, _ place: Place) {
@@ -608,6 +656,7 @@ final class PrivacyController: UIViewController {
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
+            "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
             "Every request shows \(host) your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",

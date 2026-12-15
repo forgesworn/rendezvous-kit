@@ -33,6 +33,7 @@
               <input id="to" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="to-results" aria-describedby="to-error" />
               <p id="to-error" class="error" hidden></p>
               <ul id="to-results" class="results" aria-label="Destination matches"></ul>
+              <button type="button" class="pick" data-field="to">Choose on the map</button>
             </div>
             <div class="field">
               <label for="from">From</label>
@@ -40,6 +41,7 @@
               <p id="from-error" class="error" hidden></p>
               <ul id="from-results" class="results" aria-label="Start matches"></ul>
               <button id="here" type="button" class="secondary">Use my location</button>
+              <button type="button" class="pick" data-field="from">Choose on the map</button>
             </div>
           </div>
           <div class="plan-b">
@@ -79,6 +81,7 @@
                 <li>A new route from where you are sends your current position and the destination.</li>
                 <li>Checking traffic downloads two shared files and sends nothing about your routes.</li>
                 <li>Searching the full place lists downloads two shared files and sends nothing about your search. They are kept only until you close this page.</li>
+                <li>Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.</li>
                 <li>Every request shows <span class="host"></span> your IP address.</li>
                 <li>While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.</li>
                 <li>A route you save stays on this device until you delete it. This app keeps its own files so it opens without a connection.</li>
@@ -158,6 +161,25 @@
           <div class="row actions">
             <button value="no" class="secondary">Not now</button>
             <button id="consent-yes" value="yes" class="primary">Continue</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="picker" class="picker" aria-labelledby="picker-title" aria-describedby="picker-lede">
+        <form method="dialog">
+          <h2 id="picker-title">Choose on the map</h2>
+          <p id="picker-lede" class="lede">Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.</p>
+          <div class="picker-map" tabindex="0" role="application" aria-roledescription="map" aria-label="Map" aria-describedby="picker-keys">
+            <svg aria-hidden="true"></svg>
+            <div class="zoom">
+              <button type="button" data-pick="in" aria-label="Zoom in">+</button>
+              <button type="button" data-pick="out" aria-label="Zoom out">−</button>
+            </div>
+          </div>
+          <p id="picker-keys" class="sr-only">Arrow keys move the map; plus and minus zoom. Typing coordinates in the search field is another way to choose a point.</p>
+          <p class="picker-readout hint" aria-live="polite"></p>
+          <div class="row actions">
+            <button value="no" class="secondary">Cancel</button>
+            <button value="use" data-pick="use" class="primary">Use this point</button>
           </div>
         </form>
       </dialog>

@@ -181,6 +181,12 @@ async function tap(node) {
   const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number)
   await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
 }
+/** Put the keyboard away if it is up, so a control it covers can be tapped, not a key over it. */
+async function keyboardDown() {
+  if (!/mInputShown=true/.test(await adb('shell', 'dumpsys', 'input_method'))) return
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  for (let i = 0; i < 10 && /mInputShown=true/.test(await adb('shell', 'dumpsys', 'input_method')); i++) await sleep(200)
+}
 /** Scroll the screen up until [test] is on it. */
 async function scrolled(test, what) {
   for (let i = 0; i < 8; i++) {
@@ -255,7 +261,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -294,6 +300,8 @@ async function runGallery() {
     await sleep(1800)
     // A cold start opens the place lists before the first search shows.
     if (state === 'plan-places') await waitFor(withText('Cardiff Castle'), 'the place matches')
+    // The picker reads the town names before it opens.
+    if (state.startsWith('picker-')) await waitFor((n) => /^Choose the (destination|start)$/.test(n.text ?? ''), 'the map picker')
   }
   try {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
@@ -433,6 +441,7 @@ try {
   pass('typed coordinates are matched on the device')
 
   // Routes are asked for only after consent.
+  await keyboardDown()
   await tap(await waitFor(withText('Find routes'), 'Find routes'))
   await waitFor(withText('Find routes online'), 'the route consent')
   await shot('2-consent')
@@ -763,6 +772,7 @@ try {
   await waitFor((n) => n.class === 'android.widget.EditText' && /^Your location at \d\d:\d\d$/.test(n.text ?? ''), 'the start from the device')
   assert.deepEqual((await registrations()).open, [], 'One position taken, then location stopped')
   await sleep(10_500)
+  await keyboardDown()
   await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
   await waitFor(containing('is out of date'), 'the old start refused')
   pass('a start from the device names its time and is refused once old')
@@ -805,6 +815,43 @@ try {
   await shot('1-search-full')
   assert.equal(calls.length, afterLists, 'Searching the full lists sends nothing')
   pass('the full lists download only after consent, as two shared files, and are then searched on the device')
+
+  // Choosing on the map: drawn on the device, so moving it sends nothing, and the point
+  // is named as typed coordinates are. The pin is placed only once the view is close.
+  const beforePick = calls.length
+  await keyboardDown()
+  await tap(await scrolled(withText('Choose on the map'), 'Choose on the map'))
+  await waitFor(withText('Choose the destination'), 'the map picker')
+  const pinned = /^(-?\d+\.\d{5}), (-?\d+\.\d{5})/
+  const readout = async (what, settled = false) => {
+    const n = await waitFor((n) => pinned.test(n.text ?? '') && (!settled || !n.text.includes('Zoom in')), what)
+    return n.text.match(pinned).slice(1).map(Number)
+  }
+  const usable = async () => (await waitFor(withText('Use this point'), 'Use this point')).enabled === 'true'
+  await readout('the picker readout')
+  assert.equal(await usable(), false, 'The pin cannot be placed from a wide view')
+  let presses = 0
+  while (!(await usable()) && presses < 14) {
+    await tap(await waitFor((n) => n['content-desc'] === 'Zoom in', 'Zoom in'))
+    presses++
+  }
+  assert.ok(await usable(), 'Zooming in makes the pin usable')
+  const [lat1, lon1] = await readout('the settled readout', true)
+  const mapNode = await waitFor((n) => n['content-desc']?.startsWith('Map for choosing a point'), 'the picker map')
+  const [mx1, my1, mx2, my2] = mapNode.bounds.match(/\d+/g).map(Number)
+  const midY = String((my1 + my2) >> 1)
+  await adb('shell', 'input', 'swipe', String(Math.round(mx1 + (mx2 - mx1) * 0.75)), midY, String(Math.round(mx1 + (mx2 - mx1) * 0.25)), midY, '500')
+  let lat2 = lat1
+  let lon2 = lon1
+  for (const end = Date.now() + 10000; lon2 === lon1 && Date.now() < end; await sleep(300)) [lat2, lon2] = await readout('the moved readout', true)
+  assert.ok(Math.abs(lat2 - lat1) < 0.0005 && lon2 > lon1, 'Dragging the map left moves the pin east: ' + [lat1, lon1, lat2, lon2])
+  await shot('1-picker')
+  await tap(await waitFor(withText('Use this point'), 'Use this point'))
+  const chosen = lat2.toFixed(5) + ', ' + lon2.toFixed(5)
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === chosen, 'the chosen point in the destination field')
+  await waitFor(withText('Destination set to the point on the map.'), 'the picker status')
+  assert.equal(calls.length, beforePick, 'Choosing on the map sends nothing')
+  pass('choosing on the map is drawn on the device, sends nothing, and names the point as typed coordinates')
 
   // The saved route, on a cold start in airplane mode with the service unreachable: the app
   // reads the device's own connection record, says it is offline, asks nothing of the network,

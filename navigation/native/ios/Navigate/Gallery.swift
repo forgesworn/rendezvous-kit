@@ -119,6 +119,11 @@ enum Gallery {
         case "routes-saved": saved(); planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded()
         case "delete-confirm": saved(); planScreen.galleryScrollToEnd(); planScreen.confirmDelete()
         case "consent-traffic": consent("traffic", nil, over: plan("routes-2"))
+        // The map picker: the whole country first, then aimed at the Senedd, close enough to use.
+        case "picker-wide": planScreen.pick("to", centre: nil, across: 6000)
+        case "picker-ready":
+            planScreen.chooseStart(Place(name: names["from"]!, lat: places["castle"]!["lat"] as! Double, lon: places["castle"]!["lon"] as! Double))
+            planScreen.pick("to", centre: (lat: places["senedd"]!["lat"] as! Double, lon: places["senedd"]!["lon"] as! Double), across: 2500)
         case "consent-lists":
             planScreen.type("Wales Millennium Centre", into: "to")
             consent("lists", nil, over: planScreen)

@@ -341,6 +341,43 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(try received().count, afterLists, "Searching the full lists sends nothing")
         pass("the full lists download only after consent, as two shared files, and are then searched on the device")
 
+        // Choosing on the map: drawn on the device, so moving it sends nothing, and the point is
+        // named as typed coordinates are. The pin is placed only once the view is close.
+        let beforePick = try received().count
+        let pickTo = app.buttons["pick-to"]
+        for _ in 0..<4 where !pickTo.isHittable { app.swipeUp() }
+        pickTo.tap()
+        let pickerMap = app.descendants(matching: .any)["picker-map"]
+        wait(pickerMap, "the map picker")
+        let use = app.buttons["picker-use"]
+        XCTAssertFalse(use.isEnabled, "The pin cannot be placed from a wide view")
+        var presses = 0
+        while !use.isEnabled && presses < 14 {
+            app.buttons["Zoom in"].tap()
+            presses += 1
+        }
+        XCTAssertTrue(use.isEnabled, "Zooming in makes the pin usable")
+        let readout = app.staticTexts["picker-readout"]
+        let pinned = "^-?[0-9]+\\.[0-9]{5}, -?[0-9]+\\.[0-9]{5}$"
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label MATCHES %@", pinned), object: readout)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "The readout settles on the pin's point")
+        let point = { (text: String) in text.components(separatedBy: ", ").compactMap { Double($0) } }
+        let first = readout.label
+        let dragFrom = pickerMap.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        dragFrom.press(forDuration: 0.1, thenDragTo: pickerMap.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@ AND label MATCHES %@", first, pinned), object: readout)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed, "The readout follows the map")
+        let (was, now) = (point(first), point(readout.label))
+        XCTAssertTrue(was.count == 2 && now.count == 2 && abs(now[0] - was[0]) < 0.0005 && now[1] > was[1], "Dragging the map left moves the pin east: \(first) to \(readout.label)")
+        try shot("1-picker")
+        let chosen = readout.label
+        use.tap()
+        let pinNamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", chosen), object: to)
+        XCTAssertEqual(XCTWaiter.wait(for: [pinNamed], timeout: 10), .completed, "The point is named as typed coordinates are")
+        wait(text("Destination set to the point on the map."), "the picker status")
+        XCTAssertEqual(try received().count, beforePick, "Choosing on the map sends nothing")
+        pass("choosing on the map is drawn on the device, sends nothing, and names the point as typed coordinates")
+
         // The saved route, on a cold start with the service refusing every request: nothing is asked of
         // the network, it opens, Start guides it, and Delete asks first.
         _ = try ask("__down")

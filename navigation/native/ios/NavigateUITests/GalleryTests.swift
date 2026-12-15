@@ -43,6 +43,9 @@ final class GalleryTests: XCTestCase {
         case "guide-rerouting": return app.buttons["Finding a new route…"]
         case "guide-rerouted": return text("label CONTAINS 'New route ready'")
         case "guide-arrived", "guide-arrived-gap": return text("label == 'Arrived'")
+        // The picker's readout appears once its map has settled after the first layout.
+        case "picker-wide": return text("identifier == 'picker-readout' AND label CONTAINS 'Zoom in'")
+        case "picker-ready": return app.buttons["picker-use"]
         default: return app.staticTexts["consent-title"]
         }
     }
@@ -79,7 +82,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -155,11 +158,11 @@ final class GalleryTests: XCTestCase {
                                     // black (9.2:1 by token) but is judged as #B3261E. The guidance pairs are measured from the pixels instead
                                     // (scripts/contrast-guidance.mjs); recorded here, not counted.
                                     let darkAudit = mode == "dark" && (issue.compactDescription.hasPrefix("Contrast failed") || issue.compactDescription.hasPrefix("Contrast nearly passed"))
-                                    // On Routes and the consent sheet the audit says button labels and two unnamed labels "may be" clipped at larger sizes, but
-                                    // the AX5 shots of the same state show them wrapping in full; read by eye, not a failure.
+                                    // On Routes, the map picker and the consent sheet the audit says button labels and two unnamed labels "may be" clipped at
+                                    // larger sizes, but the AX5 shots of the same state show them wrapping in full; read by eye, not a failure.
                                     // The delete confirmation is UIKit's own alert, so its fonts and text are the system's to scale.
                                     let systemAlert = name.hasPrefix("delete-confirm")
-                                    let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
+                                    let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.hasPrefix("picker-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
                                     // Plan with a saved route: the audit samples the large title's blur behind the bar and calls the collapsed title unlabelled text.
                                     let savedPlan = name.contains("-saved-") && (issue.compactDescription.hasPrefix("Contrast nearly passed") || issue.compactDescription.hasPrefix("Potentially inaccessible text"))
                                     if savedPlan || capped || underPinned || arrival || behindSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }

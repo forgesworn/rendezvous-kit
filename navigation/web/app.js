@@ -14,6 +14,7 @@ import {
   installShell,
 } from './host.js'
 import { drawMap } from './map.js'
+import { pickPoint } from './picker.js'
 import { glyphFor, legs, paths } from './glyphs.js'
 
 const $ = (id) => document.getElementById(id)
@@ -398,6 +399,35 @@ $('here').addEventListener('click', async () => {
     status(e.message + ' Search for a start instead.')
   }
 })
+
+// Choosing a point on the map. The map is drawn here from the bundled outline
+// and town list, so moving it sends nothing. The point is named as typed
+// coordinates are, by the core.
+let townRows = null
+for (const button of document.querySelectorAll('.pick'))
+  button.addEventListener('click', async () => {
+    const which = button.dataset.field
+    const other = which === 'to' ? 'from' : 'to'
+    let places
+    try {
+      places = await loadDirectory()
+    } catch (e) {
+      return status(e.message)
+    }
+    land ??= fetch('./shared/land.json').then((r) => r.json()).catch(() => null)
+    townRows ??= JSON.parse(new TextDecoder().decode(townBytes)).filter((r) => r[1] === 'GB' || r[1] === 'IE')
+    $('picker-title').textContent = which === 'to' ? 'Choose the destination' : 'Choose the start'
+    // Both ends, as already chosen, to aim by.
+    const marks = [state.from && { ...state.from, kind: 'start' }, state.to && { ...state.to, kind: 'end' }].filter(Boolean)
+    const point = await pickPoint($('picker'), { land: await land, towns: townRows, marks, centre: state[which] ?? state[other] })
+    // Back to the button, as a closed dialog should; WebKit does not focus a clicked button itself.
+    button.focus()
+    if (!point) return
+    const [hit] = places.search(point.lat.toFixed(5) + ', ' + point.lon.toFixed(5)).filter((h) => h.kind === 'coordinates')
+    if (!hit) return status('That point could not be used. Try typing coordinates.')
+    choose(which, { name: hit.name, lat: hit.lat, lon: hit.lon })
+    status((which === 'to' ? 'Destination' : 'Start') + ' set to the point on the map.')
+  })
 
 function status(text) {
   $('status').textContent = text

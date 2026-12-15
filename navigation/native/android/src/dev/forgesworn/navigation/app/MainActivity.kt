@@ -181,6 +181,7 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
         rebuild()
+        turnPicker()
     }
 
     override fun onStart() {
@@ -197,6 +198,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         dialog?.dismiss()
         dialog = null
+        picker?.dismiss()
+        picker = null
         if (v.screen === this) v.screen = null
         v.announcer = null
         v.buzz = null
@@ -371,6 +374,7 @@ class MainActivity : Activity() {
         a.addView(toError)
         toResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(toResults)
+        a.addView(plain("Choose on the map") { pickOnMap("to") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val fromLabel = label("From", bold = true).apply { setPadding(0, dp(20), 0, dp(4)) }
         a.addView(fromLabel)
         fromField = field("Place, street or postcode", "from")
@@ -381,6 +385,7 @@ class MainActivity : Activity() {
         fromResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(fromResults)
         a.addView(secondary("Use my location") { useLocation() }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        a.addView(plain("Choose on the map") { pickOnMap("from") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
 
         val modes = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
@@ -1116,6 +1121,7 @@ class MainActivity : Activity() {
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
+            "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
             "Every request shows ${Service.host} your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
@@ -1491,6 +1497,184 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         savedBox.addView(card)
+    }
+
+    // ---------- Choosing on the map ----------
+    private var picker: android.app.Dialog? = null
+    private var pickerMap: PickerMapView? = null
+    private var pickerWhich = "to"
+    private var pickerTowns: List<TownLabel> = emptyList()
+
+    /** Open the map picker for [which]. The town names are read off the main thread first. */
+    private fun pickOnMap(which: String) {
+        val app = applicationContext
+        Visit.lookup.execute {
+            val towns = runCatching { TownLabels.read(app) }.getOrDefault(emptyList())
+            v.main.post { v.screen?.showPicker(which, towns) }
+        }
+    }
+
+    /**
+     * The map picker: the bundled outline and town names, drawn on the device, so
+     * moving it sends nothing. [centre] and [across] set the first view (the gallery
+     * uses them); [scale] keeps the zoom when the screen turns.
+     */
+    fun showPicker(which: String, towns: List<TownLabel>, centre: DoubleArray? = null, across: Double? = null, scale: Double = 0.0) {
+        val here = (if (which == "to") v.to else v.from) ?: (if (which == "to") v.from else v.to)
+        val map = PickerMapView(this).apply {
+            this.towns = towns
+            val at = centre ?: here?.let { doubleArrayOf(it.lat, it.lon) }
+            if (at != null) {
+                lat = at[0]
+                lon = at[1]
+                startAcross = across ?: 6000.0
+            }
+            k = scale
+            marks = listOfNotNull(v.from?.let { Triple(it.lat, it.lon, "start") }, v.to?.let { Triple(it.lat, it.lon, "end") })
+        }
+        val readout = live(label("", 14f, colour = "muted"))
+        val zoom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            for ((sign, name, factor) in listOf(Triple("+", "Zoom in", 2.0), Triple("\u2212", "Zoom out", 0.5))) {
+                addView(styled(Button(context).also { it.text = sign }, "canvas", "outline", "ink", 48).apply {
+                    contentDescription = name
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                    setPadding(0, 0, 0, 0)
+                    minWidth = dp(48)
+                    minimumWidth = dp(48)
+                    background = withFocus(this@MainActivity, shape(this@MainActivity, "canvas", "outline", radiusDp = 12), radiusDp = 12)
+                    setOnClickListener { map.zoom(factor) }
+                }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(8) })
+            }
+        }
+        val frame = FrameLayout(this).apply {
+            background = shape(this@MainActivity, "surface", radiusDp = 12)
+            clipToOutline = true
+            addView(map, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(zoom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
+        }
+        lateinit var sheet: android.app.Dialog
+        val use = primary("Use this point") {
+            sheet.dismiss()
+            usePoint(which, map.lat, map.lon)
+        }
+        val cancel = secondary("Cancel") { sheet.dismiss() }
+        val settle = Runnable {
+            val text = String.format(Locale.ROOT, "%.5f, %.5f", map.lat, map.lon) + if (map.ready()) "" else ". Zoom in to place the pin. The view is ${map.acrossText()} across."
+            readout.update(text)
+        }
+        map.onMove = {
+            use.isEnabled = map.ready()
+            use.alpha = if (map.ready()) 1f else 0.55f
+            // Spoken once the map settles, not on every frame of a drag.
+            map.removeCallbacks(settle)
+            map.postDelayed(settle, 250)
+        }
+        val title = label(if (which == "to") "Choose the destination" else "Choose the start", 22f, bold = true).apply { isAccessibilityHeading = true }
+        val lede = label("Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.", 16f).apply { setPadding(0, dp(4), 0, dp(12)) }
+        readout.setPadding(0, dp(8), 0, dp(8))
+        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val content = LinearLayout(this).apply {
+            setBackgroundColor(col("canvas"))
+            if (wide) {
+                // The map beside the words and buttons, so a turned phone keeps a usable map.
+                // The words scroll; the buttons under them stay in view.
+                orientation = LinearLayout.HORIZONTAL
+                addView(frame, LinearLayout.LayoutParams(0, MATCH, 1f))
+                val words = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title)
+                    addView(readout)
+                    addView(lede.apply { setPadding(0, dp(8), 0, dp(8)) })
+                }
+                val side = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), 0, 0, 0)
+                    addView(ScrollView(context).apply { addView(words) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(use, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                    addView(cancel, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+                }
+                addView(side, LinearLayout.LayoutParams(dp(300).coerceAtMost(resources.displayMetrics.widthPixels * 2 / 5), MATCH))
+            } else {
+                orientation = LinearLayout.VERTICAL
+                // The map takes what the words leave, but never less than half the page:
+                // with large text the page scrolls instead of squeezing the map. The buttons
+                // stay in view under it.
+                frame.minimumHeight = resources.displayMetrics.heightPixels / 2
+                val column = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title)
+                    addView(lede)
+                    addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(readout)
+                }
+                addView(ScrollView(context).apply {
+                    isFillViewport = true
+                    addView(column, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(cancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
+                    addView(use, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                })
+            }
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setOnApplyWindowInsetsListener { view, given ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = given.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    view.setPadding(dp(16) + bars.left, dp(16) + bars.top, dp(16) + bars.right, dp(16) + bars.bottom)
+                }
+                given
+            }
+        }
+        sheet = android.app.Dialog(this, packageManager.getActivityInfo(componentName, 0).themeResource).apply {
+            setContentView(content)
+            window?.setLayout(MATCH, MATCH)
+            if (Build.VERSION.SDK_INT >= 30) window?.setDecorFitsSystemWindows(false)
+            setOnDismissListener {
+                if (picker === this) {
+                    picker = null
+                    pickerMap = null
+                }
+            }
+        }
+        picker?.let { old ->
+            picker = null
+            old.dismiss()
+        }
+        picker = sheet
+        pickerMap = map
+        pickerWhich = which
+        pickerTowns = towns
+        sheet.show()
+        map.requestFocus()
+    }
+
+    /** Lay the open picker out again for a turned screen, keeping its view. */
+    private fun turnPicker() {
+        val map = pickerMap ?: return
+        showPicker(pickerWhich, pickerTowns, doubleArrayOf(map.lat, map.lon), scale = map.k)
+    }
+
+    /** Name the chosen point as typed coordinates are named, by the core, then use it. */
+    private fun usePoint(which: String, lat: Double, lon: Double) {
+        val assets = assets
+        val query = JSONObject().put("text", String.format(Locale.ROOT, "%.5f, %.5f", lat, lon)).toString()
+        Visit.lookup.execute {
+            val hit = runCatching {
+                val hits = parsed(directory(assets).search(query)) as JSONArray
+                (0 until hits.length()).map { hits.getJSONObject(it) }.firstOrNull { it.optString("kind") == "coordinates" }
+            }.getOrNull()
+            v.main.post {
+                if (hit == null) {
+                    v.planStatus = "That point could not be used. Try typing coordinates."
+                    v.screen?.render()
+                    return@post
+                }
+                v.planStatus = (if (which == "to") "Destination" else "Start") + " set to the point on the map."
+                v.screen?.choose(which, Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon")))
+            }
+        }
     }
 
     // ---------- Search ----------

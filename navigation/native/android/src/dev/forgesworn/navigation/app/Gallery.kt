@@ -77,6 +77,12 @@ object Gallery {
             "routes-saved" -> { saved(); v.openSaved() }
             "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
             "consent-traffic" -> { plan("routes-2"); screen.showConsentFromGallery("traffic", null) }
+            // The map picker: the whole country first, then aimed at the castle, close enough to use.
+            "picker-wide" -> screen.showPicker("to", TownLabels.read(screen))
+            "picker-ready" -> {
+                v.choose("from", Place(names.getString("from"), castle.getDouble("lat"), castle.getDouble("lon")))
+                screen.showPicker("to", TownLabels.read(screen), doubleArrayOf(senedd.getDouble("lat"), senedd.getDouble("lon")), 2500.0)
+            }
             "consent-lists" -> { v.toText = "Wales Millennium Centre"; screen.typeInto("to"); screen.showConsentFromGallery("lists", null) }
             "routes-traffic" -> { plan("routes-2"); v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now")) }
             // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
