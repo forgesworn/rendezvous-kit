@@ -631,6 +631,7 @@ class MainActivity : Activity() {
             val viaArray = route.getJSONArray("via")
             val via = if (viaArray.length() > 0) "via " + (0 until min(2, viaArray.length())).joinToString(" and ") { viaArray.getString(it) } else null
             val reasons = route.getJSONArray("reasons").let { r -> (0 until r.length()).map { r.getString(it) } }
+            val missed = missedWay(route.optDouble("startGap", 0.0), route.optDouble("endGap", 0.0))
             val flags = listOfNotNull(
                 if (route.optBoolean("toll")) "Tolls" else null,
                 if (route.optBoolean("motorway")) "Motorway" else null,
@@ -639,7 +640,7 @@ class MainActivity : Activity() {
             val reports = judged?.routes?.getOrNull(i) ?: emptyList()
             val tag = judged?.let { reportTag(reports, it.cover.getOrNull(i), now) }
             // The traffic tag is always last, in the card and in what it says.
-            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via, tag)).joinToString(", ")
+            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via, missed?.lowercase(Locale.UK), tag)).joinToString(", ")
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 isClickable = true
@@ -656,6 +657,7 @@ class MainActivity : Activity() {
                 body.addView(top)
                 slower?.let { body.addView(label(it, 14f, colour = "muted")) }
                 via?.let { body.addView(label(it, 14f, colour = "muted")) }
+                missed?.let { body.addView(label(it, 14f, colour = "muted")) }
                 if (reasons.isNotEmpty() || flags.isNotEmpty()) {
                     val chipsRow = HorizontalChips(context)
                     val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }

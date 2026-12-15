@@ -10,6 +10,16 @@ func distance(_ m: Double) -> String {
     return String(format: m < 10_000 ? "%.1f km" : "%.0f km", m / 1000)
 }
 
+/// Where a route starts or ends away from the pins: straight-line distances, not the walk.
+func missedWay(_ start: Double, _ end: Double) -> String? {
+    switch (start > 0, end > 0) {
+    case (true, true): return "Starts about \(distance(start)) from your start and ends about \(distance(end)) from the destination"
+    case (true, false): return "Starts about \(distance(start)) from your start"
+    case (false, true): return "Ends about \(distance(end)) from the destination"
+    default: return nil
+    }
+}
+
 func duration(_ minutes: Double) -> String {
     let total = max(1, Int(minutes.rounded()))
     return total >= 60 ? "\(total / 60) h \(total % 60) min" : "\(total) min"

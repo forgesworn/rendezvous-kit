@@ -94,6 +94,7 @@ object Gallery {
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))
+            "routes-gap" -> plan("gap")
             "guide-waiting" -> guide("routes-2", "waiting")
             "guide-following" -> guide("routes-2", "following")
             "guide-then" -> guide("routes-2", "then")

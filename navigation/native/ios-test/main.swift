@@ -12,6 +12,9 @@ for type in 0...38 {
     if none.contains(type) { check(g == nil, "type \(type) draws nothing") } else { check(g != nil && glyphPaths[g!.shape] != nil, "type \(type) has a glyph") }
 }
 check(glyphFor(nil) == nil, "an absent type draws nothing")
+check(missedWay(0, 0) == nil, "a route that reaches both ends misses nothing")
+check(missedWay(0, 120.2) == "Ends about 120 m from the destination", "a road that ends short")
+check(missedWay(1234, 40) == "Starts about 1.2 km from your start and ends about 40 m from the destination", "both ends")
 check(glyphFor(10) == Glyph(shape: "right", mirror: false, count: nil), "right")
 check(glyphFor(15) == Glyph(shape: "right", mirror: true, count: nil), "left is the right glyph mirrored")
 check(glyphFor(7)?.shape == "straight", "becomes shows straight")

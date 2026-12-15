@@ -133,6 +133,7 @@ enum Gallery {
         case "routes-1": _ = plan("routes-1")
         case "routes-2": _ = plan("routes-2")
         case "routes-3": _ = plan("routes-3", to: names["toLong"]!)
+        case "routes-gap": _ = plan("gap")
         case "guide-waiting": guide("routes-2", "waiting")
         case "guide-following": guide("routes-2", "following")
         case "guide-then": guide("routes-2", "then")

@@ -626,6 +626,28 @@ try {
   await picking.close()
   console.log('map picker passed')
 
+  // A destination past where the road ends: each card says how far from it the route ends.
+  const walks = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(walks)
+  await walks.addInitScript(devices)
+  const w = await walks.newPage()
+  w.setDefaultTimeout(15000)
+  await w.goto(server.site)
+  await w.waitForSelector('body[data-ready=true]')
+  const roadEnd = paths[0].at(-1)
+  await w.fill('#to', (roadEnd[0] - 120 / 111_000).toFixed(5) + ', ' + roadEnd[1].toFixed(5))
+  await w.locator('#to-results button').first().click()
+  await w.fill('#from', castle.lat + ', ' + castle.lon)
+  await w.locator('#from-results button').first().click()
+  await w.click('#find')
+  await w.locator('#consent button[value=yes]').click()
+  await w.locator('#route-list .route-missed', { hasText: 'Ends about 120 m from the destination' }).first().waitFor()
+  const missedSaid = await w.locator('#route-list input').first().getAttribute('aria-label')
+  assert.match(missedSaid, /, ends about 120 m from the destination/, 'The card says it too: ' + missedSaid)
+  await shot(w, 'routes-gap')
+  await walks.close()
+  console.log('route ends passed')
+
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
   watch(spoken)

@@ -732,7 +732,7 @@ final class RouteCard: UIControl {
     private var trafficRow: UIView?
     private var spoken = ""
 
-    init(time: String, length: String, slower: String?, via: String?, reasons: [String], flags: [String], spoken: String, index: Int, count: Int, single: Bool, stacked: Bool) {
+    init(time: String, length: String, slower: String?, via: String?, missed: String? = nil, reasons: [String], flags: [String], spoken: String, index: Int, count: Int, single: Bool, stacked: Bool) {
         super.init(frame: .zero)
         layer.cornerRadius = radius
         layer.cornerCurve = .continuous
@@ -747,6 +747,7 @@ final class RouteCard: UIControl {
         var lines: [UIView] = [top]
         if let slower { lines.append(label(slower, style: .subheadline, quiet: true)) }
         if let via { lines.append(label(via, style: .subheadline, quiet: true)) }
+        if let missed { lines.append(label(missed, style: .subheadline, quiet: true)) }
         if !reasons.isEmpty || !flags.isEmpty {
             let chips = ChipFlow()
             for text in reasons { chips.addSubview(RouteCard.chip(text, filled: true)) }
@@ -996,12 +997,13 @@ final class RoutesController: UIViewController {
             let slower = slowerSeconds >= 30 ? duration(slowerSeconds / 60) + " slower" : nil
             let viaText = via.isEmpty ? nil : "via " + via.prefix(2).joined(separator: " and ")
             let reasons = route["reasons"] as? [String] ?? []
+            let missed = missedWay(route["startGap"] as? Double ?? 0, route["endGap"] as? Double ?? 0)
             var flags: [String] = []
             if route["toll"] as? Bool == true { flags.append("Tolls") }
             if route["motorway"] as? Bool == true { flags.append("Motorway") }
             if route["ferry"] as? Bool == true { flags.append("Ferry") }
-            let spoken = ([time, length] + reasons.map { $0.lowercased() } + flags.map { $0.lowercased() } + [slower, viaText].compactMap { $0 }).joined(separator: ", ")
-            let card = RouteCard(time: time, length: length, slower: slower, via: viaText, reasons: reasons, flags: flags, spoken: spoken, index: i, count: trip.summary.count, single: trip.summary.count == 1, stacked: big)
+            let spoken = ([time, length] + reasons.map { $0.lowercased() } + flags.map { $0.lowercased() } + [slower, viaText, missed?.lowercased()].compactMap { $0 }).joined(separator: ", ")
+            let card = RouteCard(time: time, length: length, slower: slower, via: viaText, missed: missed, reasons: reasons, flags: flags, spoken: spoken, index: i, count: trip.summary.count, single: trip.summary.count == 1, stacked: big)
             card.addAction(UIAction { [unowned self] _ in
                 if trip.selected != i { buzz(.select) }
                 trip.selected = i

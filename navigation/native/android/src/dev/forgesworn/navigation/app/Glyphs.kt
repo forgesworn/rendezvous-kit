@@ -14,6 +14,14 @@ fun distance(m: Double) =
     if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
     else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
 
+/** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
+fun missedWay(start: Double, end: Double): String? = when {
+    start > 0 && end > 0 -> "Starts about ${distance(start)} from your start and ends about ${distance(end)} from the destination"
+    start > 0 -> "Starts about ${distance(start)} from your start"
+    end > 0 -> "Ends about ${distance(end)} from the destination"
+    else -> null
+}
+
 fun duration(minutes: Double): String {
     val total = max(1, minutes.roundToInt())
     val h = total / 60

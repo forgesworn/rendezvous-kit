@@ -50,6 +50,15 @@ for (const el of document.querySelectorAll('.host')) el.textContent = service.ho
 
 // ---------- Formatting ----------
 const distance = (m) => (m < 1000 ? Math.max(10, Math.round(m / 10) * 10) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km')
+/** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
+const missedWay = (start, end) =>
+  start && end
+    ? 'Starts about ' + distance(start) + ' from your start and ends about ' + distance(end) + ' from the destination'
+    : start
+      ? 'Starts about ' + distance(start) + ' from your start'
+      : end
+        ? 'Ends about ' + distance(end) + ' from the destination'
+        : null
 const duration = (minutes) => {
   const total = Math.max(1, Math.round(minutes))
   const h = Math.floor(total / 60)
@@ -573,6 +582,7 @@ function renderRoutes() {
     ...state.summary.map((route, i) => {
       const via = route.via.length ? 'via ' + route.via.slice(0, 2).join(' and ') : null
       const slower = route.slowerSeconds >= 30 ? duration(route.slowerSeconds / 60) + ' slower' : null
+      const missed = missedWay(route.startGap, route.endGap)
       const flags = [route.toll ? 'Tolls' : null, route.motorway ? 'Motorway' : null, route.ferry ? 'Ferry' : null].filter(Boolean)
       const tag = traffic ? trafficTag(traffic.routes[i] ?? [], traffic.cover[i]) : null
       const reports = traffic?.routes[i] ?? []
@@ -583,6 +593,7 @@ function renderRoutes() {
         ...flags.map((f) => f.toLowerCase()),
         slower,
         via,
+        missed?.toLowerCase(),
         tag,
       ].filter(Boolean)
       const input = element('input', { type: 'radio', name: 'route-choice', checked: i === state.selected })
@@ -596,6 +607,7 @@ function renderRoutes() {
         element('span', { className: 'route-distance', textContent: distance(route.metres) }),
         slower ? element('span', { className: 'route-extra', textContent: slower }) : null,
         via ? element('span', { className: 'route-extra', textContent: via }) : null,
+        missed ? element('span', { className: 'route-extra route-missed', textContent: missed }) : null,
         element(
           'span',
           { className: 'tags' },

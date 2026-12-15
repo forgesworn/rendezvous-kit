@@ -14,6 +14,9 @@ fun main() {
         else check(g != null && GLYPH_PATHS.containsKey(g.shape), "type $type has a glyph")
     }
     check(glyphFor(null) == null, "an absent type draws nothing")
+    check(missedWay(0.0, 0.0) == null, "a route that reaches both ends misses nothing")
+    check(missedWay(0.0, 120.2) == "Ends about 120 m from the destination", "a road that ends short")
+    check(missedWay(1234.0, 40.0) == "Starts about 1.2 km from your start and ends about 40 m from the destination", "both ends")
     check(glyphFor(10) == Glyph("right", false, null), "right")
     check(glyphFor(15) == Glyph("right", true, null), "left is the right glyph mirrored")
     check(glyphFor(7)?.shape == "straight", "becomes shows straight")
