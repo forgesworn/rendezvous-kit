@@ -28,10 +28,13 @@ targets:
     sources:
       - path: Navigate
       - path: ../apple/Sources/NavCore/NavCore.swift
+      # In a named group, so the project does not take its name from the checkout's folder.
       - path: ../../../docs/map/land.json
+        group: Map
         buildPhase: resources
       - path: ../../../docs/map/cities.json.gz
         # The towns directory, as the Android app and the web planner ship it.
+        group: Map
         buildPhase: resources
     settings:
       base:
