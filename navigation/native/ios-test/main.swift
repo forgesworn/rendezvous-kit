@@ -36,4 +36,14 @@ check(buzzFor(prompt: "now", deviation: false, arrived: false) == .now, "now buz
 check(buzzFor(prompt: nil, deviation: true, arrived: false) == .deviation, "deviation buzzes")
 check(buzzFor(prompt: nil, deviation: false, arrived: true) == .arrived, "arrival buzzes")
 check(buzzFor(prompt: "approach", deviation: false, arrived: false) == nil, "other prompts do not")
-print("iOS UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics")
+check(nearWords([]) == "", "no names, no words")
+check(nearWords(["Butetown", "Atlantic Wharf", "Grangetown"]) == "Near Butetown and Atlantic Wharf", "the two nearest names")
+// Lanes: the way to follow last and at full weight, left arrows mirrored, as web/glyphs.js.
+check(laneMarks(Lane(directions: ["straight", "left"], active: true, selected: "left")) == [LaneMark(shape: "straight", mirror: false, thin: true), LaneMark(shape: "right", mirror: true, thin: false)], "the way to follow is drawn last")
+check(laneMarks(Lane(directions: [], active: false, selected: nil)) == [LaneMark(shape: "none", mirror: false, thin: false)], "an unmarked lane is a dash")
+check(laneMarks(Lane(directions: ["slight left", "uturn"], active: false, selected: nil)).map(\.shape) == ["slight right", "uturn"], "no thin arrows without a choice")
+check([Lane(directions: [], active: true, selected: "left"), Lane(directions: [], active: false, selected: "left"), Lane(directions: [], active: false, selected: nil)].map(laneKind) == ["preferred", "possible", "other"], "lane kinds")
+for d in ["sharp left", "left", "slight left", "straight", "slight right", "right", "sharp right", "uturn"] {
+    check(laneArrows[d.replacingOccurrences(of: "left", with: "right")] != nil, "an arrow for \(d)")
+}
+print("iOS UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes")

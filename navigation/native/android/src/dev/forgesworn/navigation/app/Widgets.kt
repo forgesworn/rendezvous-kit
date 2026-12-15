@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.View
@@ -99,7 +101,8 @@ class TurnView(context: Context) : View(context) {
 
     private fun dp(n: Int) = n * resources.displayMetrics.density
 
-    private companion object {
+    companion object {
+        /** An absolute M, L, Q and C path, as the glyph tables write them. */
         fun parse(d: String): Path {
             val path = Path()
             val tokens = Regex("[MLQC]|-?[0-9.]+").findAll(d).map { it.value }.toList()
@@ -114,6 +117,91 @@ class TurnView(context: Context) : View(context) {
                 }
             }
             return path
+        }
+    }
+}
+
+/** The lanes at the junction ahead, left to right in the road's own order whatever the
+ *  language: preferred lanes filled in guide_arrow, lanes also possible outlined in it, and
+ *  the rest outlined faintly with muted arrows. One image to TalkBack, read from [show]'s words. */
+class LaneRowView(context: Context) : View(context) {
+    private var lanes: List<Lane> = emptyList()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val cache = HashMap<String, Path>()
+    private val box = RectF()
+    private val place = Matrix()
+    private val drawn = Path()
+
+    init {
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    fun show(lanes: List<Lane>, described: String) {
+        if (lanes == this.lanes && described == contentDescription) return
+        this.lanes = lanes
+        contentDescription = described
+        requestLayout()
+        invalidate()
+    }
+
+    private fun dp(n: Float) = n * resources.displayMetrics.density
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val want = lanes.size * dp(36f) + max(0, lanes.size - 1) * dp(4f)
+        setMeasuredDimension(resolveSize(want.toInt(), widthSpec), resolveSize(dp(44f).toInt(), heightSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val n = lanes.size
+        if (n == 0) return
+        val gap = dp(4f)
+        // Tiles narrow when the row does not fit, and never widen.
+        val w = min(dp(36f), (width - (n - 1) * gap) / n)
+        val h = min(dp(44f), height.toFloat())
+        val radius = dp(8f)
+        // The arrows' 32 x 36 grid in a 28 x 32 box, as on the web.
+        val k = min(w * 28f / 36f / 32f, h * 32f / 44f / 36f)
+        for ((i, lane) in lanes.withIndex()) {
+            val x = i * (w + gap)
+            box.set(x, 0f, x + w, h)
+            when (laneKind(lane)) {
+                "preferred" -> {
+                    fill.color = Pal.of(context, "guide_arrow")
+                    canvas.drawRoundRect(box, radius, radius, fill)
+                    stroke.color = Pal.of(context, "guide_panel")
+                }
+                "possible" -> {
+                    edge.color = Pal.of(context, "guide_arrow")
+                    edge.strokeWidth = dp(2f)
+                    box.inset(dp(1f), dp(1f))
+                    canvas.drawRoundRect(box, radius, radius, edge)
+                    stroke.color = Pal.of(context, "guide_ink")
+                }
+                else -> {
+                    edge.color = Pal.of(context, "guide_divider")
+                    edge.strokeWidth = dp(1f)
+                    box.inset(dp(0.5f), dp(0.5f))
+                    canvas.drawRoundRect(box, radius, radius, edge)
+                    stroke.color = Pal.of(context, "guide_muted")
+                }
+            }
+            for (mark in laneMarks(lane)) {
+                drawn.set(cache.getOrPut(mark.shape) { TurnView.parse(LANE_ARROWS.getValue(mark.shape)) })
+                place.reset()
+                if (mark.mirror) place.setScale(-1f, 1f, 16f, 0f)
+                place.postScale(k, k)
+                place.postTranslate(x + (w - 32f * k) / 2f, (h - 36f * k) / 2f)
+                drawn.transform(place)
+                stroke.strokeWidth = (if (mark.thin) 1.6f else 3.2f) * k
+                canvas.drawPath(drawn, stroke)
+            }
         }
     }
 }

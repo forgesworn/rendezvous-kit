@@ -17,7 +17,7 @@ import { chooseAccess, selectedPoint } from '../../docs/entrances.js'
 import { foldName } from '../../docs/map/names.js'
 import { distanceFromCoords } from '../../docs/lib/geohash/geodesy.js'
 import { spokenTurn } from '../../docs/voice.js'
-import { preferred } from '../../docs/lanes.js'
+import { diagram, preferred } from '../../docs/lanes.js'
 import { prepareTrack } from '../../map-kit/index.js'
 import { bayDrives, bayLanes, bulletin, castle, senedd } from './fixtures.mjs'
 
@@ -67,7 +67,7 @@ for (const [label, body, request, avoid, raw = response] of [
 }
 assert.ok(journeys.some((j) => j.startGap > 0), 'Expected a start gap case')
 const withLanes = journeys.find((j) => j.laneGuidance)
-assert.deepEqual(withLanes?.laneGuidance.map((j) => j.index), [11, 56, 69], 'Three diagrams kept: one off the shape and one with a doubtful lane dropped')
+assert.deepEqual(withLanes?.laneGuidance.map((j) => j.index), [11, 56, 69, 93], 'Four diagrams kept: one off the shape and one with a doubtful lane dropped')
 assert.ok(!journeys.some((j) => j.mode === 'walk' && j.laneGuidance), 'A walk keeps no lane diagrams')
 console.log(journeys.length, 'journeys match journeyFor')
 
@@ -99,6 +99,11 @@ function fixes(path) {
   for (let i = 0; i < 3; i++) out.push([end[0], end[1], 4, (t += 1000)])
   return out
 }
+// The planner's screen-reader label for a diagram, read through a minimal DOM.
+const node = () => ({ attrs: {}, setAttribute(k, v) { this.attrs[k] = v }, append() {} })
+globalThis.document = { createElement: node, createElementNS: node }
+const plannerLabel = (lanes) => diagram(lanes).attrs['aria-label']
+const choices = new Set()
 let fixCount = 0,
   arrivals = 0,
   deviations = 0,
@@ -141,6 +146,8 @@ for (const journey of journeys) {
           assert.deepEqual(got.lane.lanes, plain(update.lane.lanes), where + ' lanes')
           for (const key of ['metres', 'minutes', 'until']) close(got.lane[key], update.lane[key], where + ' lane ' + key)
           assert.equal(got.lane.choice, preferred(update.lane.lanes), where + ' lane choice')
+          assert.equal(got.lane.described, plannerLabel(update.lane.lanes), where + ' lane label')
+          choices.add(got.lane.choice)
           assert.equal(got.lane.count, journey.laneGuidance.length, where + ' lane count')
           laneFixes++
         }
@@ -153,6 +160,7 @@ for (const journey of journeys) {
 }
 assert.ok(arrivals > 0 && deviations > 0, 'Replays must cover arrival and deviation: ' + arrivals + ', ' + deviations)
 assert.ok(laneFixes > 0, 'Replays must show a lane diagram')
+assert.ok(choices.has('Lanes 1–2, 4 of 7') && choices.has('Lane 1 of 3'), 'Replays must cover split and single choices: ' + [...choices].join('; '))
 console.log(fixCount, 'fixes agree with prepareGuide, GuidanceCues and spokenTurn;', arrivals, 'arrivals,', deviations, 'deviations,', laneFixes, 'with a lane diagram')
 
 // 3. Traffic Wales snapshots: acceptance and matching.

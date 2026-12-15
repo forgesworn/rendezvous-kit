@@ -49,6 +49,9 @@ final class PickerMapView: UIView {
     var startAcross: Double?
     var onMove: (() -> Void)?
 
+    /// The names drawn last, nearest the pin first, for the readout.
+    private(set) var near: [String] = []
+
     /// The map's own drag, which the page's scroll waits on, so a drag on the map moves the map.
     private(set) lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
 
@@ -174,6 +177,7 @@ final class PickerMapView: UIView {
         var labels = 0
         // Some places share a name; the larger one, listed first, is the one named.
         var named = Set<String>()
+        var drawn: [(String, CGFloat)] = []
         for town in towns.prefix(ranks) {
             if labels >= 40 { break }
             if named.contains(town.name) { continue }
@@ -189,12 +193,14 @@ final class PickerMapView: UIView {
             guard let label = placed else { continue }
             taken.append(label.insetBy(dx: -6, dy: -2))
             named.insert(town.name)
+            drawn.append((town.name, (tx - mid.x) * (tx - mid.x) + (ty - mid.y) * (ty - mid.y)))
             labels += 1
             UIColor.label.setFill()
             UIBezierPath(ovalIn: CGRect(x: tx - 3, y: ty - 3, width: 6, height: 6)).fill()
             (town.name as NSString).draw(in: label, withAttributes: halo)
             (town.name as NSString).draw(in: label, withAttributes: ink)
         }
+        near = drawn.sorted { $0.1 < $1.1 }.map(\.0)
         for mark in marks {
             (mark.start ? Palette.accent : Palette.mapRoute).setFill()
             let r: CGFloat = mark.start ? 7 : 9
@@ -232,7 +238,8 @@ final class PickerController: UIViewController {
     private let map = PickerMapView()
     private let heading: UILabel
     private let lede = label("Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.")
-    private let readout = label("", style: .footnote, quiet: true)
+    // The picker's result, so the spec's muted (7.6:1), not the system's fainter secondary label.
+    private let readout = label("", style: .footnote)
     private var use: UIButton!
     private var cancel: UIButton!
     private let outer = UIStackView()
@@ -279,6 +286,7 @@ final class PickerController: UIViewController {
         view.backgroundColor = .systemBackground
         heading.accessibilityTraits = .header
         map.accessibilityIdentifier = "picker-map"
+        readout.textColor = Palette.muted
         readout.accessibilityIdentifier = "picker-readout"
         use = primaryButton("Use this point") { [unowned self] in
             let (lat, lon) = (map.lat, map.lon)
@@ -415,8 +423,11 @@ final class PickerController: UIViewController {
     private func moved() {
         use.isEnabled = map.ready
         // Kept current, so VoiceOver reads the new point after a zoom or a move. Nothing here
-        // announces by itself, so a drag is not spoken frame by frame.
-        let text = String(format: "%.5f, %.5f", map.lat, map.lon) + (map.ready ? "" : ". Zoom in to place the pin. The view is \(map.acrossText) across.")
+        // announces by itself, so a drag is not spoken frame by frame. Drawn first, so the
+        // names near the pin are the ones now on the map.
+        map.layer.displayIfNeeded()
+        let near = nearWords(map.near)
+        let text = String(format: "%.5f, %.5f", map.lat, map.lon) + (near.isEmpty ? "" : ". \(near)") + (map.ready ? "" : ". Zoom in to place the pin. The view is \(map.acrossText) across.")
         readout.text = text
         map.accessibilityValue = text
     }

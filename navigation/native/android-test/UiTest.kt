@@ -39,5 +39,14 @@ fun main() {
     check(buzzFor(null, true, false) == Buzz.DEVIATION, "deviation buzzes")
     check(buzzFor(null, false, true) == Buzz.ARRIVED, "arrival buzzes")
     check(buzzFor("approach", false, false) == null, "other prompts do not")
-    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics")
+    check(nearWords(emptyList()) == "", "no names, no words")
+    check(nearWords(listOf("Butetown", "Atlantic Wharf", "Grangetown")) == "Near Butetown and Atlantic Wharf", "the two nearest names")
+    // Lanes: the way to follow last and at full weight, left arrows mirrored, as web/glyphs.js.
+    check(laneMarks(Lane(listOf("straight", "left"), true, "left")) == listOf(LaneMark("straight", false, true), LaneMark("right", true, false)), "the way to follow is drawn last")
+    check(laneMarks(Lane(emptyList(), false, null)) == listOf(LaneMark("none", false, false)), "an unmarked lane is a dash")
+    check(laneMarks(Lane(listOf("slight left", "uturn"), false, null)).map { it.shape } == listOf("slight right", "uturn"), "no thin arrows without a choice")
+    check(listOf(Lane(emptyList(), true, "left"), Lane(emptyList(), false, "left"), Lane(emptyList(), false, null)).map(::laneKind) == listOf("preferred", "possible", "other"), "lane kinds")
+    for (d in listOf("sharp left", "left", "slight left", "straight", "slight right", "right", "sharp right", "uturn"))
+        check(LANE_ARROWS.containsKey(d.replace("left", "right")), "an arrow for $d")
+    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes")
 }

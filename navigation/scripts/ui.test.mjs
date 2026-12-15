@@ -1,7 +1,7 @@
 // Unit tests for the web's pure helpers: glyph choice and leg distances.
 import assert from 'node:assert/strict'
-import { glyphFor, legs, paths } from '../web/glyphs.js'
-import { across, fitIsles, projection, usableAcross } from '../web/picker.js'
+import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from '../web/glyphs.js'
+import { across, fitIsles, nearWords, projection, usableAcross } from '../web/picker.js'
 
 const none = [0, 25, 30, 31, 32, 33, 34, 35, 36]
 for (let type = 0; type <= 38; type++) {
@@ -45,3 +45,22 @@ for (const [width, height] of [[390, 600], [390, 2000], [1280, 600], [800, 200]]
   assert.ok(inside(p.x(-10.6), width) && inside(p.x(1.8), width) && inside(p.y(60.9), height) && inside(p.y(49.8), height), 'the widest view fits the isles in ' + width + 'x' + height)
 }
 console.log('Map picker projection passed')
+
+// Lane tiles: the way to follow last and at full weight, left arrows mirrored.
+assert.deepEqual(laneMarks({ directions: ['straight', 'left'], active: true, selected: 'left' }), [
+  { shape: 'straight', mirror: false, thin: true },
+  { shape: 'right', mirror: true, thin: false },
+])
+assert.deepEqual(laneMarks({ directions: [], active: false }), [{ shape: 'none', mirror: false, thin: false }])
+assert.deepEqual(laneMarks({ directions: ['slight left', 'uturn'], active: false }).map((m) => m.shape), ['slight right', 'uturn'])
+assert.deepEqual([{ active: true, selected: 'left' }, { active: false, selected: 'left' }, { active: false }].map(laneKind), ['preferred', 'possible', 'other'])
+for (const d of ['sharp left', 'left', 'slight left', 'straight', 'slight right', 'right', 'sharp right', 'uturn'])
+  assert.ok(laneArrows[d.replace('left', 'right')], d)
+for (const d of Object.values(laneArrows)) assert.match(d, /^(?:[MLQC][-\d. ]+)+$/, 'Absolute M, L, Q and C only, for the native parsers: ' + d)
+console.log('Lane tiles passed')
+
+// The picker's readout names at most the two drawn places nearest the pin.
+assert.equal(nearWords([]), '')
+assert.equal(nearWords(['Butetown']), 'Near Butetown')
+assert.equal(nearWords(['Butetown', 'Atlantic Wharf', 'Grangetown']), 'Near Butetown and Atlantic Wharf')
+console.log('Picker nearest names passed')

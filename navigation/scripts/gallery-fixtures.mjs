@@ -1,7 +1,7 @@
 // Fixture data for the native state galleries: real router responses and the
 // positions to feed the core for each guidance state. The gallery builds
 // every state by giving these to the core, never by setting text on a view.
-import { bayDrives, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const along = (path, from, to, step = 30) => {
@@ -43,12 +43,15 @@ export function galleryFixtures() {
       'routes-2': { request: request(), response },
       'routes-3': { request: request(), response: { ...response, alternates: [...response.alternates, { trip: third.trip }] } },
       gap: { request: request(beyond), response: one },
+      // The same drives with lane diagrams; the gallery shows the widest, seven lanes.
+      lanes: { request: request(), response: bayLanes().response },
     },
     fixes: {
       waiting: [],
       following: track(slide(150)),
       then: track(slide(250)),
       roundabout: track(slide(330)),
+      lanes: track(along(paths[0], 1800, 2000)),
       uncertain: [...track(slide(150)), { lat: slide(150).at(-1)[0], lon: slide(150).at(-1)[1], accuracy: 400 }],
       away: [...track(slide(300)), ...stray],
       arrived: [...track(along(paths[0], 0, Infinity, 60)), ...track([end, end, end], 4)],

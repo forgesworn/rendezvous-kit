@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 import { gzipSync } from 'node:zlib'
@@ -56,7 +56,8 @@ const held = new Promise((done) => (release = done))
 const reroutes = { fail: false, made: null }
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
-  const { response } = bayDrives()
+  // The bay drives, the first with lane diagrams from the gateway's lane pass.
+  const { response } = bayLanes()
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
@@ -261,7 +262,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -302,6 +303,7 @@ async function runGallery() {
     if (state === 'plan-places') await waitFor(withText('Cardiff Castle'), 'the place matches')
     // The picker reads the town names before it opens.
     if (state.startsWith('picker-')) await waitFor((n) => /^Choose the (destination|start)$/.test(n.text ?? ''), 'the map picker')
+    if (state === 'guide-lanes') await waitFor((n) => /^Lanes? [\d–, ]+ of \d+$/.test(n.text ?? ''), 'the lane diagram')
   }
   try {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
@@ -577,10 +579,28 @@ try {
   }
   // The first turn is about 270 m along; then the roundabout.
   for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  // Lanes for the first junction, read at once (a cue lasts 5 s from its position), as one image to TalkBack.
+  const atLanes = await screen()
+  assert.ok(atLanes.some(withText('Lanes 2–3 of 3')), 'The lanes for the first junction')
+  assert.ok(atLanes.some((n) => n['content-desc'] === 'From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right'), 'The lane diagram is read as one image')
+  await shot('4-guidance')
   await waitFor(startsWith('Turn right onto Westgate Street'), 'the turn onto Westgate Street')
   await waitFor((n) => /^\d+ m$/.test(n.text ?? ''), 'the distance to the turn')
   await waitFor(containing(' left'), 'the remaining distance')
-  await shot('4-guidance')
+  // A diagram lasts 5 s from its position. The emulator's GPS may repeat its last fix every
+  // second while an app listens, so first see whether positions are still arriving.
+  const gpsFix = async () => ((await adb('shell', 'dumpsys', 'location')).match(/last location=Location\[gps[^\n]*/) ?? [''])[0]
+  const fixBefore = await gpsFix()
+  await sleep(2500)
+  const repeating = fixBefore !== '' && (await gpsFix()) !== fixBefore
+  if (repeating) {
+    assert.ok((await screen()).some(withText('Lanes 2–3 of 3')), 'With positions still arriving the lane diagram stays')
+    console.log('  note  the emulator repeats its last position, so the 5 s lane expiry is not exercised here')
+  } else {
+    let lanesGone = false
+    for (const end = Date.now() + 9000; !lanesGone && Date.now() < end; await sleep(400)) lanesGone = !(await screen()).some(withText('Lanes 2–3 of 3'))
+    assert.ok(lanesGone, 'The lane diagram goes 5 s after the last position')
+  }
   // Rebuilding the screen mid-guidance must neither lose the guidance nor
   // leave location tied to the old screen.
   await night(true)
@@ -593,7 +613,7 @@ try {
   const following = await registrations()
   assert.deepEqual(following.providers, ['gps'], 'Satellite positioning only')
   assert.equal(following.open.length, 1, 'One location request while following, across screen rebuilds')
-  pass('guidance follows positions and names the next turn, through screen rebuilds')
+  pass('guidance follows positions and names the next turn and its lanes, through screen rebuilds')
   // Without notifications, leaving the app pauses location; returning resumes it.
   await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
   await sleep(1500)

@@ -74,6 +74,15 @@ function pairsFor(e) {
   if (/^Then\b/.test(t)) return [['Then row', 'muted', 'panel']]
   if (/Waiting for (your|a fresh) position|Position unclear|Head back to the route|Still waiting/.test(t)) return [['Banner', 'ink', 'panel']]
   if (/^(\d+(\.\d)? (m|km)|Off route|Arrived)$/.test(t)) return [['Distance / status', 'ink', 'panel']]
+  // Lanes: the caption and choice are text; each kind of tile in the diagram is held to the same 7:1.
+  if (/^In \d+(\.\d)? (m|km)$/.test(t)) return [['Lane caption', 'muted', 'panel']]
+  if (/^Lanes? [\d–, ]+ of \d+$/.test(t)) return [['Lane choice', 'ink', 'panel']]
+  if (/^From left to right\. /.test(t))
+    return [
+      / preferred /.test(t) && ['Lane preferred (fill)', 'arrow', 'panel'],
+      / also possible /.test(t) && ['Lane also possible (arrow)', 'ink', 'panel'],
+      / outside route /.test(t) && ['Lane outside route (arrow)', 'muted', 'panel'],
+    ].filter(Boolean)
   if (e.id === 'turn-text' || (t.length > 8 && /\.$/.test(t))) return [['Instruction', 'ink', 'panel']]
   return []
 }
@@ -90,11 +99,13 @@ for (const file of names) {
   const image = decode(readFileSync(join(dir, base + '.png')))
   let elements
   if (platform === 'android') {
-    elements = data.filter((n) => n.bounds && n.text).map((n) => { const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number); return { text: n.text, id: '', x1, y1, x2, y2 } })
+    // The lane diagram has no text: it is one image, named by its content description.
+    const named = (n) => n.text || (/^From left to right\. /.test(n['content-desc'] ?? '') ? n['content-desc'] : '')
+    elements = data.filter((n) => n.bounds && named(n)).map((n) => { const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number); return { text: named(n), id: '', x1, y1, x2, y2 } })
   } else {
     const k = image.w / data.window.w
-    // Text (48) and buttons (9); the Voice switch (40) shares its label with the text beside it.
-    elements = data.elements.filter((e) => [48, 9].includes(e.type)).map((e) => ({ text: e.label, id: e.id, x1: e.x * k, y1: e.y * k, x2: (e.x + e.w) * k, y2: (e.y + e.h) * k }))
+    // Text (48) and buttons (9); the Voice switch (40) shares its label with the text beside it. The lane diagram is an image (43).
+    elements = data.elements.filter((e) => [48, 9].includes(e.type) || (e.type === 43 && /^From left to right\. /.test(e.label ?? ''))).map((e) => ({ text: e.label, id: e.id, x1: e.x * k, y1: e.y * k, x2: (e.x + e.w) * k, y2: (e.y + e.h) * k }))
   }
   const palette = tokens[mode]
   // Off route (also while a new route is found) and uncertain, the arrival time is muted to guide.subtle on purpose;

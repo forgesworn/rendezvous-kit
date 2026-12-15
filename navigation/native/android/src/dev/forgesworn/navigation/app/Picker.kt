@@ -84,6 +84,10 @@ class PickerMapView(context: Context) : View(context) {
     var startAcross: Double? = null
     var onMove: (() -> Unit)? = null
 
+    /** The names drawn last, nearest the pin first, for the readout. */
+    var near: List<String> = emptyList()
+        private set
+
     private val density get() = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -235,6 +239,7 @@ class PickerMapView(context: Context) : View(context) {
         var labels = 0
         // Some places share a name; the larger one, listed first, is the one named.
         val named = HashSet<String>()
+        val drawn = ArrayList<Pair<String, Float>>()
         for (i in 0 until ranks) {
             if (labels >= 40) break
             val town = towns[i]
@@ -254,12 +259,14 @@ class PickerMapView(context: Context) : View(context) {
             val (base, rect) = placed ?: continue
             taken += rect
             named += town.name
+            drawn += town.name to (tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)
             labels++
             fill.color = c("ink")
             canvas.drawCircle(tx, ty, 3 * d, fill)
             canvas.drawText(town.name, tx, base, halo)
             canvas.drawText(town.name, tx, base, text)
         }
+        near = drawn.sortedBy { it.second }.map { it.first }
         for ((mLat, mLon, kind) in marks) {
             fill.color = c(if (kind == "start") "accent" else "map_route")
             canvas.drawCircle(x(mLon), y(mLat), (if (kind == "start") 7 else 9) * density, fill)

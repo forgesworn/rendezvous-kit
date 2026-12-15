@@ -4,13 +4,14 @@
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
-import { bayDrives, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayLanes, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const engine = process.env.NAV_BROWSER || 'chromium'
 if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw Error('NAV_BROWSER must be chromium, firefox or webkit, not ' + engine)
-const { response, paths } = bayDrives()
+// The bay drives, the first with lane diagrams from the gateway's lane pass.
+const { response, paths } = bayLanes()
 const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
 
 const full = fullLists()
@@ -330,7 +331,21 @@ try {
   await shot(page, 'guide-waiting')
   const before = calls.length
   const route = paths[0]
-  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 300)])
+  // Lanes for the first junction, drawn left to right from the core's diagram.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 120)])
+  await $('lanes').waitFor({ state: 'visible' })
+  assert.equal(await $('lanes-choice').textContent(), 'Lanes 2–3 of 3')
+  assert.match(await $('lanes-when').textContent(), /^In \d+ m$/)
+  assert.equal(await $('lanes-row').getAttribute('aria-label'), 'From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right')
+  assert.deepEqual(await $('lanes-row').locator('> span').evaluateAll((tiles) => tiles.map((t) => t.className)), ['other', 'preferred', 'preferred'])
+  await shot(page, 'guide-lanes')
+  // A cue lasts 5 s from its fix, so a lost signal never leaves it up.
+  await $('lanes').waitFor({ state: 'hidden', timeout: 8000 })
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 150, 180)])
+  await $('lanes').waitFor({ state: 'visible' })
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 210, 300)])
+  assert.ok(await $('lanes').isHidden(), 'Past the junction the diagram goes')
+  console.log('Lanes passed')
   assert.match(await $('turn-text').textContent(), /Westgate Street|Bute Street/)
   assert.match(await $('eta').textContent(), /Arrive about \d\d:\d\d/)
   assert.match(await $('left').textContent(), /left$/)
@@ -420,6 +435,14 @@ try {
   await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 900, 30)])
   assert.match(await $('turn-text').textContent(), /onto/)
   assert.match(await $('left').textContent(), /left$/)
+  // The saved route keeps its lane diagrams: the widest, seven lanes, fits the panel.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 930, 2000, 30)])
+  await $('lanes').waitFor({ state: 'visible' })
+  assert.equal(await $('lanes-choice').textContent(), 'Lanes 1–2, 4 of 7')
+  assert.deepEqual(await $('lanes-row').locator('> span').evaluateAll((tiles) => tiles.map((t) => t.className)), ['preferred', 'preferred', 'possible', 'preferred', 'other', 'other', 'other'])
+  const [row, panel] = await Promise.all([$('lanes-row').boundingBox(), $('panel').boundingBox()])
+  assert.ok(row.x >= panel.x && row.x + row.width <= panel.x + panel.width, 'Seven lanes fit the panel')
+  await shot(page, 'guide-lanes-saved')
   await $('stop').click()
   assert.equal(await page.evaluate(() => window.__geo.watches.size), 0, 'Stop clears the watch')
   // Finding a new route explains that it needs a connection.
@@ -613,8 +636,9 @@ try {
   }
   assert.ok(presses >= 2, 'Still too wide after four doublings')
   assert.equal(await use.isDisabled(), false, 'Close enough to place the pin')
-  // Once settled, the readout is the pin's point alone: it no longer asks to zoom.
-  await g.locator('#picker .picker-readout', { hasText: /^51\.50\d{3}, -0\.1\d{4}$/ }).waitFor()
+  // Once settled, the readout is the pin's point and the places drawn nearest it (London, dragged
+  // under the pin, first); it no longer asks to zoom.
+  await g.locator('#picker .picker-readout', { hasText: /^51\.50\d{3}, -0\.1\d{4}\. Near London( and .+)?$/ }).waitFor()
   await shot(g, 'picker-ready')
   await use.click()
   await g.locator('#status', { hasText: 'Destination set to the point on the map' }).waitFor()

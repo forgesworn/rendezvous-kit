@@ -38,6 +38,7 @@ final class GalleryTests: XCTestCase {
         case "guide-following": return text("identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")
         case "guide-then": return text("label BEGINSWITH 'Then'")
         case "guide-roundabout": return text("identifier == 'turn-text' AND label CONTAINS '2nd exit'")
+        case "guide-lanes": return text("label BEGINSWITH 'Lanes 1–2, 4 of 7'")
         case "guide-uncertain": return text("label CONTAINS 'Position unclear'")
         case "guide-away": return text("label == 'Off route'")
         case "guide-rerouting": return app.buttons["Finding a new route…"]
@@ -82,7 +83,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -153,6 +154,11 @@ final class GalleryTests: XCTestCase {
                                     // without an element.
                                     let behindSheet = name.hasPrefix("consent-") && name.hasSuffix("-ipad") && issue.element == nil
                                         && issue.compactDescription.hasPrefix("Potentially inaccessible text")
+                                    // The iPad map picker is a sheet too, with the plan dimmed beside it, and its map draws town names,
+                                    // which are not elements: the two nearest the pin are in the readout and the map's value, the
+                                    // rest are a picture of the area. The audit names no element, so it is either of the two.
+                                    let pickerSheet = name.hasPrefix("picker-") && name.hasSuffix("-ipad") && issue.element == nil
+                                        && issue.compactDescription.hasPrefix("Potentially inaccessible text")
                                     // The audit resolves colours with the device's own appearance, not the window's, so in dark it
                                     // judges light-mode colours on dark fills: the plan error line uses the dark token #FF8A80 on
                                     // black (9.2:1 by token) but is judged as #B3261E. The guidance pairs are measured from the pixels instead
@@ -165,7 +171,7 @@ final class GalleryTests: XCTestCase {
                                     let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.hasPrefix("picker-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
                                     // Plan with a saved route: the audit samples the large title's blur behind the bar and calls the collapsed title unlabelled text.
                                     let savedPlan = name.contains("-saved-") && (issue.compactDescription.hasPrefix("Contrast nearly passed") || issue.compactDescription.hasPrefix("Potentially inaccessible text"))
-                                    if savedPlan || capped || underPinned || arrival || behindSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }
+                                    if savedPlan || capped || underPinned || arrival || behindSheet || pickerSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }
                                     return true
                                 }
                             } catch { audits.append("\(name): the audit could not run: \(error)") }
@@ -175,7 +181,7 @@ final class GalleryTests: XCTestCase {
                 }
             }
         }
-        let note = accepted.isEmpty ? "" : "\nAccepted (text fields scroll their text instead of wrapping, guidance sizes are capped by design, text scrolled under the pinned controls is sampled half over them, arrival lines beside a dark fill and dark-mode contrast (both measured from pixels instead), text dimmed behind an iPad consent sheet, and Routes and consent labels the AX5 shots show unclipped; \(accepted.count) warnings):\n" + accepted.joined(separator: "\n") + "\n"
+        let note = accepted.isEmpty ? "" : "\nAccepted (text fields scroll their text instead of wrapping, guidance sizes are capped by design, text scrolled under the pinned controls is sampled half over them, arrival lines beside a dark fill and dark-mode contrast (both measured from pixels instead), text dimmed behind an iPad consent or picker sheet and the picker's drawn town names, and Routes and consent labels the AX5 shots show unclipped; \(accepted.count) warnings):\n" + accepted.joined(separator: "\n") + "\n"
         try ((audits.isEmpty ? "Every shot passes performAccessibilityAudit().\n" : audits.joined(separator: "\n") + "\n") + note)
             .write(to: folder.appendingPathComponent("audit-\(device)-\(modes.joined(separator: "+")).txt"), atomically: true, encoding: .utf8)
         print("  ok  gallery: \(written.count) shots, \(audits.count) audit issues")

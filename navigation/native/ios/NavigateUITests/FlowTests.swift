@@ -207,13 +207,19 @@ final class FlowTests: XCTestCase {
         allow.tap()
         wait(app.buttons["Stop"], "the guidance screen")
         for point in track["first"] ?? [] { fix(point) }
+        // Lanes for the first junction, read at once (a cue lasts 5 s from its position), as one image to VoiceOver.
+        let lanes = app.staticTexts["Lanes 2–3 of 3"]
+        wait(lanes, "the lanes for the first junction", 3)
+        XCTAssertTrue(app.images["From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right"].exists, "The lane diagram is read as one image")
+        try shot("4-guidance")
         wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")).firstMatch, "the turn onto Westgate Street")
         wait(app.staticTexts.matching(NSPredicate(format: "label MATCHES '^[0-9]+ m$'")).firstMatch, "the distance to the turn")
         wait(text(" left"), "the remaining distance")
-        try shot("4-guidance")
+        let lanesGone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: lanes)
+        wait(for: [lanesGone], timeout: 9)
         for point in track["second"] ?? [] { fix(point) }
         wait(app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label CONTAINS 'take the 2nd exit onto Bute Street'")).firstMatch, "the roundabout")
-        pass("guidance follows positions and names the next turn")
+        pass("guidance follows positions and names the next turn and its lanes")
         // Guiding out of sight is not an absence: away for longer than the
         // idle limit (8 seconds in the test's build), the app returns to
         // guidance still running, with no new consent.
@@ -358,10 +364,12 @@ final class FlowTests: XCTestCase {
         }
         XCTAssertTrue(use.isEnabled, "Zooming in makes the pin usable")
         let readout = app.staticTexts["picker-readout"]
-        let pinned = "^-?[0-9]+\\.[0-9]{5}, -?[0-9]+\\.[0-9]{5}$"
+        // The pin's point, then any places drawn nearest it ("Near ..."), and no request to zoom.
+        let pinned = "^-?[0-9]+\\.[0-9]{5}, -?[0-9]+\\.[0-9]{5}(\\. Near .+)?$"
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label MATCHES %@", pinned), object: readout)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "The readout settles on the pin's point")
-        let point = { (text: String) in text.components(separatedBy: ", ").compactMap { Double($0) } }
+        let coordinates = { (text: String) in text.components(separatedBy: ". ").first ?? text }
+        let point = { (text: String) in coordinates(text).components(separatedBy: ", ").compactMap { Double($0) } }
         let first = readout.label
         let dragFrom = pickerMap.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
         dragFrom.press(forDuration: 0.1, thenDragTo: pickerMap.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
@@ -370,7 +378,7 @@ final class FlowTests: XCTestCase {
         let (was, now) = (point(first), point(readout.label))
         XCTAssertTrue(was.count == 2 && now.count == 2 && abs(now[0] - was[0]) < 0.0005 && now[1] > was[1], "Dragging the map left moves the pin east: \(first) to \(readout.label)")
         try shot("1-picker")
-        let chosen = readout.label
+        let chosen = coordinates(readout.label)
         use.tap()
         let pinNamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", chosen), object: to)
         XCTAssertEqual(XCTWaiter.wait(for: [pinNamed], timeout: 10), .completed, "The point is named as typed coordinates are")

@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 
@@ -76,7 +76,8 @@ const savedFile = () => {
   }
 }
 if (check) {
-  const { response } = bayDrives()
+  // The bay drives, the first with lane diagrams from the gateway's lane pass.
+  const { response } = bayLanes()
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)

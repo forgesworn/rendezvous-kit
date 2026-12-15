@@ -15,7 +15,7 @@ import {
 } from './host.js'
 import { drawMap } from './map.js'
 import { pickPoint } from './picker.js'
-import { glyphFor, legs, paths } from './glyphs.js'
+import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from './glyphs.js'
 
 const $ = (id) => document.getElementById(id)
 const service = serviceBase()
@@ -795,6 +795,39 @@ function setGlyph(type, roundaboutExit, away = false) {
   slot.replaceChildren(glyph.svg, ...(glyph.count ? [element('b', { className: 'turn-count', textContent: String(glyph.count) })] : []))
 }
 
+// Lanes ahead: the core's diagram, redrawn only when the junction changes. A cue
+// lasts 5 s from its fix, so a lost signal never leaves an old junction up.
+function setLanes(lane, time) {
+  clearTimeout(state.laneExpiry)
+  if (!lane) {
+    state.laneOrder = null
+    return ($('lanes').hidden = true)
+  }
+  $('lanes').hidden = false
+  $('lanes-when').textContent = 'In ' + distance(lane.until)
+  if (state.laneOrder !== lane.order) {
+    state.laneOrder = lane.order
+    $('lanes-choice').textContent = lane.choice
+    $('lanes-row').setAttribute('aria-label', lane.described)
+    $('lanes-row').replaceChildren(...lane.lanes.map(laneTile))
+  }
+  state.laneExpiry = setTimeout(() => setLanes(null), Math.max(0, 5000 - Math.abs(Date.now() - time)))
+}
+function laneTile(lane) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 32 36')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const mark of laneMarks(lane)) {
+    const path = document.createElementNS(ns, 'path')
+    path.setAttribute('d', laneArrows[mark.shape])
+    if (mark.mirror) path.setAttribute('transform', 'translate(32 0) scale(-1 1)')
+    if (mark.thin) path.setAttribute('class', 'thin')
+    svg.append(path)
+  }
+  return element('span', { className: laneKind(lane) }, svg)
+}
+
 // Then: the following step, with its distance only when the core reports it as close.
 function setThen(step, next) {
   const row = $('then')
@@ -851,6 +884,7 @@ async function startGuidance(journey) {
   $('turn-distance').textContent = ''
   $('turn-text').textContent = state.info.steps[0].text
   setThen(0, null)
+  setLanes(null)
   setTrip(state.info.minutes, state.info.metres, true)
   $('reroute').hidden = true
   $('reroute').disabled = false
@@ -880,14 +914,19 @@ function say(text) {
 
 function onFix(lat, lon, accuracy, time) {
   if (!state.session) return
-  if (!Number.isFinite(time) || Math.abs(Date.now() - time) > 20000) return guideStatus('Waiting for a fresh position.')
+  if (!Number.isFinite(time) || Math.abs(Date.now() - time) > 20000) {
+    setLanes(null)
+    return guideStatus('Waiting for a fresh position.')
+  }
   waitForFix()
   let out
   try {
     out = state.session.fix(lat, lon, accuracy, time)
   } catch {
+    setLanes(null)
     return guideStatus('Waiting for a fresh position.')
   }
+  setLanes(out.state === 'following' ? out.lane : null, time)
   state.lastFix = { lat, lon }
   state.paused = false
   if (out.state === 'uncertain') {
@@ -942,6 +981,7 @@ function arrive() {
   state.arrived = true
   $('panel').classList.remove('away')
   setGlyph(4)
+  setLanes(null)
   $('turn-distance').textContent = 'Arrived'
   $('turn-text').textContent = state.info.endGap ? 'The road ends about ' + state.info.endGap + ' m from the destination. Check the way in.' : 'You have arrived.'
   $('then').replaceChildren()
@@ -963,6 +1003,7 @@ function stopLocation() {
 }
 
 function stopGuidance() {
+  setLanes(null)
   stopLocation()
   releaseScreen()
   state.session?.free()
@@ -986,6 +1027,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (!state.stopWatch) return
     state.paused = true
+    setLanes(null)
     stopLocation()
     releaseScreen()
   } else if (state.paused) {

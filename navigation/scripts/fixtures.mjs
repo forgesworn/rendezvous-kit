@@ -96,6 +96,9 @@ export function bayLanes() {
     [mid, [lane(['straight'], 'straight'), lane(['straight'], 'straight'), possible(['straight', 'slight right'], 'straight')]],
     [mid + 3, [lane(['straight']), { indications: ['merge'], active: true, valid: true, valid_indication: 'merge' }]],
     [turns[3], [lane(['left'], 'left'), lane(['straight']), lane([])]],
+    // Seven lanes with a split choice and every kind of lane, the widest diagram the apps must fit.
+    [turns[4], [lane(['straight'], 'straight'), lane(['straight'], 'straight'), possible(['straight', 'right'], 'straight'), lane(['straight'], 'straight'),
+      lane(['right']), lane(['right']), lane(['uturn'])]],
   ])
   return { paths, response: { trip, alternates: response.alternates } }
 }

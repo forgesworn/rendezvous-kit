@@ -99,6 +99,7 @@ object Gallery {
             "guide-following" -> guide("routes-2", "following")
             "guide-then" -> guide("routes-2", "then")
             "guide-roundabout" -> guide("routes-2", "roundabout")
+            "guide-lanes" -> guide("lanes", "lanes")
             "guide-uncertain" -> guide("routes-2", "uncertain")
             "guide-away" -> guide("routes-2", "away")
             "guide-rerouting" -> { guide("routes-2", "away"); v.galleryReroute(null) }

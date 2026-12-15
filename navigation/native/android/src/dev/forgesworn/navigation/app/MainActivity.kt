@@ -94,6 +94,11 @@ class MainActivity : Activity() {
     private lateinit var thenRow: LinearLayout
     private lateinit var thenGlyph: TurnView
     private lateinit var then: TextView
+    private lateinit var lanesBox: LinearLayout
+    private lateinit var lanesRule: View
+    private lateinit var lanesWhen: TextView
+    private lateinit var lanesChoice: TextView
+    private lateinit var lanesRow: LaneRowView
     private lateinit var caution: View
     private lateinit var eta: TextView
     private lateinit var remaining: TextView
@@ -843,6 +848,22 @@ class MainActivity : Activity() {
                 addView(turnText)
             }, LinearLayout.LayoutParams(if (bigText && !sideBySide) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
+        // Lanes ahead: when and which lanes, then the diagram; stacked when it would squeeze the words.
+        lanesWhen = label("", s.then, colour = "guide_muted")
+        lanesChoice = label("", s.then, colour = "guide_ink").apply { setTypeface(typeface, Typeface.BOLD) }
+        lanesRow = LaneRowView(this)
+        lanesBox = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, 0)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(lanesWhen)
+                addView(lanesChoice)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(16) })
+            addView(lanesRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            visibility = View.GONE
+        }
+        lanesRule = View(this).apply { setBackgroundColor(col("guide_divider")); visibility = View.GONE }
         thenRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -855,6 +876,8 @@ class MainActivity : Activity() {
             val side = dp(if (widthDp >= 600) 24 else 20)
             setPadding(side, dp(if (landscape && shortHeight) 12 else 20), side, dp(20))
             addView(headRow)
+            addView(lanesRule, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(16) })
+            addView(lanesBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(View(context).apply { setBackgroundColor(col("guide_divider")) }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(16) })
             addView(thenRow)
         }
@@ -1028,6 +1051,22 @@ class MainActivity : Activity() {
             words.append(g.then)
             if (g.thenAfter.isNotEmpty()) words.append(g.thenAfter)
             if (then.text.toString() != words.toString()) then.text = words
+        }
+        val cue = g.lanes?.takeIf { !g.away && !v.arrived }
+        lanesBox.visibility = if (cue != null) View.VISIBLE else View.GONE
+        lanesRule.visibility = lanesBox.visibility
+        if (cue != null) {
+            lanesWhen.update("In " + distance(cue.until))
+            lanesChoice.update(cue.choice)
+            lanesRow.show(cue.lanes, cue.described)
+            // Beside the words up to four lanes; more, or large text, go underneath at full width.
+            val stacked = bigText || cue.lanes.size > 4
+            if (stacked != (lanesBox.orientation == LinearLayout.VERTICAL)) {
+                lanesBox.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                lanesBox.getChildAt(0).layoutParams = if (stacked) LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(16) }
+                lanesRow.layoutParams = LinearLayout.LayoutParams(if (stacked) MATCH else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (stacked) topMargin = dp(8) }
+            }
         }
         caution.visibility = if (g.away) View.VISIBLE else View.GONE
         // Banner: waiting, uncertain or a message, on guide.panel; an interim off-route line.
@@ -1562,7 +1601,9 @@ class MainActivity : Activity() {
         }
         val cancel = secondary("Cancel") { sheet.dismiss() }
         val settle = Runnable {
-            val text = String.format(Locale.ROOT, "%.5f, %.5f", map.lat, map.lon) + if (map.ready()) "" else ". Zoom in to place the pin. The view is ${map.acrossText()} across."
+            val near = nearWords(map.near)
+            val text = String.format(Locale.ROOT, "%.5f, %.5f", map.lat, map.lon) + (if (near.isEmpty()) "" else ". $near") +
+                if (map.ready()) "" else ". Zoom in to place the pin. The view is ${map.acrossText()} across."
             readout.update(text)
         }
         map.onMove = {

@@ -41,6 +41,8 @@ class GuideText {
     var lon = Double.NaN
     /** The arrival line, shown in place of the trip once arrived. */
     var arrival = ""
+    /** The lanes for the junction ahead, while the core reports one. */
+    var lanes: LaneCue? = null
 }
 
 /** The report files fetched for the open routes, and how they were last judged. */
@@ -489,6 +491,7 @@ object Visit {
         guide.status = "Waiting for your position…"
         guide.waiting = true
         guide.away = false
+        setLanes(null)
         guide.uncertain = false
         guide.arrival = ""
         guide.lat = Double.NaN
@@ -637,6 +640,7 @@ object Visit {
         if (!following || !(gallery || locator.watching)) return
         if (!time.isFinite() || abs(System.currentTimeMillis() - time) > 20_000) {
             guide.status = "Waiting for a fresh position."
+            setLanes(null)
             GuidanceService.update(app)
             return renderGuide()
         }
@@ -644,14 +648,42 @@ object Visit {
         guide.waiting = false
         val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
         if (out != null) lastFix = Triple(lat, lon, time)
-        if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
+        if (out == null || runCatching { follow(out, time) }.isFailure) {
+            guide.status = "Waiting for a fresh position."
+            setLanes(null)
+        }
         if (following) GuidanceService.update(app)
         if (arrived) render() else renderGuide()
     }
 
-    private fun follow(out: JSONObject) {
+    /** A lane cue lasts 5 s from its fix, so a lost signal never leaves an old junction up.
+     *  The gallery keeps it, so a shot taken later still shows the state it built. */
+    private val laneExpiry = Runnable {
+        guide.lanes = null
+        if (following) renderGuide()
+    }
+
+    private fun setLanes(cue: LaneCue?) {
+        main.removeCallbacks(laneExpiry)
+        guide.lanes = cue
+        if (cue != null && !gallery) main.postDelayed(laneExpiry, max(0L, 5000L - abs(System.currentTimeMillis() - cue.at.toLong())))
+    }
+
+    private fun laneCue(lane: JSONObject?, time: Double): LaneCue? {
+        lane ?: return null
+        val rows = lane.getJSONArray("lanes")
+        val lanes = (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            val ways = row.getJSONArray("directions")
+            Lane((0 until ways.length()).map { ways.getString(it) }, row.getBoolean("active"), row.optString("selected").takeIf { row.has("selected") })
+        }
+        return LaneCue(lane.getInt("order"), lanes, lane.getDouble("until"), lane.getString("choice"), lane.getString("described"), time)
+    }
+
+    private fun follow(out: JSONObject, time: Double) {
         guide.uncertain = false
         guide.away = false
+        setLanes(if (out.getString("state") == "following") laneCue(out.optJSONObject("lane"), time) else null)
         when (out.getString("state")) {
             "uncertain" -> {
                 guide.uncertain = true
@@ -709,6 +741,7 @@ object Visit {
         stopLocation()
         following = false
         arrived = true
+        setLanes(null)
         endedAway()
         val gap = info?.optInt("endGap", 0) ?: 0
         guide.distance = "Arrived"
@@ -732,6 +765,7 @@ object Visit {
 
     fun stopGuidance() {
         gallery = false
+        setLanes(null)
         stopLocation()
         following = false
         lastFix = null

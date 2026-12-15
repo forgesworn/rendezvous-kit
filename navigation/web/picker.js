@@ -33,6 +33,9 @@ export function projection({ lat, lon, k }, width, height) {
 export const across = (k, width) => (width * metresPerDegree) / k
 
 /** Pixels per degree of latitude that fit the isles in a `width` by `height` view. */
+/** The named places nearest the pin, in words: "Near Butetown and Atlantic Wharf". */
+export const nearWords = (names) => (names.length ? 'Near ' + names.slice(0, 2).join(' and ') : '')
+
 export function fitIsles(width, height) {
   const scaleX = Math.cos((((isles.south + isles.north) / 2) * Math.PI) / 180)
   return Math.min(width / ((isles.east - isles.west) * scaleX), height / (isles.north - isles.south))
@@ -90,6 +93,8 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
     let labels = 0
     // Some places share a name; the larger one, listed first, is the one named.
     const named = new Set()
+    // The names drawn, by distance from the pin, so the readout can say what is near it.
+    const drawn = []
     for (let i = 0; i < ranks && labels < 40; i++) {
       const [name, , lat, lon] = local[i]
       if (named.has(name)) continue
@@ -110,6 +115,7 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
       if (base === undefined) continue
       taken.push(fits(base))
       named.add(name)
+      drawn.push([name, (x - cx) ** 2 + (y - cy) ** 2])
       labels++
       layers.push(node('circle', { cx: x, cy: y, r: 3, class: 'town-dot' }))
       layers.push(node('text', { x, y: base, class: 'town-name', 'text-anchor': 'middle', 'data-at': x + ',' + y }, name))
@@ -120,13 +126,14 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
     layers.push(node('circle', { class: 'pin-head', cx, cy: cy - 22, r: 4.2 }))
     layers.push(node('circle', { class: 'town-dot', cx, cy, r: 2 }))
     svg.replaceChildren(...layers)
+    const near = nearWords(drawn.sort((a, b) => a[1] - b[1]).map(([name]) => name))
     const ready = across(view.k, width) <= usableAcross
     use.disabled = !ready
     clearTimeout(announce)
     // Spoken once the map settles, not on every frame of a drag.
     announce = setTimeout(() => {
       readout.textContent =
-        view.lat.toFixed(5) + ', ' + view.lon.toFixed(5) + (ready ? '' : '. Zoom in to place the pin. The view is ' + distance(across(view.k, width)) + ' across.')
+        view.lat.toFixed(5) + ', ' + view.lon.toFixed(5) + (near ? '. ' + near : '') + (ready ? '' : '. Zoom in to place the pin. The view is ' + distance(across(view.k, width)) + ' across.')
     }, 250)
   }
 

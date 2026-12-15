@@ -138,6 +138,7 @@ enum Gallery {
         case "guide-following": guide("routes-2", "following")
         case "guide-then": guide("routes-2", "then")
         case "guide-roundabout": guide("routes-2", "roundabout")
+        case "guide-lanes": guide("lanes", "lanes")
         case "guide-uncertain": guide("routes-2", "uncertain")
         case "guide-away": guide("routes-2", "away")
         case "guide-rerouting": guide("routes-2", "away") { $0.galleryReroute(nil) }

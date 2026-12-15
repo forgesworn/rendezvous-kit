@@ -1166,6 +1166,13 @@ final class GuideController: UIViewController {
     private let thenGlyph = TurnView()
     private let then = UILabel()
     private let thenRow = UIStackView()
+    /// Lanes ahead: when and which lanes, then the diagram; stacked when it would squeeze the words.
+    private let lanesBox = UIStackView()
+    private let lanesRule = UIView()
+    private let lanesWhen = UILabel()
+    private let lanesChoice = UILabel()
+    private let lanesRow = LaneRowView()
+    private var laneExpiry: DispatchWorkItem?
     private let head = UIStackView()
     private let controls = UIStackView()
     /// The arrival time and the distance left. Below the map at normal sizes; with the panel when large text scrolls them.
@@ -1227,12 +1234,14 @@ final class GuideController: UIViewController {
         turnDistance.font = UIFont.monospacedDigitSystemFont(ofSize: s.dist, weight: .bold).withScaling(.largeTitle, cap: 1.3)
         turnText.font = font(.title1, base: s.instruction, cap: 1.6)
         then.font = font(.body, base: s.then, cap: 99, bold: false)
+        lanesWhen.font = font(.body, base: s.then, cap: 99, bold: false)
+        lanesChoice.font = font(.body, base: s.then, cap: 99)
         banner.font = font(.body, base: s.then, cap: 99, bold: false)
         remaining.font = font(.body, base: s.then, cap: 99, bold: false)
         arrival.font = font(.body, base: s.then, cap: 99, bold: false)
         glyphSize.constant = s.glyph
         thenSize.constant = s.thenGlyph
-        for l in [turnDistance, turnText, then, banner, eta, remaining, arrival] { l.adjustsFontForContentSizeCategory = true }
+        for l in [turnDistance, turnText, then, lanesWhen, lanesChoice, banner, eta, remaining, arrival] { l.adjustsFontForContentSizeCategory = true }
     }
 
     struct Sizes { let glyph: CGFloat, dist: CGFloat, instruction: CGFloat, then: CGFloat, thenGlyph: CGFloat }
@@ -1269,10 +1278,24 @@ final class GuideController: UIViewController {
         thenRow.alignment = .center
         thenRow.addArrangedSubview(thenGlyph)
         thenRow.addArrangedSubview(then)
+        for l in [lanesWhen, lanesChoice] { l.numberOfLines = 0 }
+        lanesWhen.textColor = Palette.guideMuted
+        lanesChoice.textColor = Palette.guideInk
+        let lanesText = stack([lanesWhen, lanesChoice], spacing: 2)
+        lanesBox.addArrangedSubview(lanesText)
+        lanesBox.addArrangedSubview(lanesRow)
+        lanesBox.spacing = 16
+        lanesBox.alignment = .center
+        lanesRow.setContentCompressionResistancePriority(.required, for: .horizontal)
+        lanesRow.setContentHuggingPriority(.required, for: .horizontal)
+        lanesRule.backgroundColor = Palette.guideDivider
+        lanesRule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        lanesBox.isHidden = true
+        lanesRule.isHidden = true
         let divider = UIView()
         divider.backgroundColor = Palette.guideDivider
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let inner = stack([head, divider, thenRow], spacing: 16)
+        let inner = stack([head, lanesRule, lanesBox, divider, thenRow], spacing: 16)
         caution.backgroundColor = Palette.guideCaution
         caution.isHidden = true
         caution.heightAnchor.constraint(equalToConstant: 6).isActive = true
@@ -1572,6 +1595,33 @@ final class GuideController: UIViewController {
         thenRow.isHidden = false
     }
 
+    /// The core's lane cue, or nil. A cue lasts 5 s from its fix, so a lost signal never leaves an old
+    /// junction up; the gallery keeps it, so a shot taken later still shows the state it built.
+    private func setLanes(_ cue: LaneCue?) {
+        laneExpiry?.cancel()
+        lanesBox.isHidden = cue == nil
+        lanesRule.isHidden = cue == nil
+        guard let cue else { return }
+        lanesWhen.text = "In " + distance(cue.until)
+        lanesChoice.text = cue.choice
+        lanesRow.show(cue.lanes, described: cue.described)
+        // Beside the words up to four lanes; more, or large text, go underneath.
+        let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || cue.lanes.count > 4
+        lanesBox.axis = stacked ? .vertical : .horizontal
+        lanesBox.alignment = stacked ? .leading : .center
+        lanesBox.spacing = stacked ? 8 : 16
+        guard !gallery else { return }
+        let item = DispatchWorkItem { [weak self] in self?.setLanes(nil) }
+        laneExpiry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, 5 - abs(Date().timeIntervalSince1970 * 1000 - cue.at) / 1000), execute: item)
+    }
+
+    private func laneCue(_ lane: [String: Any]?, at time: Double) -> LaneCue? {
+        guard let lane, let rows = lane["lanes"] as? [[String: Any]], let order = lane["order"] as? Int else { return nil }
+        let lanes = rows.map { Lane(directions: $0["directions"] as? [String] ?? [], active: $0["active"] as? Bool ?? false, selected: $0["selected"] as? String) }
+        return LaneCue(order: order, lanes: lanes, until: lane["until"] as? Double ?? 0, choice: lane["choice"] as? String ?? "", described: lane["described"] as? String ?? "", at: time)
+    }
+
     private func setTrip(minutes: Double, text: String) {
         let time = clock(Date().addingTimeInterval(minutes * 60))
         let words = NSMutableAttributedString(string: "Arrive about ", attributes: [.font: font(.body, base: sizes(view.bounds.size).then, cap: 99, bold: false), .foregroundColor: Palette.guideSubtle])
@@ -1604,10 +1654,17 @@ final class GuideController: UIViewController {
     func onFix(_ lat: Double, _ lon: Double, _ accuracy: Double, _ time: Double) {
         // A fix still queued when location stopped is ignored.
         guard let session = trip.session, gallery || trip.locator.watching else { return }
-        guard time.isFinite, abs(Date().timeIntervalSince1970 * 1000 - time) <= 20_000 else { return showBanner("Waiting for a fresh position.") }
+        guard time.isFinite, abs(Date().timeIntervalSince1970 * 1000 - time) <= 20_000 else {
+            setLanes(nil)
+            return showBanner("Waiting for a fresh position.")
+        }
         waitForFix()
         guard let out = (try? session.fix(lat: lat, lon: lon, accuracy: accuracy, time: time)).flatMap({ try? parsed($0) }) as? [String: Any],
-              let state = out["state"] as? String else { return showBanner("Waiting for a fresh position.") }
+              let state = out["state"] as? String else {
+            setLanes(nil)
+            return showBanner("Waiting for a fresh position.")
+        }
+        setLanes(state == "following" ? laneCue(out["lane"] as? [String: Any], at: time) : nil)
         trip.lastFix = (lat, lon, Date(timeIntervalSince1970: time / 1000))
         away = state == "away"
         uncertain = state == "uncertain"
@@ -1690,6 +1747,7 @@ final class GuideController: UIViewController {
     /// Show the new route's first step; location keeps running.
     private func took(_ details: [String: Any]) {
         away = false
+        setLanes(nil)
         caution.isHidden = true
         let first = (details["steps"] as? [[String: Any]])?.first ?? [:]
         glyph.show(glyphFor(first["type"] as? Int, roundaboutExit: first["roundaboutExit"] as? Int), colour: Palette.guideArrow)
@@ -1735,6 +1793,7 @@ final class GuideController: UIViewController {
         trip.locator.background(false)
         trip.endedAway()
         noFix?.cancel()
+        setLanes(nil)
         let gap = trip.info["endGap"] as? Double ?? 0
         turnDistance.text = "Arrived"
         turnDistance.isHidden = false
@@ -1756,6 +1815,7 @@ final class GuideController: UIViewController {
         let wasArrived = arrived
         following = false
         noFix?.cancel()
+        setLanes(nil)
         trip.stopGuidance()
         routes?.stopped(wasArrived ? "You arrived. Location is off." : "Guidance stopped. Location is off.")
         navigationController?.popViewController(animated: true)

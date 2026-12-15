@@ -207,6 +207,18 @@ legend { font-weight: 700; padding: 0; margin-bottom: 8px; }
 .then svg { width: 40px; height: 40px; flex: none; color: var(--guide-arrow); }
 .then b { color: var(--guide-ink); }
 .panel.away { border-bottom: 6px solid var(--guide-caution); }
+/* Lanes: the road's own order, so left to right even in a right-to-left language. */
+.lanes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--guide-divider); }
+.lanes[hidden] { display: none; }
+.lanes-text { flex: 1 1 8em; display: grid; font-size: 20px; line-height: 1.2; }
+.lanes-when { color: var(--guide-muted); }
+.lanes-choice { color: var(--guide-ink); font-weight: 700; }
+.lane-row { direction: ltr; display: flex; gap: 4px; }
+.lane-row > span { display: grid; place-items: center; width: 36px; height: 44px; border-radius: 8px; color: var(--guide-muted); box-shadow: inset 0 0 0 1px var(--guide-divider); }
+.lane-row > .preferred { background: var(--guide-arrow); color: var(--guide-panel); box-shadow: none; }
+.lane-row > .possible { color: var(--guide-ink); box-shadow: inset 0 0 0 2px var(--guide-arrow); }
+.lane-row svg { width: 28px; height: 32px; fill: none; stroke: currentColor; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+.lane-row path.thin { stroke-width: 1.6; }
 .guide-map { position: relative; min-height: 0; container-type: size; background: var(--guide-canvas); }
 .guide-map #map { position: absolute; inset: 0; background: var(--guide-canvas); }
 @container (max-height: 159px) { .guide-map #map { display: none; } }
