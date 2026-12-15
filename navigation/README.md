@@ -11,7 +11,7 @@ A free, UK-first navigation app that does not track its users. No account, adver
 - Follow a route with turn, roundabout and distance prompts, the next turn when two are close together, remaining distance and arrival time. Off-route detection explains which way to rejoin. A new route from the current position is a separate choice. Location stops on arrival or Stop.
 - Speak prompts only with an on-device voice. Remote voices are never used; without a local voice the prompts stay on screen.
 - Save one route for offline use. After a cold restart without a connection the app opens, the saved route guides, and the app explains that a new route needs a connection.
-- On Android and iOS, debug builds cover search, route comparison and guidance with the same consent rules. They have no map, traffic, saved routes or rerouting yet. See [native/README.md](native/README.md).
+- On Android and iOS, debug builds cover search, route comparison, guidance, new routes, one saved route and traffic reports with the same consent rules. They have no street map tiles. See [native/README.md](native/README.md).
 
 Not yet: street map tiles, dropped pins, venue and street search, incidents outside Wales, English and Northern Irish reports, traffic-adjusted times, background guidance with the screen locked, and the meet-up planner inside the app. See the repository's main README for the group planner.
 

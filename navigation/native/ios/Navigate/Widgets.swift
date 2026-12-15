@@ -40,6 +40,8 @@ enum Palette {
     static let mapLand = dynamic(0xD4E2EC, 0x1D3349)
     static let mapRoute = dynamic(0xC26A00, 0xFFB627)
     static let mapRouteAlt = dynamic(0x5F7790, 0x6F87A0)
+    static let mapWorks = dynamic(0x9A6A00, 0xFFD166)
+    static let mapEvent = dynamic(0xB3261E, 0xFF6B6B)
     static let ink = UIColor.label
 }
 
@@ -181,10 +183,50 @@ final class TurnView: UIView {
     }
 }
 
+// MARK: - Report mark
+
+/// The colour of a report of this kind: works, or an event.
+func reportColour(_ kind: String) -> UIColor { kind == "works" ? Palette.mapWorks : Palette.mapEvent }
+
+/// A report's triangle, the shape of its pin on the map, for the chip and the list.
+final class ReportMark: UIView {
+    private let kind: String
+
+    init(kind: String, size: CGFloat) {
+        self.kind = kind
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isAccessibilityElement = false
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: size).isActive = true
+        heightAnchor.constraint(equalToConstant: size).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        let k = min(bounds.width, bounds.height) / 20
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: 10 * k, y: 2 * k))
+        path.addLine(to: CGPoint(x: 19 * k, y: 18 * k))
+        path.addLine(to: CGPoint(x: 1 * k, y: 18 * k))
+        path.close()
+        reportColour(kind).resolvedColor(with: traitCollection).setFill()
+        path.fill()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsDisplay()
+    }
+}
+
 // MARK: - Route map
 
 /// Route data for the map; points are latitude first.
 struct MapData {
+    /// Traffic reports on the chosen route: where each meets it, and its kind.
+    var pins: [(lat: Double, lon: Double, kind: String)] = []
     var routes: [[(Double, Double)]] = []
     var selected = 0
     var start: (Double, Double)?
@@ -287,6 +329,16 @@ final class RouteMapView: UIView {
         if d.routes.indices.contains(d.selected) {
             stroke(d.routes[d.selected], resolved(background), 11)
             stroke(d.routes[d.selected], resolved(Palette.mapRoute), 7)
+        }
+        for pin in d.pins {
+            // Pinned where the report meets the route, as the web draws it.
+            let c = CGPoint(x: x(pin.lon), y: y(pin.lat))
+            g.move(to: CGPoint(x: c.x, y: c.y - 11)); g.addLine(to: CGPoint(x: c.x + 10, y: c.y + 7)); g.addLine(to: CGPoint(x: c.x - 10, y: c.y + 7)); g.closePath()
+            g.setFillColor(resolved(reportColour(pin.kind)))
+            g.fillPath()
+            g.move(to: CGPoint(x: c.x, y: c.y - 11)); g.addLine(to: CGPoint(x: c.x + 10, y: c.y + 7)); g.addLine(to: CGPoint(x: c.x - 10, y: c.y + 7)); g.closePath()
+            g.setStrokeColor(resolved(background)); g.setLineWidth(2)
+            g.strokePath()
         }
         if let s = d.start {
             let c = CGPoint(x: x(s.1), y: y(s.0))

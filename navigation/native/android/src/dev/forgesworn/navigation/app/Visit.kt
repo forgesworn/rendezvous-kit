@@ -43,10 +43,18 @@ class GuideText {
     var arrival = ""
 }
 
+/** The report files fetched for the open routes, and how they were last judged. */
+class Traffic(val held: Map<ReportSource, Held>) {
+    var judged: Judged? = null
+}
+
+/** What the traffic note says before anything is checked. */
+const val TRAFFIC_NOTE = "Optional. Official reports for Wales and road works in Scotland."
+
 /**
  * What one visit holds, for the life of the process only, and the guidance
- * itself. Nothing is written to storage, and a refusal is never remembered as
- * consent. Screens come and go (a theme or language change rebuilds them);
+ * itself. The one thing written to storage is a route the person chose to
+ * save (see [Saved]), and a refusal is never remembered as consent. Screens come and go (a theme or language change rebuilds them);
  * they draw from here and never own a request or the location.
  */
 object Visit {
@@ -76,6 +84,31 @@ object Visit {
     var fromError = ""
     var routesStatus = ""
     var finding = false
+    /** The saved route, read at launch and after each save or delete; null when there is none. */
+    var saved: Saved.Journey? = null
+    /** Set when a saved file was there but could not be read, so the card says so once. */
+    var savedLost = false
+    /** The saved route open in saved mode on Routes, with the core's details of it; there is no plan then. */
+    var opened: Saved.Journey? = null
+    var openedInfo: JSONObject? = null
+    /** Whether the device reported no connection at launch. It is never found out by sending a request. */
+    var offline = false
+    /** Traffic reports for the open routes; null until checked. Never kept past them. */
+    var traffic: Traffic? = null
+    var trafficNote = TRAFFIC_NOTE
+    var trafficBusy = false
+    /** Bumped whenever the traffic shown changes, so the cards are drawn again. */
+    var trafficRev = 0
+    private var trafficRound = 0
+    /** The time reports are judged at. Only the gallery pins it, so a shot never goes stale. */
+    var pinned: Long? = null
+    fun now(): Long = pinned ?: System.currentTimeMillis()
+    private val rejudge = Runnable {
+        judgeTraffic()
+        render()
+    }
+    /** Routes to show: a plan from a request, or a saved route opened. */
+    val hasRoutes get() = plan != null || opened != null
 
     var session: NavCore.Guide? = null
     var info: JSONObject? = null
@@ -121,8 +154,56 @@ object Visit {
 
     /** The location service, made once for the process. */
     fun attach(context: Context) {
-        if (!::locator.isInitialized) locator = Locator(context.applicationContext)
         app = context.applicationContext
+        if (!::locator.isInitialized) {
+            locator = Locator(app)
+            launch()
+        }
+    }
+
+    /**
+     * Once a launch: whether the device says it is offline, and the saved route.
+     * The connection state is the system's own record, read locally; without
+     * the permission to read it the app takes the device to be online.
+     */
+    private fun launch() {
+        offline = runCatching {
+            val manager = app.getSystemService(android.net.ConnectivityManager::class.java)
+            val net = manager.getNetworkCapabilities(manager.activeNetwork)
+            net == null || !net.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+        refreshSaved()
+    }
+
+    /** Read the saved route again. A file that no longer reads is removed, and said so once. */
+    fun refreshSaved() {
+        saved = Saved.read(app)
+        savedLost = saved == null && Saved.exists(app)
+        if (savedLost) Saved.forget(app)
+        if (saved != null && offline && planStatus.isEmpty()) planStatus = "You are offline. Your saved route works; a new route needs a connection."
+    }
+
+    /** Open the saved route in saved mode; false when it is gone or no longer reads. */
+    fun openSaved(): Boolean {
+        val now = Saved.read(app)
+        val details = now?.let { runCatching { NavCore.guide(it.journey).use { g -> parsed(g.info()) as JSONObject } }.getOrNull() }
+        if (now == null || details == null) {
+            refreshSaved()
+            return false
+        }
+        stopGuidance()
+        clearTraffic()
+        plan?.close()
+        plan = null
+        opened = now
+        openedInfo = details
+        planTo = now.name
+        summary = JSONArray()
+        selected = 0
+        planStatus = ""
+        routesStatus = ""
+        view = "routes"
+        return true
     }
 
     /** Guidance ended from the notification or by swiping the app away. */
@@ -130,7 +211,7 @@ object Visit {
         if (session == null) return GuidanceService.stop(context)
         stopGuidance()
         endedAway()
-        if (view == "guide") view = if (plan != null) "routes" else "plan"
+        if (view == "guide") view = if (hasRoutes) "routes" else "plan"
         routesStatus = message
         render()
     }
@@ -230,8 +311,11 @@ object Visit {
 
     private fun openPlan(made: NavCore.Plan, name: String) {
         stopGuidance()
+        clearTraffic()
         plan?.close()
         plan = made
+        opened = null
+        openedInfo = null
         planTo = name
         summary = parsed(made.summary()) as JSONArray
         selected = 0
@@ -242,10 +326,84 @@ object Visit {
 
     fun closePlan() {
         stopGuidance()
+        clearTraffic()
         plan?.close()
         plan = null
+        opened = null
+        openedInfo = null
         routesStatus = ""
         view = "plan"
+    }
+
+    // ---------- Traffic reports ----------
+    /** Forget the reports and anything still on its way. Called before the plan they were matched to is closed. */
+    fun clearTraffic(note: String = TRAFFIC_NOTE) {
+        trafficRound++
+        main.removeCallbacks(rejudge)
+        traffic = null
+        trafficNote = note
+        trafficBusy = false
+        trafficRev++
+    }
+
+    /** Say something under the traffic section, without touching the reports. */
+    fun noteTraffic(text: String) {
+        trafficNote = text
+        trafficRev++
+    }
+
+    /**
+     * Download the two shared files, each on its own so one failing never hides the other, then
+     * match them to the routes on this device. Called only after consent; nothing about the routes is sent.
+     */
+    fun checkTraffic() {
+        val asked = plan ?: return
+        val round = ++trafficRound
+        main.removeCallbacks(rejudge)
+        trafficBusy = true
+        trafficNote = "Checking…"
+        trafficRev++
+        work.execute {
+            val got = reportSources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
+            main.post {
+                // Answers for routes that have gone, or a newer check, are dropped.
+                if (round != trafficRound || plan !== asked) return@post
+                val held = LinkedHashMap<ReportSource, Held>()
+                reportSources.forEachIndexed { i, source ->
+                    held[source] = got[i].fold({ Held(bytes = it) }, { Held(error = source.label + " unavailable: " + (it.message ?: "no answer")) })
+                }
+                traffic = Traffic(held)
+                trafficBusy = false
+                judgeTraffic()
+                render()
+            }
+        }
+    }
+
+    /** Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download. */
+    fun judgeTraffic() {
+        val held = traffic ?: return
+        val current = plan ?: return
+        main.removeCallbacks(rejudge)
+        val at = now()
+        val judged = judge(current, held.held, summary.length(), at)
+        held.judged = judged
+        trafficNote = judged.note
+        trafficRev++
+        if (judged.due != Long.MAX_VALUE && pinned == null) main.postDelayed(rejudge, minOf(Int.MAX_VALUE.toLong(), maxOf(0L, judged.due - at) + 50))
+    }
+
+    /** Gallery: reports from fixture bytes, judged at [at]. */
+    fun galleryTraffic(wales: String, scotland: String, at: Long) {
+        pinned = at
+        traffic = Traffic(mapOf(reportSources[0] to Held(bytes = wales), reportSources[1] to Held(bytes = scotland)))
+        judgeTraffic()
+    }
+
+    /** Gallery: judge again at a later time, as the device would when reports have expired. */
+    fun galleryLater(at: Long) {
+        pinned = at
+        judgeTraffic()
     }
 
     fun lookUpPostcode(which: String, area: String, q: String) {

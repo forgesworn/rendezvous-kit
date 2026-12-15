@@ -17,8 +17,14 @@ object Gallery {
         val names = data.getJSONObject("names")
         val castle = data.getJSONObject("places").getJSONObject("castle")
         val senedd = data.getJSONObject("places").getJSONObject("senedd")
+        val files = data.getJSONObject("traffic")
         v.mode = "drive"
         v.allowed.clear()
+        // Every state starts with no saved route, so one state's card never shows in another.
+        Saved.forget(screen)
+        v.offline = false
+        v.planStatus = ""
+        v.refreshSaved()
 
         fun plan(key: String, to: String = names.getString("to")) {
             val route = data.getJSONObject("routes").getJSONObject(key)
@@ -41,6 +47,15 @@ object Gallery {
             }
         }
 
+        /** A route saved from the fixture plan, as the Save button would, and the plan closed again. */
+        fun saved(offline: Boolean = false) {
+            plan("routes-2")
+            Saved.write(screen, v.plan!!.journey(0, names.getString("to")))
+            v.closePlan()
+            v.offline = offline
+            v.refreshSaved()
+        }
+
         when (state) {
             "plan" -> {}
             "plan-matches" -> { v.toText = "Card"; v.fromText = ""; screen.typeInto("to") }
@@ -50,6 +65,19 @@ object Gallery {
             "consent-postcode" -> screen.showConsentFromGallery("postcode", "CF")
             "consent-location" -> screen.showConsentFromGallery("location", null)
             "consent-reroute" -> screen.showConsentFromGallery("reroute", null)
+            "plan-saved" -> saved()
+            "plan-offline-saved" -> saved(offline = true)
+            "consent-save" -> { saved(); plan("routes-2"); screen.showConsentFromGallery("save", v.saved?.name) }
+            "routes-saved" -> { saved(); v.openSaved() }
+            "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
+            "consent-traffic" -> { plan("routes-2"); screen.showConsentFromGallery("traffic", null) }
+            "routes-traffic" -> { plan("routes-2"); v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now")) }
+            // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
+            "routes-traffic-stale" -> {
+                plan("routes-2")
+                v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now"))
+                v.galleryLater(files.getLong("now") + 21 * 60_000L)
+            }
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))

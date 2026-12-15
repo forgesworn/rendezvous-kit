@@ -20,6 +20,12 @@ enum Saved {
         return folder.appendingPathComponent("saved-journey.json")
     }
 
+    /// Whether a file is there, readable or not, so an unreadable one can be told from none.
+    static func exists() -> Bool {
+        guard let url = try? file() else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     /// The saved journey, or nil when there is none or it no longer reads as one.
     static func read() -> Journey? {
         guard let url = try? file(), let data = try? Data(contentsOf: url),

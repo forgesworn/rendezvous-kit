@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /** The visit's time rules, from build settings so the UI test can use seconds. */
 enum Limits {
@@ -20,9 +21,17 @@ struct Place {
     var at: Date? = nil
 }
 
+/// The report files fetched for the open routes, and how they were last judged.
+final class Traffic {
+    let held: [ReportSource: Held]
+    var judged: Judged?
+    init(_ held: [ReportSource: Held]) { self.held = held }
+}
+
 /**
- * What one visit holds, for the life of the process only. Nothing is written
- * to storage, and a refusal is never remembered as consent.
+ * What one visit holds, for the life of the process only. The one thing
+ * written to storage is a route the person chose to save (see `Saved`), and
+ * a refusal is never remembered as consent.
  */
 final class Trip {
     /// Core work that may take a moment runs here, in turn; screens update on the main queue.
@@ -45,6 +54,30 @@ final class Trip {
     lazy var voice = Voice()
     var voiceOn = false
     var allowed = Set<String>()
+    /// The saved route, read at launch and after each save or delete; nil when there is none.
+    var saved: Saved.Journey?
+    /// Set when a saved file was there but could not be read, so the card says so once.
+    var savedLost = false
+    /// The saved route open in saved mode on Routes, with the core's details of it; there is no plan then.
+    var opened: Saved.Journey?
+    var openedInfo: [String: Any] = [:]
+    /// Whether the device reported no connection at launch. It is never found out by sending a request.
+    var offline = false
+    /// Posted when the saved route, or what the device says of its connection, changes.
+    static let savedChanged = Notification.Name("navigate.saved")
+    /// Traffic reports for the open routes; nil until checked. Never kept past them.
+    var traffic: Traffic?
+    static let trafficPrompt = "Optional. Official reports for Wales and road works in Scotland."
+    var trafficNote = Trip.trafficPrompt
+    var trafficBusy = false
+    /// Posted when the traffic shown changes.
+    static let trafficChanged = Notification.Name("navigate.traffic")
+    private var trafficRound = 0
+    private var rejudge: DispatchWorkItem?
+    /// The time reports are judged at, in milliseconds. Only the gallery pins it, so a shot never goes stale.
+    var pinned: Double?
+    func now() -> Double { pinned ?? Date().timeIntervalSince1970 * 1000 }
+    private var monitor: NWPathMonitor?
     private var leftAt: Date?
     /// Guidance is following the position, in the foreground or the background.
     var following = false
@@ -93,7 +126,146 @@ final class Trip {
         return made
     }
 
+    init() {
+        refreshSaved()
+        #if DEBUG
+        // The gallery sets the connection itself, so an answer from the system must not undo it.
+        if UserDefaults.standard.string(forKey: "NavGallery") != nil { return }
+        #endif
+        // The system's own record of the connection, read once at launch: it answers without a request.
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self, self.monitor != nil else { return }
+                self.monitor?.cancel()
+                self.monitor = nil
+                self.offline = path.status != .satisfied
+                self.refreshSaved()
+            }
+        }
+        self.monitor = monitor
+        monitor.start(queue: DispatchQueue(label: "navigate.path"))
+    }
+
+    /// Read the saved route again. A file that no longer reads is removed, and said so once.
+    func refreshSaved() {
+        saved = Saved.read()
+        savedLost = saved == nil && Saved.exists()
+        if savedLost { try? Saved.forget() }
+        NotificationCenter.default.post(name: Trip.savedChanged, object: self)
+    }
+
+    /// Open the saved route in saved mode; false when it is gone or no longer reads.
+    func openSaved() -> Bool {
+        guard let now = Saved.read(), let guide = try? NavCore.guide(journey: now.journey) else {
+            refreshSaved()
+            return false
+        }
+        defer { guide.close() }
+        guard let details = (try? parsed(guide.info())) as? [String: Any] else {
+            refreshSaved()
+            return false
+        }
+        closePlan()
+        opened = now
+        openedInfo = details
+        planTo = nil
+        planFrom = nil
+        planMode = now.mode
+        summary = []
+        selected = 0
+        return true
+    }
+
+    // MARK: Traffic reports
+
+    /// Forget the reports and anything still on its way. Called before the plan they were matched to is closed.
+    func clearTraffic(note: String = Trip.trafficPrompt) {
+        trafficRound += 1
+        rejudge?.cancel()
+        rejudge = nil
+        traffic = nil
+        trafficNote = note
+        trafficBusy = false
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    /// Say something under the traffic section, without touching the reports.
+    func noteTraffic(_ text: String) {
+        trafficNote = text
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    /// Download the two shared files, each on its own so one failing never hides the other, then match them
+    /// to the routes on this device. Called only after consent; nothing about the routes is sent.
+    func checkTraffic() {
+        guard let asked = plan else { return }
+        trafficRound += 1
+        let round = trafficRound
+        rejudge?.cancel()
+        trafficBusy = true
+        trafficNote = "Checking…"
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+        Task { @MainActor [self] in
+            let got = await Task.detached { () async -> [Result<String, Error>] in
+                var out: [Result<String, Error>] = []
+                for source in reportSources {
+                    do { out.append(.success(String(decoding: try await Service.request(source.file, limit: source.limit, timeout: 15), as: UTF8.self))) }
+                    catch { out.append(.failure(error)) }
+                }
+                return out
+            }.value
+            // Answers for routes that have gone, or a newer check, are dropped.
+            guard round == trafficRound, plan === asked else { return }
+            var held: [ReportSource: Held] = [:]
+            for (source, result) in zip(reportSources, got) {
+                switch result {
+                case let .success(text): held[source] = Held(bytes: text)
+                case let .failure(error): held[source] = Held(error: "\(source.label) unavailable: \(error.localizedDescription)")
+                }
+            }
+            traffic = Traffic(held)
+            trafficBusy = false
+            judgeTraffic()
+        }
+    }
+
+    /// Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download.
+    func judgeTraffic() {
+        guard let held = traffic, let plan else { return }
+        rejudge?.cancel()
+        rejudge = nil
+        let at = now()
+        let judged = judge(plan, held.held, count: summary.count, now: at)
+        held.judged = judged
+        trafficNote = judged.note
+        if judged.due.isFinite, pinned == nil {
+            let item = DispatchWorkItem { [weak self] in self?.judgeTraffic() }
+            rejudge = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, (judged.due - at) / 1000) + 0.05, execute: item)
+        }
+        NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    #if DEBUG
+    /// Gallery: reports from fixture bytes, judged at `at`.
+    func galleryTraffic(wales: String, scotland: String, at: Double) {
+        pinned = at
+        traffic = Traffic([reportSources[0]: Held(bytes: wales), reportSources[1]: Held(bytes: scotland)])
+        judgeTraffic()
+    }
+
+    /// Gallery: judge again at a later time, as the device would when reports have expired.
+    func galleryLater(at: Double) {
+        pinned = at
+        judgeTraffic()
+    }
+    #endif
+
     func closePlan() {
+        clearTraffic()
+        opened = nil
+        openedInfo = [:]
         stopGuidance()
         let plan = self.plan
         self.plan = nil

@@ -119,6 +119,9 @@ class TurnView(context: Context) : View(context) {
 }
 
 /** Route data for the map; points are latitude first. */
+/** A traffic report's pin: where it meets the route, and its kind (works, or an event). */
+class Pin(val lat: Double, val lon: Double, val kind: String)
+
 class MapData(
     val routes: List<DoubleArray> = emptyList(),
     val selected: Int = 0,
@@ -128,7 +131,27 @@ class MapData(
     val away: Boolean = false,
     val follow: Boolean = false,
     val land: Boolean = false,
+    val pins: List<Pin> = emptyList(),
 )
+
+/** The colour name for a report of this kind. */
+fun reportColour(kind: String) = if (kind == "works") "map_works" else "map_event"
+
+/** A report's triangle, the shape of its pin on the map, for the chip and the list. */
+class Triangle(private val colour: Int, private val size: Int) : android.graphics.drawable.Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    override fun getIntrinsicWidth() = size
+    override fun getIntrinsicHeight() = size
+    override fun draw(canvas: Canvas) {
+        val k = size / 20f
+        paint.color = colour
+        val p = Path().apply { moveTo(10 * k, 2 * k); lineTo(19 * k, 18 * k); lineTo(1 * k, 18 * k); close() }
+        canvas.drawPath(p, paint)
+    }
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Required by Drawable") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}
 
 /**
  * The tile-free route map, drawn from the route geometry alone, so drawing it
@@ -233,6 +256,15 @@ class RouteMapView(context: Context, private val guidance: Boolean = false) : Vi
             canvas.drawPath(p, line)
             line.color = c("map_route"); line.strokeWidth = 7 * density
             canvas.drawPath(p, line)
+        }
+        for (pin in d.pins) {
+            // Pinned where the report meets the route, as the web draws it.
+            val px = x(pin.lon); val py = y(pin.lat)
+            val mark = Path().apply { moveTo(px, py - 11 * density); lineTo(px + 10 * density, py + 7 * density); lineTo(px - 10 * density, py + 7 * density); close() }
+            fill.color = c(reportColour(pin.kind))
+            canvas.drawPath(mark, fill)
+            line.color = background; line.strokeWidth = 2 * density
+            canvas.drawPath(mark, line)
         }
         d.start?.let {
             fill.color = if (guidance) background else c("surface")

@@ -18,6 +18,9 @@ object Saved {
 
     private fun file(context: Context) = File(context.noBackupFilesDir, NAME)
 
+    /** Whether a file is there, readable or not, so an unreadable one can be told from none. */
+    fun exists(context: Context) = file(context).exists()
+
     /** The saved journey, or null when there is none or it no longer reads as one. */
     fun read(context: Context): Journey? = runCatching {
         val f = file(context)

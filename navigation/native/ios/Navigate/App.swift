@@ -148,6 +148,16 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
     case "reroute":
         return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
                           facts: [("Sent to", Service.host), ("What is sent", "Your current position and the destination."), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
+    case "traffic":
+        return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),
+                                  ("On this device", "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.")], verb: "Check reports")
+    case "save":
+        // `arg` is the name of the route already saved, when there is one.
+        return Disclosure(title: "Save for offline use", lede: "",
+                          facts: [("Kept on", "This device, until you delete it."), ("Not backed up", "The app leaves it out of device backups.")]
+                              + (arg.map { [("Replaces", "Your saved route to \($0)")] } ?? [])
+                              + [("Not covered", "A different route still needs a connection.")], verb: "Save")
     default:
         return Disclosure(title: "Follow with your location", lede: "Your position guides you turn by turn.",
                           facts: [("On this device", "This app does not send your position while you follow the route. Asking for a new route sends it, and you are asked first."), ("Positioning", "iOS may also use nearby Wi-Fi to find it."),
@@ -185,7 +195,7 @@ final class ConsentSheet: UIViewController {
         let title = label(content.title, style: .title2, bold: true)
         title.accessibilityIdentifier = "consent-title"
         title.accessibilityTraits = .header
-        var rows: [UIView] = [title, label(content.lede)]
+        var rows: [UIView] = [title] + (content.lede.isEmpty ? [] : [label(content.lede)])
         for (name, value) in content.facts {
             let fact = stack([label(name, style: .subheadline, bold: true, quiet: true), label(value)], spacing: 2)
             fact.isAccessibilityElement = true

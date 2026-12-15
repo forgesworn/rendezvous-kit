@@ -28,6 +28,10 @@ enum Gallery {
         guard let planScreen = navigation.viewControllers.first as? PlanController else { return }
         trip.mode = "drive"
         trip.allowed.removeAll()
+        // Every state starts with no saved route, so one state's card never shows in another.
+        try? Saved.forget()
+        trip.offline = false
+        trip.refreshSaved()
 
         func json(_ value: Any) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self) }
 
@@ -75,6 +79,23 @@ enum Gallery {
             start(0)
         }
 
+        /// A route saved from the fixture plan, as the Save button would write it.
+        func saved(offline: Bool = false) {
+            let route = routes["routes-2"]!
+            let made = try! NavCore.plan(request: json(route["request"]!), response: json(route["response"]!))
+            try! Saved.write(try! made.journey(0, name: names["to"]!))
+            made.close()
+            trip.offline = offline
+            trip.refreshSaved()
+        }
+
+        /// The two shared traffic files from the fixtures, and the time they were built at.
+        func trafficFixtures() -> (now: Double, apply: (Trip) -> Void) {
+            let files = data["traffic"] as! [String: Any]
+            let now = files["now"] as! Double
+            return (now, { $0.galleryTraffic(wales: json(files["wales"]!), scotland: json(files["scotland"]!), at: now) })
+        }
+
         func consent(_ kind: String, _ arg: String?, over screen: UIViewController) {
             screen.present(ConsentSheet(disclosure(kind, arg), yes: {}, no: {}), animated: false)
         }
@@ -88,6 +109,15 @@ enum Gallery {
         case "consent-postcode": consent("postcode", "CF", over: planScreen)
         case "consent-location": consent("location", nil, over: planScreen)
         case "consent-reroute": consent("reroute", nil, over: planScreen)
+        case "plan-saved": saved(); planScreen.galleryScrollToEnd()
+        case "plan-offline-saved": saved(offline: true)
+        case "consent-save": saved(); consent("save", trip.saved?.name, over: plan("routes-2"))
+        case "routes-saved": saved(); planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded()
+        case "delete-confirm": saved(); planScreen.galleryScrollToEnd(); planScreen.confirmDelete()
+        case "consent-traffic": consent("traffic", nil, over: plan("routes-2"))
+        case "routes-traffic": _ = plan("routes-2"); trafficFixtures().apply(trip)
+        // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
+        case "routes-traffic-stale": _ = plan("routes-2"); let f = trafficFixtures(); f.apply(trip); trip.galleryLater(at: f.now + 21 * 60_000)
         case "routes-1": _ = plan("routes-1")
         case "routes-2": _ = plan("routes-2")
         case "routes-3": _ = plan("routes-3", to: names["toLong"]!)
