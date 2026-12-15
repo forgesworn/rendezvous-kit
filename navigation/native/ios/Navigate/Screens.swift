@@ -226,6 +226,11 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     func galleryScrollToEnd() {
         view.layoutIfNeeded()
         scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)), animated: false)
+        // A programmatic scroll leaves the large title where it was, over the fields; show it collapsed, as a person's scroll would.
+        navigationItem.largeTitleDisplayMode = .never
+        navigationController?.navigationBar.setNeedsLayout()
+        navigationController?.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.6))
     }
     #endif
 
@@ -557,6 +562,31 @@ final class PrivacyController: UIViewController {
 // MARK: - Routes
 
 /// One route option: a single accessibility element, restyled on selection so VoiceOver keeps its place.
+/// Chips in rows that wrap when the card is narrow, as on an iPad's side panel, so none is squeezed.
+final class ChipFlow: UIView {
+    private var height: CGFloat = 0
+
+    private func lay(width: CGFloat, place: Bool) -> CGFloat {
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for chip in subviews {
+            let size = chip.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+            if x > 0, x + size.width > width { x = 0; y += row + 6; row = 0 }
+            if place { chip.frame = CGRect(x: x, y: y, width: size.width, height: size.height) }
+            x += size.width + 6
+            row = max(row, size.height)
+        }
+        return y + row
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = lay(width: bounds.width, place: true)
+        if h != height { height = h; invalidateIntrinsicContentSize() }
+    }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: height) }
+}
+
 final class RouteCard: UIControl {
     private let mark = UIImageView()
     private let radius: CGFloat = 12
@@ -580,11 +610,9 @@ final class RouteCard: UIControl {
         if let slower { lines.append(label(slower, style: .subheadline, quiet: true)) }
         if let via { lines.append(label(via, style: .subheadline, quiet: true)) }
         if !reasons.isEmpty || !flags.isEmpty {
-            let chips = UIStackView()
-            chips.spacing = 6
-            for text in reasons { chips.addArrangedSubview(RouteCard.chip(text, filled: true)) }
-            for text in flags { chips.addArrangedSubview(RouteCard.chip(text, filled: false)) }
-            chips.addArrangedSubview(UIView())
+            let chips = ChipFlow()
+            for text in reasons { chips.addSubview(RouteCard.chip(text, filled: true)) }
+            for text in flags { chips.addSubview(RouteCard.chip(text, filled: false)) }
             lines.append(chips)
         }
         for line in lines { body.addArrangedSubview(line) }
@@ -928,8 +956,6 @@ final class RoutesController: UIViewController {
             row.alignment = .top
             row.isLayoutMarginsRelativeArrangement = true
             row.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
-            row.isAccessibilityElement = true
-            row.accessibilityLabel = head + ". " + text
             alerts.addArrangedSubview(row)
         }
         map.data.pins = chosen.map { r in

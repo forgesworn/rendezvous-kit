@@ -281,7 +281,9 @@ final class FlowTests: XCTestCase {
         wait(text("is out of date"), "the old start refused")
         pass("a start from the device names its time and is refused once old")
 
-        XCTAssertEqual(try received().count, 7, "Following sent nothing: the routes, the two new routes, and the shared report files twice")
+        // The route and two new routes (3), plus the traffic files fetched twice (2 + 2). The saved route's
+        // steps come after this and send nothing.
+        XCTAssertEqual(try received().count, 3 + 4, "Following sent nothing: the routes, the two new routes, and the shared report files twice")
         pass("following sent nothing; the only requests were the routes, the two new routes asked for, and the shared report files twice")
 
         // The saved route, on a cold start with the service refusing every request: nothing is asked of
@@ -295,7 +297,7 @@ final class FlowTests: XCTestCase {
         try shot("7-plan-saved")
         app.buttons["open-saved"].tap()
         wait(text("Saved route to "), "the saved route opened")
-        wait(text("Saved on this device"), "the saved card")
+        wait(app.buttons.containing(NSPredicate(format: "label ENDSWITH %@", "saved on this device")).firstMatch, "the saved card")
         XCTAssertFalse(app.buttons["save"].exists, "A saved route is not saved again")
         try shot("7-routes-saved")
         if let start = track["first"]?.first { fix(start) }
