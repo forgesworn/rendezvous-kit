@@ -112,6 +112,21 @@ impl Request {
     }
 
     /// The router body. Locations carry only latitude and longitude.
+    /// The request as a host sends it to `nav_route_request`.
+    pub fn json(&self) -> Value {
+        let point = |p: Point| obj(vec![("lat", num(p.lat)), ("lon", num(p.lon))]);
+        obj(vec![
+            ("from", Some(point(self.from))),
+            ("to", Some(point(self.to))),
+            ("mode", text(self.mode.name())),
+            (
+                "avoid",
+                (!self.avoid.is_empty()).then(|| Value::Arr(self.avoid.iter().map(|k| Value::Str(k.clone())).collect())),
+            ),
+            ("alternates", self.alternates.then_some(Value::Bool(true))),
+        ])
+    }
+
     pub fn body(&self) -> Value {
         let point = |p: Point| obj(vec![("lat", num(p.lat)), ("lon", num(p.lon))]);
         obj(vec![
@@ -187,6 +202,8 @@ pub struct Step {
 pub struct Route {
     pub seconds: f64,
     pub metres: f64,
+    /// The router's own length in km, kept as sent for a walk's `distanceKm`.
+    pub km: f64,
     /// Latitude-first road shape.
     pub path: Vec<[f64; 2]>,
     pub steps: Vec<Step>,
@@ -273,6 +290,7 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
     Ok(Route {
         seconds: time,
         metres: length * 1000.,
+        km: length,
         start_gap: gap(request.from, path[0]),
         end_gap: gap(request.to, path[path.len() - 1]),
         path,

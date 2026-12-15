@@ -35,6 +35,8 @@ pub struct Journey {
     pub end_gap: Option<u32>,
     /// Lane diagrams along a drive, in order along the road shape.
     pub lanes: Vec<Junction>,
+    /// Roads a drive avoids, asked for again on a new route.
+    pub avoid: Vec<String>,
 }
 
 fn check_turn(step: &Value) -> Result<(), &'static str> {
@@ -103,11 +105,13 @@ impl Journey {
         if field(value, "detours").is_some() {
             return Err("Marked areas are not supported yet");
         }
-        if let Some(avoid) = field(value, "avoid") {
-            if mode != Mode::Drive || !valid_avoid(avoid) {
-                return Err(incomplete);
+        let avoid = match field(value, "avoid") {
+            None => Vec::new(),
+            Some(avoid) if mode == Mode::Drive && valid_avoid(avoid) => {
+                avoid.arr().unwrap_or(&[]).iter().filter_map(|v| v.str().map(str::to_string)).collect()
             }
-        }
+            Some(_) => return Err(incomplete),
+        };
         let start_gap = gap(value, "startGap")?;
         let end_gap = gap(value, "endGap")?;
         let name = field(value, "name").and_then(Value::str).ok_or(incomplete)?;
@@ -167,7 +171,7 @@ impl Journey {
                 ferry: field(raw, "ferry").is_some_and(Value::truthy),
             });
         }
-        Ok(Journey { name: name.to_string(), mode, path, steps, start_gap, end_gap, lanes })
+        Ok(Journey { name: name.to_string(), mode, path, steps, start_gap, end_gap, lanes, avoid })
     }
 }
 

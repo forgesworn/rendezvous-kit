@@ -6,7 +6,8 @@
 use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
-use crate::route::{decode_routes, journey_json, summary, Request, Route};
+use crate::route::{decode_routes, journey_json, summary, Point, Request, Route};
+use crate::walks::{check_walk, read_trip, replacement, reroute_request, stage_fields, trip_json, walk_fields, walk_request, Stage, Trip};
 use crate::search::Directory;
 use crate::traffic::{alerts_json, alerts_on};
 use forgesworn_map::track::Track;
@@ -115,6 +116,40 @@ pub struct Plan {
     request: Request,
     routes: Vec<Route>,
     tracks: Vec<Track>,
+    /// Checked first and final walks for each option.
+    walks: Vec<[Option<Route>; 2]>,
+}
+
+impl Plan {
+    fn walks(&self, index: usize) -> [Option<&Route>; 2] {
+        match self.walks.get(index) {
+            Some([first, last]) => [first.as_ref(), last.as_ref()],
+            None => [None, None],
+        }
+    }
+
+    /// Every option compared, with its walks, the gaps still unchecked and
+    /// which walks could still be checked.
+    fn summary(&self) -> Value {
+        let mut all = summary(&self.routes);
+        if let Value::Arr(items) = &mut all {
+            for (i, item) in items.iter_mut().enumerate() {
+                let route = &self.routes[i];
+                let walks = self.walks(i);
+                let can = |stage: Stage, done: bool| walk_request(route, self.request.mode, &self.request, stage, done).is_some();
+                let mut extra = walk_fields(
+                    [walks[0].map(|w| (w.km, w.seconds / 60.)), walks[1].map(|w| (w.km, w.seconds / 60.))],
+                    [route.start_gap, route.end_gap],
+                );
+                extra.push(("checkFirstWalk", can(Stage::FirstWalk, walks[0].is_some()).then_some(Value::Bool(true))));
+                extra.push(("checkWalk", can(Stage::Walk, walks[1].is_some()).then_some(Value::Bool(true))));
+                if let Value::Obj(fields) = item {
+                    fields.extend(extra.into_iter().filter_map(|(k, v)| v.map(|v| (k.to_string(), v))));
+                }
+            }
+        }
+        all
+    }
 }
 
 /// Decode a router response for the request that produced it. Options that
@@ -148,8 +183,9 @@ pub unsafe extern "C" fn nav_plan_new(
                 "No usable route"
             });
         }
-        let (routes, tracks) = usable.into_iter().unzip();
-        Ok(Plan { request, routes, tracks })
+        let (routes, tracks): (Vec<Route>, Vec<Track>) = usable.into_iter().unzip();
+        let walks = routes.iter().map(|_| [None, None]).collect();
+        Ok(Plan { request, routes, tracks, walks })
     })();
     match result {
         Ok(plan) => Box::into_raw(Box::new(plan)),
@@ -164,7 +200,51 @@ pub unsafe extern "C" fn nav_plan_new(
 #[no_mangle]
 pub unsafe extern "C" fn nav_plan_summary(plan: *const Plan) -> *mut NavBuffer {
     let Some(plan) = plan.as_ref() else { return reply(Err("No plan")) };
-    reply(Ok(summary(&plan.routes)))
+    reply(Ok(plan.summary()))
+}
+
+/// The walking request for one option's first (stage 0) or final (stage 2)
+/// walk: `{from, to, mode: "walk"}` for `nav_route_request`, between the
+/// plan's own pin and the road's end. An error when that walk cannot be
+/// checked: not a drive or cycle, a gap outside 15-500 m, or already checked.
+///
+/// # Safety
+/// `plan` must be a live handle from `nav_plan_new`.
+#[no_mangle]
+pub unsafe extern "C" fn nav_plan_walk_request(plan: *const Plan, index: u32, stage: u32) -> *mut NavBuffer {
+    let Some(plan) = plan.as_ref() else { return reply(Err("No plan")) };
+    reply((|| {
+        let i = index as usize;
+        let route = plan.routes.get(i).ok_or("No such route")?;
+        let stage = Stage::from_code(stage).ok_or("No such stage")?;
+        let done = match stage {
+            Stage::FirstWalk => plan.walks(i)[0].is_some(),
+            Stage::Walk => plan.walks(i)[1].is_some(),
+            Stage::Road => true,
+        };
+        walk_request(route, plan.request.mode, &plan.request, stage, done).map(|r| r.json()).ok_or("No walk to check")
+    })())
+}
+
+/// Check the router's answer to `nav_plan_walk_request` and, when the walk
+/// meets both the pin and the road's end, add it to that option. Returns the
+/// updated comparison (as `nav_plan_summary`).
+///
+/// # Safety
+/// `plan` must be live and not in use elsewhere; the input readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_plan_walk(plan: *mut Plan, index: u32, stage: u32, ptr: *const u8, len: usize) -> *mut NavBuffer {
+    let Some(plan) = plan.as_mut() else { return reply(Err("No plan")) };
+    let result = (|| {
+        let i = index as usize;
+        let route = plan.routes.get(i).ok_or("No such route")?;
+        let stage = Stage::from_code(stage).ok_or("No such stage")?;
+        let response = parse(input(ptr, len))?;
+        let walk = check_walk(route, plan.request.mode, &plan.request.avoid, &plan.request, stage, plan.walks(i), &response)?;
+        plan.walks[i][if stage == Stage::FirstWalk { 0 } else { 1 }] = Some(walk);
+        Ok(())
+    })();
+    reply(result.map(|()| plan.summary()))
 }
 
 /// Match a traffic snapshot (source 0 Wales, 1 Scotland) against every option at `now_ms`.
@@ -206,8 +286,8 @@ pub unsafe extern "C" fn nav_plan_journey(plan: *const Plan, index: u32, ptr: *c
     let Some(plan) = plan.as_ref() else { return reply(Err("No plan")) };
     reply(text(ptr, len).and_then(|name| {
         let route = plan.routes.get(index as usize).ok_or("No such route")?;
-        let journey = journey_json(route, name, plan.request.mode, &plan.request.avoid);
-        Journey::read(&journey)?;
+        let journey = trip_json(route, name, plan.request.mode, &plan.request.avoid, plan.walks(index as usize));
+        read_trip(&journey)?;
         Ok(journey)
     }))
 }
@@ -223,65 +303,142 @@ pub unsafe extern "C" fn nav_plan_free(plan: *mut Plan) {
     }
 }
 
-/// One journey being followed, with its prompt state.
+/// One stage of a journey being followed, with its prompt state.
 pub struct Session {
-    guide: Guide,
+    trip: Trip,
+    stage: Stage,
+    /// Where this stage was planned to end; a new route keeps it.
+    end: [f64; 2],
     cues: Cues,
+    rerouted: bool,
 }
 
-/// Validate a saved journey and prepare to follow it.
+impl Session {
+    fn guide(&self) -> &Guide {
+        self.trip.guide(self.stage).unwrap_or(&self.trip.road)
+    }
+    fn open(value: &Value, stage: Stage) -> Result<Session, &'static str> {
+        let trip = read_trip(value)?;
+        let guide = trip.guide(stage).ok_or("No such stage")?;
+        let path = &guide.journey.path;
+        let end = path[path.len() - 1];
+        let cues = Cues::new(guide.journey.mode);
+        Ok(Session { trip, stage, end, cues, rerouted: false })
+    }
+    fn info(&self) -> Value {
+        let g = self.guide();
+        let steps = g
+            .journey
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                obj(vec![
+                    ("text", Some(Value::Str(step.text.clone()))),
+                    ("street", step.street.clone().map(Value::Str)),
+                    ("type", step.kind.map(|k| Value::Num(k as f64))),
+                    ("roundaboutExit", step.roundabout_exit.map(|k| Value::Num(k as f64))),
+                    ("ferry", step.ferry.then_some(Value::Bool(true))),
+                    ("metres", Some(Value::Num(g.start_metres(i)))),
+                    ("minutes", Some(Value::Num(step.minutes))),
+                ])
+            })
+            .collect();
+        let path = g.journey.path.iter().map(|[a, b]| Value::Arr(vec![Value::Num(*a), Value::Num(*b)])).collect();
+        let mut fields = vec![
+            ("name", Some(Value::Str(g.journey.name.clone()))),
+            ("mode", Some(Value::Str(g.journey.mode.name().into()))),
+            ("metres", Some(Value::Num(g.length_metres()))),
+            ("minutes", Some(Value::Num(g.total_minutes()))),
+            ("startGap", g.journey.start_gap.map(|n| Value::Num(n as f64))),
+            ("endGap", g.journey.end_gap.map(|n| Value::Num(n as f64))),
+            ("lanes", (!g.journey.lanes.is_empty()).then_some(Value::Num(g.journey.lanes.len() as f64))),
+            ("steps", Some(Value::Arr(steps))),
+            ("path", Some(Value::Arr(path))),
+        ];
+        fields.extend(stage_fields(&self.trip, self.stage, self.rerouted));
+        obj(fields)
+    }
+}
+
+fn session(result: Result<Session, &'static str>) -> *mut Session {
+    match result {
+        Ok(s) => Box::into_raw(Box::new(s)),
+        Err(e) => fail(e),
+    }
+}
+
+/// Validate a saved journey, every stage of it, and follow its road.
 ///
 /// # Safety
 /// The input must be a readable byte range.
 #[no_mangle]
 pub unsafe extern "C" fn nav_guide_new(ptr: *const u8, len: usize) -> *mut Session {
-    let result = parse(input(ptr, len)).and_then(|v| Journey::read(&v)).and_then(Guide::new);
-    match result {
-        Ok(guide) => {
-            let cues = Cues::new(guide.journey.mode);
-            Box::into_raw(Box::new(Session { guide, cues }))
-        }
-        Err(e) => fail(e),
-    }
+    session(parse(input(ptr, len)).and_then(|v| Session::open(&v, Stage::Road)))
 }
 
-/// The journey's shape and directions for display.
+/// Validate a saved journey and follow one stage of it: 0 the first walk,
+/// 1 the road, 2 the final walk. A stage the journey lacks is refused.
+///
+/// # Safety
+/// The input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn nav_guide_open(ptr: *const u8, len: usize, stage: u32) -> *mut Session {
+    session(Stage::from_code(stage).ok_or("No such stage").and_then(|stage| parse(input(ptr, len)).and_then(|v| Session::open(&v, stage))))
+}
+
+/// The stage's shape and directions for display, with its place in the
+/// journey (`stage`, `stages`, `next`, `endNote`, walks and totals).
 ///
 /// # Safety
 /// `session` must be live.
 #[no_mangle]
 pub unsafe extern "C" fn nav_guide_info(session: *const Session) -> *mut NavBuffer {
     let Some(s) = session.as_ref() else { return reply(Err("No journey")) };
-    let g = &s.guide;
-    let steps = g
-        .journey
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, step)| {
-            obj(vec![
-                ("text", Some(Value::Str(step.text.clone()))),
-                ("street", step.street.clone().map(Value::Str)),
-                ("type", step.kind.map(|k| Value::Num(k as f64))),
-                ("roundaboutExit", step.roundabout_exit.map(|k| Value::Num(k as f64))),
-                ("ferry", step.ferry.then_some(Value::Bool(true))),
-                ("metres", Some(Value::Num(g.start_metres(i)))),
-                ("minutes", Some(Value::Num(step.minutes))),
-            ])
-        })
-        .collect();
-    let path = g.journey.path.iter().map(|[a, b]| Value::Arr(vec![Value::Num(*a), Value::Num(*b)])).collect();
-    reply(Ok(obj(vec![
-        ("name", Some(Value::Str(g.journey.name.clone()))),
-        ("mode", Some(Value::Str(g.journey.mode.name().into()))),
-        ("metres", Some(Value::Num(g.length_metres()))),
-        ("minutes", Some(Value::Num(g.total_minutes()))),
-        ("startGap", g.journey.start_gap.map(|n| Value::Num(n as f64))),
-        ("endGap", g.journey.end_gap.map(|n| Value::Num(n as f64))),
-        ("lanes", (!g.journey.lanes.is_empty()).then_some(Value::Num(g.journey.lanes.len() as f64))),
-        ("steps", Some(Value::Arr(steps))),
-        ("path", Some(Value::Arr(path))),
-    ])))
+    reply(Ok(s.info()))
+}
+
+/// The request for a new route for this stage from a position: to the
+/// stage's original end, by its own mode, avoiding the same roads.
+///
+/// # Safety
+/// `session` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn nav_guide_reroute(session: *const Session, lat: f64, lon: f64) -> *mut NavBuffer {
+    let Some(s) = session.as_ref() else { return reply(Err("No journey")) };
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return reply(Err("Invalid location"));
+    }
+    reply(Ok(reroute_request(&s.trip, s.stage, s.end, Point { lat, lon }).json()))
+}
+
+/// Follow the router's answer to a `nav_guide_reroute` request in place of
+/// this stage, when it starts within 35 m of the position sent, ends within
+/// 50 m of the stage's end and meets the next stage within 15 m. Returns
+/// the new `nav_guide_info`; on an error the stage is unchanged.
+///
+/// # Safety
+/// `session` must be live and not in use elsewhere; both inputs readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_guide_replace(
+    session: *mut Session,
+    request_ptr: *const u8,
+    request_len: usize,
+    response_ptr: *const u8,
+    response_len: usize,
+) -> *mut NavBuffer {
+    let Some(s) = session.as_mut() else { return reply(Err("No journey")) };
+    let result = (|| {
+        let request = Request::read(&parse(input(request_ptr, request_len))?)?;
+        let response = parse(input(response_ptr, response_len))?;
+        replacement(&s.trip, s.stage, s.end, &request, &response)
+    })();
+    reply(result.map(|guide| {
+        s.trip.set_guide(s.stage, guide);
+        s.cues.reset();
+        s.rerouted = true;
+        s.info()
+    }))
 }
 
 /// Consume one position. `time_ms` is the fix's own timestamp.
@@ -294,9 +451,11 @@ pub unsafe extern "C" fn nav_guide_fix(session: *mut Session, lat: f64, lon: f64
     if !time_ms.is_finite() {
         return reply(Err("Invalid sample time"));
     }
-    reply(s.guide.fix(lat, lon, accuracy).map(|fix| {
+    let stage = s.stage;
+    let Some(guide) = s.trip.guide_mut(stage) else { return reply(Err("No journey")) };
+    reply(guide.fix(lat, lon, accuracy).map(|fix| {
         let cue = cue_for(&mut s.cues, &fix, accuracy, time_ms);
-        fix_json(&s.guide, &fix, cue)
+        fix_json(guide, &fix, cue)
     }))
 }
 
@@ -307,7 +466,10 @@ pub unsafe extern "C" fn nav_guide_fix(session: *mut Session, lat: f64, lon: f64
 #[no_mangle]
 pub unsafe extern "C" fn nav_guide_reset(session: *mut Session) {
     if let Some(s) = session.as_mut() {
-        s.guide.reset();
+        let stage = s.stage;
+        if let Some(guide) = s.trip.guide_mut(stage) {
+            guide.reset();
+        }
         s.cues.reset();
     }
 }
@@ -315,7 +477,7 @@ pub unsafe extern "C" fn nav_guide_reset(session: *mut Session) {
 /// Release a journey and everything it learned about the trip.
 ///
 /// # Safety
-/// `session` must come from `nav_guide_new` and be released once.
+/// `session` must come from `nav_guide_new` or `nav_guide_open` and be released once.
 #[no_mangle]
 pub unsafe extern "C" fn nav_guide_free(session: *mut Session) {
     if !session.is_null() {

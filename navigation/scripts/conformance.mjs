@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
 import { ValhallaEngine, GuidanceCues } from '../../docs/lib/index.js'
 import { journeyFor, prepareGuide } from '../../docs/guidance.js'
+import { checkedWalk, prepareWalk, remainingGaps, walkingKm, walkingMinutes, walkingNotes, walkingRequest } from '../../docs/approach.js'
 import { matchingDrives } from '../../docs/drive.js'
 import { alertsNear, loadTraffic, parseBulletin } from '../../docs/traffic-data.js'
 import { towns, postcode, fromPack, centreRadius } from '../../docs/places.js'
@@ -19,7 +20,7 @@ import { distanceFromCoords } from '../../docs/lib/geohash/geodesy.js'
 import { spokenTurn } from '../../docs/voice.js'
 import { diagram, preferred } from '../../docs/lanes.js'
 import { prepareTrack } from '../../map-kit/index.js'
-import { bayDrives, bayLanes, bulletin, castle, senedd } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayWalks, bulletin, castle, senedd, trip } from './fixtures.mjs'
 
 // NAV_WASM checks a fresh build instead of the committed web/core.wasm.
 const wasm = process.env.NAV_WASM ? readFileSync(process.env.NAV_WASM) : readFileSync(new URL('../web/core.wasm', import.meta.url))
@@ -70,6 +71,241 @@ const withLanes = journeys.find((j) => j.laneGuidance)
 assert.deepEqual(withLanes?.laneGuidance.map((j) => j.index), [11, 56, 69, 93], 'Four diagrams kept: one off the shape and one with a doubtful lane dropped')
 assert.ok(!journeys.some((j) => j.mode === 'walk' && j.laneGuidance), 'A walk keeps no lane diagrams')
 console.log(journeys.length, 'journeys match journeyFor')
+
+// 1b. First and final walks (docs/approach.js): the request between the
+// plan's own pin and the road's end, the check of the router's answer, the
+// saved journey, and the recheck on restore, which has no pin.
+const walks = bayWalks()
+const walkRoute = async (body, request) =>
+  new ValhallaEngine({ baseUrl: 'https://router.invalid', fetch: async () => Response.json(body) }).computeRoute(request.from, request.to, 'walk')
+const pins = { firstWalk: walks.request.from, walk: walks.request.to }
+const roads = (await jsRoutes(walks.response, walks.request.from, walks.request.to, 'drive')).map((r) => plain(journeyFor(r, 'Senedd', 'drive')))
+const walkPlan = () => core.plan(walks.request, JSON.stringify(walks.response))
+{
+  const plan = walkPlan()
+  roads.forEach((road, i) => {
+    for (const key of ['firstWalk', 'walk']) {
+      const got = plan.walkRequest(i, key)
+      assert.deepEqual({ from: got.from, to: got.to }, walkingRequest(road, pins[key], key), 'walk request ' + key + ' ' + i)
+      assert.equal(got.mode, 'walk')
+    }
+    const summary = plan.summary()[i]
+    assert.ok(summary.checkFirstWalk && summary.checkWalk, 'Both walks can be checked')
+    assert.deepEqual(summary.gaps, remainingGaps(road, [road.startGap, road.endGap]))
+  })
+  plan.free()
+  // A walk-mode plan, or a drive whose ends meet its pins, offers none.
+  for (const [request, response] of [
+    [{ ...walks.request, mode: 'walk' }, walks.response],
+    [{ from, to, mode: 'drive' }, bayDrives().response],
+  ]) {
+    const other = core.plan(request, JSON.stringify(response))
+    assert.throws(() => other.walkRequest(0, 'walk'), /No walk to check/)
+    assert.throws(() => other.walkRequest(0, 'road'), /No walk to check/)
+    other.free()
+  }
+}
+// The router's answer is accepted only as checkedWalk accepts it.
+const shifted = (path, end, metres) => {
+  const copy = path.map((p) => [...p])
+  const i = end === 'first' ? 0 : copy.length - 1
+  copy[i] = [copy[i][0] - metres / 111_320, copy[i][1]]
+  return copy
+}
+const walkTurns = [
+  { type: 1, text: 'Walk south on the footway.' },
+  { type: 10, text: 'Turn right onto the footway.' },
+  { type: 4, text: 'You have arrived at your destination.' },
+]
+const variants = (key) => {
+  const base = walks[key].response
+  const corners = key === 'firstWalk'
+    ? [[pins.firstWalk.lat, pins.firstWalk.lon], [51.4824, -3.1822], walks.paths[0][0]]
+    : [walks.paths[0].at(-1), [51.4636, -3.1634], [pins.walk.lat, pins.walk.lon]]
+  const remade = (c) => ({ trip: trip(c, walkTurns, { speed: 1.4 }).trip })
+  const patch = (f) => {
+    const copy = structuredClone(base)
+    f(copy.trip)
+    return copy
+  }
+  return [
+    ['as sent', base],
+    ['road end 12 m off', remade(shifted(corners, key === 'firstWalk' ? 'last' : 'first', 12))],
+    ['road end 30 m off', remade(shifted(corners, key === 'firstWalk' ? 'last' : 'first', 30))],
+    ['pin end 14 m off', remade(shifted(corners, key === 'firstWalk' ? 'first' : 'last', 14))],
+    ['pin end 30 m off', remade(shifted(corners, key === 'firstWalk' ? 'first' : 'last', 30))],
+    ['reversed', remade(corners.toReversed())],
+    ['zero length', patch((t) => (t.summary.length = 0))],
+    ['zero time', patch((t) => (t.summary.time = 0))],
+    ['a ferry', patch((t) => (t.legs[0].maneuvers[1].ferry = true))],
+    ['no start', patch((t) => t.legs[0].maneuvers.shift())],
+    ['no shape', patch((t) => (t.legs[0].shape = ''))],
+  ]
+}
+let walkChecks = 0
+for (const key of ['firstWalk', 'walk']) {
+  for (const [label, body] of variants(key)) {
+    const road = roads[0]
+    const request = walkingRequest(road, pins[key], key)
+    let expected
+    try {
+      expected = checkedWalk(road, pins[key], await walkRoute(body, request), key)
+    } catch {
+      expected = undefined
+    }
+    const plan = walkPlan()
+    let summary
+    try {
+      summary = plan.walk(0, key, JSON.stringify(body))
+    } catch {
+      summary = undefined
+    }
+    assert.equal(!!summary, !!expected, key + ' ' + label + ': accepted by one only')
+    if (expected) {
+      assert.deepEqual(plan.journey(0, 'Senedd'), plain({ ...road, [key]: expected }), key + ' ' + label)
+      assert.equal(summary[0].walks, walkingNotes({ [key]: expected }))
+      assert.ok(!summary[0][key === 'firstWalk' ? 'checkFirstWalk' : 'checkWalk'], 'A checked walk is not offered again')
+      assert.throws(() => plan.walk(0, key, JSON.stringify(body)), /No walk requested/)
+    }
+    plan.free()
+    walkChecks++
+  }
+}
+const expectedWalks = {}
+for (const key of ['firstWalk', 'walk'])
+  expectedWalks[key] = plain(checkedWalk(roads[0], pins[key], await walkRoute(walks[key].response, walkingRequest(roads[0], pins[key], key)), key))
+const saved = plain({ ...roads[0], ...expectedWalks })
+{
+  const plan = walkPlan()
+  plan.walk(0, 'walk', JSON.stringify(walks.walk.response))
+  const summary = plan.walk(0, 'firstWalk', JSON.stringify(walks.firstWalk.response))[0]
+  assert.deepEqual(plan.journey(0, 'Senedd'), saved, 'Both walks saved')
+  assert.equal(summary.walks, walkingNotes(saved))
+  assert.equal(summary.walkMinutes, walkingMinutes(saved))
+  close(summary.walkKm, walkingKm(saved), 'walking km')
+  assert.deepEqual(summary.gaps, remainingGaps(saved, [saved.startGap, saved.endGap]))
+  plan.free()
+}
+journeys.push(expectedWalks.firstWalk, expectedWalks.walk)
+// Restore: the planner opens a journey with prepareGuide, then each walk.
+const plannerOpen = (journey) => {
+  try {
+    prepareGuide(journey)
+    prepareWalk(journey, 'firstWalk')
+    prepareWalk(journey)
+    return 'ok'
+  } catch (e) {
+    return e.message
+  }
+}
+const coreOpen = (journey) => {
+  try {
+    core.guide(journey).free()
+    return 'ok'
+  } catch (e) {
+    return e.message
+  }
+}
+const moved = (path, i, metres) => path.map((p, k) => (k === (i < 0 ? path.length + i : i) ? [p[0] - metres / 111_320, p[1]] : p))
+const damaged = []
+for (const key of ['firstWalk', 'walk']) {
+  const w = saved[key]
+  const other = saved[key === 'firstWalk' ? 'walk' : 'firstWalk']
+  for (const patch of [
+    { mode: 'cycle' }, { mode: undefined }, { name: 'Other' }, { distanceKm: -2 }, { distanceKm: '0.2' }, { durationMinutes: 0 },
+    { durationMinutes: null }, { path: roads[0].path }, { steps: [] }, { walk: other }, { walk: null }, { firstWalk: other },
+    { firstWalk: null }, { endGap: 15 }, { startGap: 19 }, { startGap: null }, { laneGuidance: null }, { version: 2 },
+    { path: moved(w.path, 0, 20) }, { path: moved(w.path, -1, 20) }, { path: moved(w.path, 0, 14) }, { path: moved(w.path, -1, 14) },
+    { steps: w.steps.map((s, i) => (i === 1 ? { ...s, ferry: true } : s)) },
+  ])
+    damaged.push([key + ' ' + JSON.stringify(Object.keys(patch)), plain({ ...saved, [key]: { ...w, ...patch } })])
+  for (const value of [null, 0, false, '', 'walk', [], [w], {}]) damaged.push([key + ' = ' + JSON.stringify(value), { ...saved, [key]: value }])
+}
+for (const patch of [{ mode: 'walk' }, { mode: 'cycle' }, { endGap: 215 }, { startGap: 225 }, { endGap: undefined }, { startGap: undefined }, { steps: [] }])
+  damaged.push(['road ' + JSON.stringify(patch), plain({ ...saved, ...patch })])
+const refusals = new Map()
+for (const [label, journey] of damaged) {
+  const expected = plannerOpen(journey)
+  assert.equal(coreOpen(journey), expected, 'restore ' + label)
+  refusals.set(expected, (refusals.get(expected) ?? 0) + 1)
+}
+assert.ok(refusals.get('Invalid walking stage') && refusals.get('Disconnected walking stage') && refusals.get('ok'), 'Restore cases reach each outcome: ' + [...refusals.keys()])
+// Each stage opens on its own, with its place in the journey.
+const plannerTotal = prepareGuide(saved).times[0] + walkingMinutes(saved)
+for (const [stage, path] of [['firstWalk', saved.firstWalk.path], ['road', saved.path], ['walk', saved.walk.path]]) {
+  const g = core.guide(saved, stage)
+  const info = g.info()
+  assert.deepEqual(info.path, path, stage + ' path')
+  assert.equal(info.mode, stage === 'road' ? 'drive' : 'walk')
+  assert.deepEqual(info.stages, ['firstWalk', 'road', 'walk'])
+  assert.equal(info.stage, stage)
+  assert.equal(info.walks, walkingNotes(saved))
+  assert.equal(info.walkMinutes, walkingMinutes(saved))
+  assert.deepEqual(info.gaps, remainingGaps(saved, [saved.startGap, saved.endGap]))
+  close(info.tripMinutes, plannerTotal, stage + ' trip minutes')
+  // endNote and the next button, as openJourney words them (docs/journey.js endNote, offerNext).
+  const words = {
+    firstWalk: ['Next · Drive', 'First walk ends here. Check access, then select Drive when ready.'],
+    road: ['Next · Final walk', 'Road route ends here. Once stopped, select Final walk for the last ' + Math.ceil(saved.walk.durationMinutes) + ' min. Check access.'],
+    walk: [undefined, undefined],
+  }[stage]
+  assert.deepEqual([info.next, info.endNote], words, stage + ' words')
+  g.free()
+}
+{
+  const finalOnly = plain({ ...roads[0], walk: expectedWalks.walk })
+  const info = core.guide(finalOnly, 'road').info()
+  assert.deepEqual(info.stages, ['road', 'walk'])
+  assert.deepEqual(info.gaps, remainingGaps(finalOnly, [finalOnly.startGap, finalOnly.endGap]))
+  assert.throws(() => core.guide(finalOnly, 'firstWalk'), /No such stage/)
+  const plain_ = core.guide(roads[0]).info()
+  assert.deepEqual([plain_.stages, plain_.next, plain_.endNote, plain_.walks], [['road'], undefined, undefined, undefined])
+}
+// A new route for a stage (docs/recovery.js newRoad): asked to the stage's
+// own end by its own mode, and followed only when it starts within 35 m of
+// the position sent, ends within 50 m of that end and, with another stage
+// after it, within 15 m of that stage's start. The planner's acceptance,
+// mirrored from newRoad (it is not exported):
+const plannerAccepts = (next, sample, [lat, lon], join) =>
+  !((join && distanceFromCoords(...next.path.at(-1), ...join) > 15) || distanceFromCoords(...next.path.at(-1), lat, lon) > 50 || distanceFromCoords(...next.path[0], sample.lat, sample.lon) > 35)
+let reroutes = 0
+for (const [stage, journey, join] of [
+  ['firstWalk', saved.firstWalk, saved.path[0]],
+  ['road', saved, saved.walk.path[0]],
+  ['walk', saved.walk, undefined],
+]) {
+  const end = journey.path.at(-1)
+  const mid = journey.path[Math.floor(journey.path.length / 2)]
+  const here = { lat: mid[0] + 60 / 111_320, lon: mid[1] }
+  const g = core.guide(saved, stage)
+  const request = g.reroute(here.lat, here.lon)
+  assert.deepEqual(request, { from: here, to: { lat: end[0], lon: end[1] }, mode: journey.mode }, stage + ' reroute request')
+  for (const [startOff, endOff] of [[0, 0], [30, 0], [40, 0], [0, 12], [0, 20], [0, 45], [0, 60]]) {
+    const corners = [[here.lat - startOff / 111_320, here.lon], [mid[0], mid[1]], [end[0] - endOff / 111_320, end[1]]]
+    const body = { trip: trip(corners, walkTurns, { speed: journey.mode === 'walk' ? 1.4 : 8 }).trip }
+    const route = (await jsRoutes(body, request.from, request.to, request.mode))[0]
+    const next = journeyFor(route, journey.name, journey.mode)
+    const expected = plannerAccepts(next, here, end, join)
+    let info
+    try {
+      info = g.replace(request, body)
+    } catch (e) {
+      assert.equal(e.message, 'No suitable replacement')
+    }
+    assert.equal(!!info, expected, stage + ' replacement ' + startOff + ' m from the position, ' + endOff + ' m from the end')
+    if (info) {
+      assert.deepEqual(info.path, next.path, stage + ' replacement path')
+      assert.equal(info.rerouted, true)
+      assert.equal(info.stage, stage)
+      // The stage's end stays the original one for the next request.
+      assert.deepEqual(g.reroute(here.lat, here.lon).to, { lat: end[0], lon: end[1] })
+    }
+    reroutes++
+  }
+  assert.throws(() => g.replace({ ...request, mode: stage === 'road' ? 'walk' : 'drive' }, { trip: {} }), /Unknown travel mode/)
+  g.free()
+}
+console.log(walkChecks, 'walk checks,', damaged.length, 'restores and', reroutes, 'stage reroutes agree with docs/approach.js and recovery; stage words and totals match')
 
 // 2. Following: replay noisy fixes through both implementations.
 function fixes(path) {

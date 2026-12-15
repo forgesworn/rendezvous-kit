@@ -41,8 +41,13 @@ fun main(args: Array<String>) {
             "plan_summary" -> expect(line, handle<NavCore.Plan>(f[1]).summary(), f[2])
             "plan_traffic" -> expect(line, handle<NavCore.Plan>(f[1]).traffic(f[2], f[3].toDouble(), f[4].toInt()), f[5])
             "plan_journey" -> expect(line, handle<NavCore.Plan>(f[1]).journey(f[2].toInt(), f[3]), f[4])
+            "plan_walk_request" -> expect(line, handle<NavCore.Plan>(f[1]).walkRequest(f[2].toInt(), f[3].toInt()), f[4])
+            "plan_walk" -> expect(line, handle<NavCore.Plan>(f[1]).walk(f[2].toInt(), f[3].toInt(), f[4]), f[5])
             "guide_new" -> made(line, f[1], f[3]) { NavCore.guide(f[2]) }
+            "guide_open" -> made(line, f[1], f[4]) { NavCore.guide(f[2], f[3].toInt()) }
             "guide_info" -> expect(line, handle<NavCore.Guide>(f[1]).info(), f[2])
+            "guide_reroute" -> expect(line, handle<NavCore.Guide>(f[1]).reroute(f[2].toDouble(), f[3].toDouble()), f[4])
+            "guide_replace" -> expect(line, handle<NavCore.Guide>(f[1]).replace(f[2], f[3]), f[4])
             "guide_fix" -> expect(line, handle<NavCore.Guide>(f[1]).fix(f[2].toDouble(), f[3].toDouble(), f[4].toDouble(), f[5].toDouble()), f[6])
             "guide_reset" -> handle<NavCore.Guide>(f[1]).reset()
             "towns_new" -> made(line, f[1], f[3]) { NavCore.towns(f[2]) }

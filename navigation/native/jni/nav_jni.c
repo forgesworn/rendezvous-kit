@@ -100,6 +100,19 @@ JNIEXPORT jbyteArray JNICALL FN(nPlanSummary)(JNIEnv *env, jclass cls, jlong pla
   return take(env, nav_plan_summary(HANDLE(NavPlan, plan)));
 }
 
+JNIEXPORT jbyteArray JNICALL FN(nPlanWalkRequest)(JNIEnv *env, jclass cls, jlong plan, jint index, jint stage) {
+  (void)cls;
+  return take(env, nav_plan_walk_request(HANDLE(NavPlan, plan), (uint32_t)index, (uint32_t)stage));
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nPlanWalk)(JNIEnv *env, jclass cls, jlong plan, jint index, jint stage, jbyteArray response) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, response, &a) ? take(env, nav_plan_walk(HANDLE(NavPlan, plan), (uint32_t)index, (uint32_t)stage, IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
 JNIEXPORT jbyteArray JNICALL FN(nPlanTraffic)(JNIEnv *env, jclass cls, jlong plan, jbyteArray snapshot, jdouble now, jint source) {
   (void)cls;
   Borrowed a = {0};
@@ -129,9 +142,32 @@ JNIEXPORT jlong JNICALL FN(nGuideNew)(JNIEnv *env, jclass cls, jbyteArray journe
   return out;
 }
 
+JNIEXPORT jlong JNICALL FN(nGuideOpen)(JNIEnv *env, jclass cls, jbyteArray journey, jint stage) {
+  (void)cls;
+  Borrowed a = {0};
+  jlong out = borrow(env, journey, &a) ? made(env, nav_guide_open(IN(a), (uint32_t)stage)) : 0;
+  give_back(env, &a);
+  return out;
+}
+
 JNIEXPORT jbyteArray JNICALL FN(nGuideInfo)(JNIEnv *env, jclass cls, jlong session) {
   (void)cls;
   return take(env, nav_guide_info(HANDLE(NavSession, session)));
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nGuideReroute)(JNIEnv *env, jclass cls, jlong session, jdouble lat, jdouble lon) {
+  (void)cls;
+  return take(env, nav_guide_reroute(HANDLE(NavSession, session), lat, lon));
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nGuideReplace)(JNIEnv *env, jclass cls, jlong session, jbyteArray request, jbyteArray response) {
+  (void)cls;
+  Borrowed a = {0}, b = {0};
+  int ok = borrow(env, request, &a) && borrow(env, response, &b);
+  jbyteArray out = ok ? take(env, nav_guide_replace(HANDLE(NavSession, session), IN(a), IN(b))) : NULL;
+  give_back(env, &a);
+  give_back(env, &b);
+  return out;
 }
 
 JNIEXPORT jbyteArray JNICALL FN(nGuideFix)(JNIEnv *env, jclass cls, jlong session, jdouble lat, jdouble lon, jdouble accuracy, jdouble time) {

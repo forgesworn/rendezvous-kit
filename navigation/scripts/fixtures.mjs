@@ -145,6 +145,37 @@ export function bayDrives() {
   return { paths: [a.path, b.path], response: { trip: a.trip, alternates: [{ trip: b.trip }] } }
 }
 
+/**
+ * The bay drives between two pins set back from the road's ends, with a
+ * walking reply for each gap: from the start pin to the road's start, and
+ * from the road's end to the destination pin, each with a dog-leg so the walk
+ * is longer than the straight gap.
+ */
+export function bayWalks() {
+  const { paths, response } = bayDrives()
+  const start = { lat: 51.4831, lon: -3.1822 }
+  const end = { lat: 51.4635, lon: -3.1645 }
+  const walk = (corners) =>
+    trip(
+      corners,
+      [
+        { type: 1, text: 'Walk south on the footway.' },
+        { type: 10, text: 'Turn right onto the footway.' },
+        { type: 4, text: 'You have arrived at your destination.' },
+      ],
+      { speed: 1.4 },
+    )
+  const first = walk([[start.lat, start.lon], [51.4824, -3.1822], paths[0][0]])
+  const last = walk([paths[0].at(-1), [51.4636, -3.1634], [end.lat, end.lon]])
+  return {
+    paths,
+    request: { from: start, to: end, mode: 'drive', alternates: true },
+    response,
+    firstWalk: { path: first.path, response: { trip: first.trip } },
+    walk: { path: last.path, response: { trip: last.trip } },
+  }
+}
+
 /** A Traffic Wales snapshot with one report beside the first drive. */
 export function bulletin(asOf, reports) {
   return {

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { prepareTrack } from '../../map-kit/index.js'
-import { bayDrives, bayLanes, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayWalks, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset, trip } from './fixtures.mjs'
 
 const target = new URL('../native/vectors.tsv', import.meta.url)
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -69,12 +69,22 @@ const planJourney = (name, index, title) => {
   record('plan_journey', name, index, title, out)
   return out
 }
+const stageCode = { firstWalk: 0, road: 1, walk: 2, bad: 7 }
+const planWalkRequest = (name, index, stage) =>
+  record('plan_walk_request', name, index, stageCode[stage], take(x.nav_plan_walk_request(handles.get(name), index, stageCode[stage])))
+const planWalk = (name, index, stage, response) =>
+  record('plan_walk', name, index, stageCode[stage], response, take(call((p, l) => x.nav_plan_walk(handles.get(name), index, stageCode[stage], p, l), [field(response)])))
 const free = (op, name, fn) => {
   fn(handles.get(name))
   handles.delete(name)
   record(op, name)
 }
 const guideNew = (name, journey) => record('guide_new', name, journey, made(name, call(x.nav_guide_new, [field(journey)])))
+const guideOpen = (name, journey, stage) =>
+  record('guide_open', name, journey, stageCode[stage], made(name, call((p, l) => x.nav_guide_open(p, l, stageCode[stage]), [field(journey)])))
+const guideReroute = (name, lat, lon) => record('guide_reroute', name, lat, lon, take(x.nav_guide_reroute(handles.get(name), lat, lon)))
+const guideReplace = (name, request, response) =>
+  record('guide_replace', name, request, response, take(call((a, b, c, d) => x.nav_guide_replace(handles.get(name), a, b, c, d), [field(request), field(response)])))
 const guideInfo = (name) => record('guide_info', name, take(x.nav_guide_info(handles.get(name))))
 const guideFix = (name, lat, lon, accuracy, time) =>
   record('guide_fix', name, lat, lon, accuracy, time, take(x.nav_guide_fix(handles.get(name), lat, lon, accuracy, time)))
@@ -147,6 +157,23 @@ planTraffic('princes', scottishWorks(now - 4 * 3600000, [
   { id: 'EX011-SYNTHETIC/1', lat: 55.9524, lon: -3.1994, kind: 'works', title: '\u{1D504} Street, Edinburgh: lane closure', status: 'planned', start: now + 3600000, end: now + 7200000 },
 ]), now, 1)
 planTraffic('princes', scottishWorks(now - 4 * 3600000), now, 7)
+// First and final walks: the requests, a refused and an accepted answer for
+// each, the plan's summary and the saved journey with both walks.
+const bay = bayWalks()
+planNew('gapped', bay.request, bay.response)
+for (const stage of ['firstWalk', 'walk', 'road', 'bad']) planWalkRequest('gapped', 0, stage)
+planWalkRequest('gapped', 5, 'walk')
+planWalkRequest('drives', 0, 'walk')
+planWalk('gapped', 0, 'walk', { trip: { ...bay.walk.response.trip, summary: { ...bay.walk.response.trip.summary, time: 0 } } })
+planWalk('gapped', 0, 'walk', bay.firstWalk.response)
+planWalk('gapped', 0, 'walk', bay.walk.response)
+planWalk('gapped', 0, 'walk', bay.walk.response)
+planWalk('gapped', 0, 'firstWalk', bay.firstWalk.response)
+planWalk('gapped', 1, 'firstWalk', '')
+planWalkRequest('gapped', 0, 'firstWalk')
+planSummary('gapped')
+const staged = planJourney('gapped', 0, 'Senedd')
+free('plan_free', 'gapped', x.nav_plan_free)
 free('plan_free', 'princes', x.nav_plan_free)
 free('plan_free', 'drives', x.nav_plan_free)
 free('plan_free', 'walks', x.nav_plan_free)
@@ -165,6 +192,29 @@ journeys.forEach((journey, i) => {
   for (const [lat, lon, accuracy, time] of all.slice(0, 5)) guideFix(name, lat, lon, accuracy, time + 600000)
   free('guide_free', name, x.nav_guide_free)
 })
+// Each stage of the walked journey, its fixes, and new routes for a stage:
+// one that fits and one that ends too far from the final walk.
+const stagedJourney = JSON.parse(staged)
+for (const stage of ['firstWalk', 'road', 'walk']) {
+  const name = 'stage-' + stage
+  guideOpen(name, staged, stage)
+  guideInfo(name)
+  const path = stage === 'road' ? stagedJourney.path : stagedJourney[stage].path
+  for (const [lat, lon, accuracy, time] of fixes(path, stage === 'road' ? 40 : 6)) guideFix(name, lat, lon, accuracy, time)
+  const mid = path[Math.floor(path.length / 2)]
+  const here = [Math.round((mid[0] + 0.0005) * 1e6) / 1e6, mid[1]]
+  guideReroute(name, here[0], here[1])
+  const ask = JSON.parse(take(x.nav_guide_reroute(handles.get(name), here[0], here[1])))
+  const end = path.at(-1)
+  const turns = [{ type: 1, text: 'Head south.' }, { type: 10, text: 'Turn right.' }, { type: 4, text: 'You have arrived.' }]
+  guideReplace(name, ask, { trip: trip([here, mid, [end[0] - 0.0004, end[1]]], turns).trip })
+  guideReplace(name, ask, { trip: trip([here, mid, end], turns).trip })
+  guideInfo(name)
+  free('guide_free', name, x.nav_guide_free)
+}
+guideOpen('stage-missing', JSON.stringify({ ...stagedJourney, firstWalk: undefined }), 'firstWalk')
+guideOpen('stage-bad', staged, 'bad')
+guideOpen('stage-disconnected', { ...stagedJourney, walk: { ...stagedJourney.walk, path: stagedJourney.firstWalk.path } }, 'road')
 guideNew('empty-guide', '')
 guideNew('bad-guide', { mode: 'drive', path: [] })
 guideNew('bad-guide-text', 'nonsense')

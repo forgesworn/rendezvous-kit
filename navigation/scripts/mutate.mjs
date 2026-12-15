@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
-import { bayLanes, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
+import { bayLanes, bayWalks, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
 
 const rounds = Number(process.argv[2] ?? 1500)
 const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -90,6 +90,19 @@ const plan = core.plan(request, response)
 const journey = plan.journey(0, 'Senedd')
 assert.ok(journey.laneGuidance?.length, 'The fuzzed journey carries lane diagrams')
 plan.free()
+// A drive between pins set back from the road, with both walks checked, so
+// mutated walk answers and saved walking stages are tried too.
+const bay = bayWalks()
+const walked = (() => {
+  const p = core.plan(bay.request, bay.response)
+  p.walk(0, 'firstWalk', bay.firstWalk.response)
+  p.walk(0, 'walk', bay.walk.response)
+  const out = p.journey(0, 'Senedd')
+  p.free()
+  return out
+})()
+assert.ok(walked.firstWalk && walked.walk, 'The fuzzed journey carries both walks')
+const stages = ['firstWalk', 'road', 'walk']
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
 const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows
 let directory = null
@@ -116,6 +129,36 @@ for (let i = 0; i < rounds; i++) {
       p.journey(pick([0, 1, 2, -1, 99, NaN, 2 ** 31]), pick(['Senedd', '', 'é'.repeat(500), '\ud800']))
     } finally {
       p.free()
+    }
+  })
+  await attempt('walks', () => {
+    const p = core.plan(rand() < 0.2 ? variant(bay.request) : JSON.stringify(bay.request), rand() < 0.2 ? variant(bay.response) : JSON.stringify(bay.response))
+    try {
+      for (let k = 0; k < 3; k++) {
+        const index = pick([0, 1, 9, -1, 2 ** 31])
+        const stage = pick(stages)
+        attempt('walk request', () => p.walkRequest(index, stage))
+        attempt('walk', () => p.walk(index, stage, variant(pick([bay.firstWalk.response, bay.walk.response]))))
+      }
+      p.summary()
+      p.journey(0, pick(['Senedd', '', '\ud800']))
+    } finally {
+      p.free()
+    }
+  })
+  await attempt('stage', () => {
+    const g = core.guide(variant(walked), pick(stages))
+    try {
+      g.info()
+      for (let k = 0; k < 4; k++) g.fix(pick([castle.lat, NaN, 91]), pick([castle.lon, Infinity]), pick([5, NaN]), pick([1000 * k, NaN]))
+      const lat = pick([castle.lat, NaN, 91, -1e308])
+      const lon = pick([castle.lon, Infinity, -181])
+      attempt('reroute', () => g.reroute(lat, lon))
+      const ask = { from: castle, to: senedd, mode: pick(['walk', 'drive', 'cycle', 'boat']) }
+      attempt('replace', () => g.replace(rand() < 0.3 ? variant(ask) : JSON.stringify(ask), variant(pick([bay.walk.response, bay.response]))))
+      g.info()
+    } finally {
+      g.free()
     }
   })
   await attempt('guide', () => {

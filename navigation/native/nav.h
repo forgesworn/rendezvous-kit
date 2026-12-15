@@ -45,15 +45,27 @@ NavBuffer *nav_route_request(const uint8_t *ptr, size_t len);
 /* Decode a router response for the request that produced it. */
 NavPlan *nav_plan_new(const uint8_t *request_ptr, size_t request_len, const uint8_t *response_ptr, size_t response_len);
 NavBuffer *nav_plan_summary(const NavPlan *plan);
+/* stage: 0 first walk, 2 final walk. The walking request {from, to, mode} for
+ * nav_route_request, or {"error":...} when that walk cannot be checked. */
+NavBuffer *nav_plan_walk_request(const NavPlan *plan, uint32_t index, uint32_t stage);
+/* Check the router's answer to that request; on success the walk joins the
+ * option and the updated summary is returned. */
+NavBuffer *nav_plan_walk(NavPlan *plan, uint32_t index, uint32_t stage, const uint8_t *ptr, size_t len);
 /* source: 0 Wales, 1 Scotland. */
 NavBuffer *nav_plan_traffic(const NavPlan *plan, const uint8_t *ptr, size_t len, double now_ms, uint32_t source);
 /* ptr: the destination's name as plain UTF-8 text. */
 NavBuffer *nav_plan_journey(const NavPlan *plan, uint32_t index, const uint8_t *ptr, size_t len);
 void nav_plan_free(NavPlan *plan);
 
-/* Follow a saved journey (JSON from nav_plan_journey). */
+/* Follow a saved journey (JSON from nav_plan_journey): its road, or with
+ * nav_guide_open one stage (0 first walk, 1 road, 2 final walk). */
 NavSession *nav_guide_new(const uint8_t *ptr, size_t len);
+NavSession *nav_guide_open(const uint8_t *ptr, size_t len, uint32_t stage);
 NavBuffer *nav_guide_info(const NavSession *session);
+/* The request for a new route for this stage from a position, and the
+ * router's answer to it followed in place when it still fits the journey. */
+NavBuffer *nav_guide_reroute(const NavSession *session, double lat, double lon);
+NavBuffer *nav_guide_replace(NavSession *session, const uint8_t *request_ptr, size_t request_len, const uint8_t *response_ptr, size_t response_len);
 NavBuffer *nav_guide_fix(NavSession *session, double lat, double lon, double accuracy, double time_ms);
 void nav_guide_reset(NavSession *session);
 void nav_guide_free(NavSession *session);

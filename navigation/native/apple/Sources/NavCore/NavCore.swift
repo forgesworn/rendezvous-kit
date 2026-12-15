@@ -21,9 +21,23 @@ public enum NavCore {
         Plan(try made(bytes(request) { r, rl in bytes(response) { nav_plan_new(r, rl, $0, $1) } }), release: { nav_plan_free($0) })
     }
 
-    /// Prepare to follow a saved journey, as JSON from ``Plan/journey(_:name:)``.
-    public static func guide(journey: String) throws -> Guide {
-        Guide(try made(bytes(journey) { nav_guide_new($0, $1) }), release: { nav_guide_free($0) })
+    /// A journey's parts in travel order, as the core numbers them; `key` names them in JSON.
+    public enum Stage: UInt32, CaseIterable, Sendable {
+        case firstWalk = 0, road = 1, walk = 2
+        public var key: String { ["firstWalk", "road", "walk"][Int(rawValue)] }
+        public init?(key: String) {
+            guard let stage = Stage.allCases.first(where: { $0.key == key }) else { return nil }
+            self = stage
+        }
+    }
+
+    /// Prepare to follow one stage of a saved journey, as JSON from ``Plan/journey(_:name:)``; its road by default.
+    public static func guide(journey: String, stage: Stage = .road) throws -> Guide {
+        try guide(journey: journey, code: stage.rawValue)
+    }
+
+    static func guide(journey: String, code: UInt32) throws -> Guide {
+        Guide(try made(bytes(journey) { nav_guide_open($0, $1, code) }), release: { nav_guide_free($0) })
     }
 
     /// Index the fixed town directory.
@@ -61,6 +75,24 @@ public enum NavCore {
             try use { h in bytes(snapshot) { take(nav_plan_traffic(h, $0, $1, now, code)) } }
         }
 
+        /// The walking request for option `index`'s first or final walk, for ``NavCore/routeRequest(_:)``.
+        public func walkRequest(_ index: UInt32, stage: Stage) throws -> String {
+            try walkRequest(index, code: stage.rawValue)
+        }
+
+        func walkRequest(_ index: UInt32, code: UInt32) throws -> String {
+            try use { take(nav_plan_walk_request($0, index, code)) }
+        }
+
+        /// Check the router's answer to that request; returns the updated summary.
+        public func walk(_ index: UInt32, stage: Stage, response: String) throws -> String {
+            try walk(index, code: stage.rawValue, response: response)
+        }
+
+        func walk(_ index: UInt32, code: UInt32, response: String) throws -> String {
+            try use { h in bytes(response) { take(nav_plan_walk(h, index, code, $0, $1)) } }
+        }
+
         /// The option at `index` as a saved journey to `name`.
         public func journey(_ index: UInt32, name: String) throws -> String {
             try use { h in bytes(name) { take(nav_plan_journey(h, index, $0, $1)) } }
@@ -69,6 +101,16 @@ public enum NavCore {
 
     public final class Guide: Owned, @unchecked Sendable {
         public func info() throws -> String { try use { take(nav_guide_info($0)) } }
+
+        /// The request for a new route for this stage from a position, for ``NavCore/routeRequest(_:)``.
+        public func reroute(lat: Double, lon: Double) throws -> String {
+            try use { take(nav_guide_reroute($0, lat, lon)) }
+        }
+
+        /// Follow the router's answer in place when it still fits the journey; returns the new ``info()``.
+        public func replace(request: String, response: String) throws -> String {
+            try use { h in bytes(request) { r, rl in bytes(response) { take(nav_guide_replace(h, r, rl, $0, $1)) } } }
+        }
 
         /// One position: degrees, metres of accuracy, milliseconds since the epoch.
         public func fix(lat: Double, lon: Double, accuracy: Double, time: Double) throws -> String {

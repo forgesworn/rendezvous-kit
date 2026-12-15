@@ -51,8 +51,13 @@ final class ReplayTests: XCTestCase {
             case "plan_summary": expect(line, try plan(f[1]).summary(), f[2])
             case "plan_traffic": expect(line, try plan(f[1]).traffic(String(f[2]), now: n(3), code: UInt32(f[4])!), f[5])
             case "plan_journey": expect(line, try plan(f[1]).journey(UInt32(f[2])!, name: String(f[3])), f[4])
+            case "plan_walk_request": expect(line, try plan(f[1]).walkRequest(UInt32(f[2])!, code: UInt32(f[3])!), f[4])
+            case "plan_walk": expect(line, try plan(f[1]).walk(UInt32(f[2])!, code: UInt32(f[3])!, response: String(f[4])), f[5])
             case "guide_new": made(line, f[1], f[3]) { try NavCore.guide(journey: String(f[2])) }
+            case "guide_open": made(line, f[1], f[4]) { try NavCore.guide(journey: String(f[2]), code: UInt32(f[3])!) }
             case "guide_info": expect(line, try guide(f[1]).info(), f[2])
+            case "guide_reroute": expect(line, try guide(f[1]).reroute(lat: n(2), lon: n(3)), f[4])
+            case "guide_replace": expect(line, try guide(f[1]).replace(request: String(f[2]), response: String(f[3])), f[4])
             case "guide_fix": expect(line, try guide(f[1]).fix(lat: n(2), lon: n(3), accuracy: n(4), time: n(5)), f[6])
             case "guide_reset": try guide(f[1]).reset()
             case "towns_new": made(line, f[1], f[3]) { try NavCore.towns(rows: String(f[2])) }
