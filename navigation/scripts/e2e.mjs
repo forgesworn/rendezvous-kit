@@ -269,6 +269,7 @@ try {
   assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
   assert.equal(body.costing, 'auto')
   assert.equal(body.alternates, 2)
+  assert.equal(body.lanes, true, 'A drive asks the gateway for lane diagrams, which adds nothing about the traveller')
   await shot(page, 'routes')
   const options = page.locator('#route-list .route')
   assert.equal(await page.locator('#route-list input[type=radio]:checked').count(), 1, 'One card is checked')

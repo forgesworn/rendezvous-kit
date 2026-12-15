@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { prepareTrack } from '../../map-kit/index.js'
-import { bayDrives, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset } from './fixtures.mjs'
 
 const target = new URL('../native/vectors.tsv', import.meta.url)
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -126,7 +126,9 @@ planNew('broken', drive, { trip: { legs: 'nonsense' } })
 planSummary('drives')
 planSummary('walks')
 // A name outside the Basic Multilingual Plane, in and out.
-const journeys = [planJourney('drives', 0, 'Senedd'), planJourney('drives', 1, 'Senedd \u{1D504}'), planJourney('walks', 0, 'Senedd')]
+// A drive with lane diagrams: kept rows only, saved with the journey.
+planNew('laned', drive, bayLanes().response)
+const journeys = [planJourney('drives', 0, 'Senedd'), planJourney('drives', 1, 'Senedd \u{1D504}'), planJourney('walks', 0, 'Senedd'), planJourney('laned', 0, 'Senedd')]
 planJourney('drives', 9, 'Nowhere')
 // Empty input, which the JNI bridge passes as a null pointer.
 planJourney('drives', 0, '')
@@ -148,6 +150,7 @@ planTraffic('princes', scottishWorks(now - 4 * 3600000), now, 7)
 free('plan_free', 'princes', x.nav_plan_free)
 free('plan_free', 'drives', x.nav_plan_free)
 free('plan_free', 'walks', x.nav_plan_free)
+free('plan_free', 'laned', x.nav_plan_free)
 
 // Following: noisy fixes through each saved journey, then a reset.
 journeys.forEach((journey, i) => {
@@ -165,6 +168,8 @@ journeys.forEach((journey, i) => {
 guideNew('empty-guide', '')
 guideNew('bad-guide', { mode: 'drive', path: [] })
 guideNew('bad-guide-text', 'nonsense')
+// Lane diagrams are kept only on a drive.
+guideNew('walk-lanes', { ...JSON.parse(journeys[3]), mode: 'walk' })
 
 // Places: a slice of the town directory, searches and postcodes.
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))

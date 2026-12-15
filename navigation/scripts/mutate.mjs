@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
-import { bayDrives, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
+import { bayLanes, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
 
 const rounds = Number(process.argv[2] ?? 1500)
 const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -81,12 +81,14 @@ function attempt(label, fn) {
   }
 }
 
-const { response } = bayDrives()
+// The drive with lane diagrams, so mutated lane rows and saved lane sets are tried too.
+const { response } = bayLanes()
 const request = { from: castle, to: senedd, mode: 'drive', alternates: true }
 const reports = bulletin(Date.now() - 60000)
 const scottish = scottishWorks(Date.now() - 3600000)
 const plan = core.plan(request, response)
 const journey = plan.journey(0, 'Senedd')
+assert.ok(journey.laneGuidance?.length, 'The fuzzed journey carries lane diagrams')
 plan.free()
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
 const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows

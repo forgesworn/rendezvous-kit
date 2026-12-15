@@ -278,6 +278,7 @@ pub unsafe extern "C" fn nav_guide_info(session: *const Session) -> *mut NavBuff
         ("minutes", Some(Value::Num(g.total_minutes()))),
         ("startGap", g.journey.start_gap.map(|n| Value::Num(n as f64))),
         ("endGap", g.journey.end_gap.map(|n| Value::Num(n as f64))),
+        ("lanes", (!g.journey.lanes.is_empty()).then_some(Value::Num(g.journey.lanes.len() as f64))),
         ("steps", Some(Value::Arr(steps))),
         ("path", Some(Value::Arr(path))),
     ])))

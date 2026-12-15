@@ -67,6 +67,39 @@ export function trip(corners, turns, { speed = 8, toll = false, motorway = false
 export const castle = { name: 'Cardiff Castle', lat: 51.4822, lon: -3.1812 }
 export const senedd = { name: 'Senedd, Cardiff Bay', lat: 51.4643, lon: -3.1631 }
 
+/** The gateway's lane extension for `path` (latitude first): one row per
+ * `[index, lanes]`, located on the decoded shape. `{ off: true }` moves a
+ * row off its point, which both decoders must skip. */
+export function laneRows(path, rows) {
+  const six = (n) => Math.round(n * 1e6) / 1e6
+  return rows.map(([index, lanes, { off = false } = {}]) => ({
+    geometry_index: index,
+    location: [six(path[index][1]) + (off ? 1e-5 : 0), six(path[index][0])],
+    lanes,
+  }))
+}
+
+const lane = (indications, chosen) => ({ indications, active: !!chosen, valid: !!chosen, ...(chosen ? { valid_indication: chosen } : {}) })
+const possible = (indications, chosen) => ({ indications, active: false, valid: true, valid_indication: chosen })
+
+/** The first bay drive with lane diagrams: at the right turn, between turns,
+ * at the left turn (with an unmarked lane), one row off the shape and one
+ * whose lanes cannot be trusted. */
+export function bayLanes() {
+  const { paths, response } = bayDrives()
+  const turns = response.trip.legs[0].maneuvers.map((m) => m.begin_shape_index)
+  const mid = Math.round((turns[2] + turns[3]) / 2)
+  const trip = structuredClone(response.trip)
+  trip.legs[0].lane_guidance = laneRows(paths[0], [
+    [turns[1], [lane(['straight']), lane(['straight', 'right'], 'right'), lane(['right'], 'right')]],
+    [turns[1] + 2, [lane(['straight']), lane(['right'], 'right')], { off: true }],
+    [mid, [lane(['straight'], 'straight'), lane(['straight'], 'straight'), possible(['straight', 'slight right'], 'straight')]],
+    [mid + 3, [lane(['straight']), { indications: ['merge'], active: true, valid: true, valid_indication: 'merge' }]],
+    [turns[3], [lane(['left'], 'left'), lane(['straight']), lane([])]],
+  ])
+  return { paths, response: { trip, alternates: response.alternates } }
+}
+
 /** Two drives from Cardiff Castle to Cardiff Bay. */
 export function bayDrives() {
   const a = trip(

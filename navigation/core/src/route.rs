@@ -3,6 +3,7 @@
 
 use crate::geo::{decode_polyline, distance};
 use crate::json::{field, flag, js_len, js_slice, js_trim, num, obj, text, Value};
+use crate::lanes::{self, Junction};
 
 /// Travel mode for one person's journey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +125,9 @@ impl Request {
                 "avoid",
                 (!self.avoid.is_empty()).then(|| Value::Arr(self.avoid.iter().map(|k| Value::Str(k.clone())).collect())),
             ),
+            // The gateway adds lane diagrams to a drive from a second pass of the
+            // same request (docs/drive.js). Nothing about the traveller is added.
+            ("lanes", (self.mode == Mode::Drive).then_some(Value::Bool(true))),
         ])
     }
 }
@@ -191,6 +195,8 @@ pub struct Route {
     pub motorway: bool,
     pub start_gap: u32,
     pub end_gap: u32,
+    /// Lane diagrams along a drive, when the gateway sent them.
+    pub lanes: Vec<Junction>,
 }
 
 const ROUNDABOUT_ENTER: u32 = 26;
@@ -263,6 +269,7 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
     let shape = legs[0].get("shape").and_then(Value::str).filter(|s| !s.is_empty()).ok_or("Missing route shape")?;
     let path = decode_polyline(shape, 1e6)?;
     let steps = legs[0].get("maneuvers").and_then(Value::arr).ok_or("Invalid Valhalla trip")?.iter().map(maneuver_step).collect();
+    let lanes = if request.mode == Mode::Drive { lanes::decode(legs[0].get("lane_guidance"), &path) } else { Vec::new() };
     Ok(Route {
         seconds: time,
         metres: length * 1000.,
@@ -273,6 +280,7 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
         toll: has(trip, "toll"),
         ferry: has(trip, "ferry"),
         motorway: has(trip, "highway"),
+        lanes,
     })
 }
 
@@ -353,6 +361,7 @@ pub fn journey_json(route: &Route, name: &str, mode: Mode, avoid: &[String]) -> 
         .collect();
     obj(vec![
         ("version", num(1.)),
+        ("laneGuidance", (mode == Mode::Drive && !route.lanes.is_empty()).then(|| lanes::junctions_json(&route.lanes))),
         (
             "avoid",
             (mode == Mode::Drive && !avoid.is_empty())
@@ -502,8 +511,10 @@ mod tests {
         let body = crate::json::write(&request(true, r#","avoid":["tolls"]"#).body());
         assert_eq!(
             body,
-            r#"{"alternates":2,"locations":[{"lat":51.48,"lon":-3.18},{"lat":51.49,"lon":-3.18}],"costing":"auto","directions_type":"instructions","language":"en-GB","units":"kilometers","avoid":["tolls"]}"#
+            r#"{"alternates":2,"locations":[{"lat":51.48,"lon":-3.18},{"lat":51.49,"lon":-3.18}],"costing":"auto","directions_type":"instructions","language":"en-GB","units":"kilometers","avoid":["tolls"],"lanes":true}"#
         );
+        let walk = parse(br#"{"from":{"lat":1,"lon":0},"to":{"lat":0,"lon":0},"mode":"walk"}"#).unwrap();
+        assert!(!crate::json::write(&Request::read(&walk).unwrap().body()).contains("lanes"), "Only a drive asks for lanes");
         let bad = parse(br#"{"from":{"lat":91,"lon":0},"to":{"lat":0,"lon":0},"mode":"drive"}"#).unwrap();
         assert!(Request::read(&bad).is_err());
         let walk = parse(br#"{"from":{"lat":1,"lon":0},"to":{"lat":0,"lon":0},"mode":"walk","avoid":["tolls"]}"#).unwrap();

@@ -10,6 +10,7 @@ mod ffi;
 mod fold;
 pub mod geo;
 pub mod guide;
+pub mod lanes;
 mod name_fold;
 pub mod places;
 pub mod route;

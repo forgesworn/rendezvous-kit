@@ -17,8 +17,9 @@ import { chooseAccess, selectedPoint } from '../../docs/entrances.js'
 import { foldName } from '../../docs/map/names.js'
 import { distanceFromCoords } from '../../docs/lib/geohash/geodesy.js'
 import { spokenTurn } from '../../docs/voice.js'
+import { preferred } from '../../docs/lanes.js'
 import { prepareTrack } from '../../map-kit/index.js'
-import { bayDrives, bulletin, castle, senedd } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, senedd } from './fixtures.mjs'
 
 // NAV_WASM checks a fresh build instead of the committed web/core.wasm.
 const wasm = process.env.NAV_WASM ? readFileSync(process.env.NAV_WASM) : readFileSync(new URL('../web/core.wasm', import.meta.url))
@@ -41,13 +42,16 @@ async function jsRoutes(body, origin, destination, mode) {
   return engine.computeRoutes(origin, destination, mode)
 }
 const journeys = []
-for (const [label, body, request, avoid] of [
+const laned = bayLanes().response
+for (const [label, body, request, avoid, raw = response] of [
   ['two drives', response, { from, to, mode: 'drive', alternates: true }],
+  ['a drive with lane diagrams', laned, { from, to, mode: 'drive', alternates: true }, undefined, laned],
+  ['a walk ignores lane diagrams', laned, { from, to, mode: 'walk', alternates: true }, undefined, laned],
   ['toll-free drive', matchingDrives(response, ['tolls']), { from, to, mode: 'drive', alternates: true, avoid: ['tolls'] }, ['tolls']],
   ['walk with a start gap', response, { from: { lat: 51.4831, lon: -3.1822 }, to, mode: 'walk', alternates: true }],
 ]) {
   const routes = await jsRoutes(body, request.from, request.to, request.mode)
-  const plan = core.plan(request, JSON.stringify(response))
+  const plan = core.plan(request, JSON.stringify(raw))
   const summary = plan.summary()
   assert.equal(summary.length, routes.length, label)
   routes.forEach((route, i) => {
@@ -62,6 +66,9 @@ for (const [label, body, request, avoid] of [
   plan.free()
 }
 assert.ok(journeys.some((j) => j.startGap > 0), 'Expected a start gap case')
+const withLanes = journeys.find((j) => j.laneGuidance)
+assert.deepEqual(withLanes?.laneGuidance.map((j) => j.index), [11, 56, 69], 'Three diagrams kept: one off the shape and one with a doubtful lane dropped')
+assert.ok(!journeys.some((j) => j.mode === 'walk' && j.laneGuidance), 'A walk keeps no lane diagrams')
 console.log(journeys.length, 'journeys match journeyFor')
 
 // 2. Following: replay noisy fixes through both implementations.
@@ -94,7 +101,8 @@ function fixes(path) {
 }
 let fixCount = 0,
   arrivals = 0,
-  deviations = 0
+  deviations = 0,
+  laneFixes = 0
 for (const journey of journeys) {
   for (let run = 0; run < 6; run++) {
     const js = prepareGuide(journey)
@@ -127,6 +135,15 @@ for (const journey of journeys) {
         const ahead = update.step > 0 || update.until > 0 ? update.until : undefined
         const next = ahead === undefined ? null : js.nextTurn(update.step)
         assert.equal(got.speech, spokenTurn(step.speech || step.text, ahead, update.step === last, next), where + ' speech')
+        assert.equal(!!got.lane, !!update.lane, where + ' lane shown')
+        if (update.lane) {
+          for (const key of ['index', 'order', 'step', 'atTurn']) assert.equal(got.lane[key], update.lane[key], where + ' lane ' + key)
+          assert.deepEqual(got.lane.lanes, plain(update.lane.lanes), where + ' lanes')
+          for (const key of ['metres', 'minutes', 'until']) close(got.lane[key], update.lane[key], where + ' lane ' + key)
+          assert.equal(got.lane.choice, preferred(update.lane.lanes), where + ' lane choice')
+          assert.equal(got.lane.count, journey.laneGuidance.length, where + ' lane count')
+          laneFixes++
+        }
         arrivals += update.state === 'arrived'
       }
       fixCount++
@@ -135,7 +152,8 @@ for (const journey of journeys) {
   }
 }
 assert.ok(arrivals > 0 && deviations > 0, 'Replays must cover arrival and deviation: ' + arrivals + ', ' + deviations)
-console.log(fixCount, 'fixes agree with prepareGuide, GuidanceCues and spokenTurn;', arrivals, 'arrivals,', deviations, 'deviations')
+assert.ok(laneFixes > 0, 'Replays must show a lane diagram')
+console.log(fixCount, 'fixes agree with prepareGuide, GuidanceCues and spokenTurn;', arrivals, 'arrivals,', deviations, 'deviations,', laneFixes, 'with a lane diagram')
 
 // 3. Traffic Wales snapshots: acceptance and matching.
 const now = 1_800_000_000_000
