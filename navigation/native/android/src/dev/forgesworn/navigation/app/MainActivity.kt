@@ -521,12 +521,16 @@ class MainActivity : Activity() {
             val start = primary("Start") { start() }
             addView(LinearLayout(context).apply {
                 orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                // Aligned by box, not by text baseline, so a button never drops below the bar.
+                isBaselineAligned = false
                 if (bigText) {
                     addView(saveButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { bottomMargin = dp(8) })
                     addView(start, LinearLayout.LayoutParams(MATCH, dp(56)))
                 } else {
-                    addView(saveButton, LinearLayout.LayoutParams(0, dp(56), 1f).apply { marginEnd = dp(12) })
-                    addView(start, LinearLayout.LayoutParams(0, dp(56), 1.4f))
+                    // Save takes the width of its label on one line; Start takes the rest.
+                    saveButton.maxLines = 1
+                    addView(saveButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(56)).apply { marginEnd = dp(12) })
+                    addView(start, LinearLayout.LayoutParams(0, dp(56), 1f))
                 }
             })
         }

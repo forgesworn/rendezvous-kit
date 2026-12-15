@@ -256,6 +256,13 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let next = Shape(view.bounds.size)
+        // Beside the map, the title collapsed by scrolling sits over the list, not in the middle of the map.
+        let shift = next == .split ? -(view.bounds.width - scrollWidth.constant) / 2 : 0
+        if navigationItem.standardAppearance?.titlePositionAdjustment.horizontal ?? 0 != shift {
+            let look = (navigationController?.navigationBar.standardAppearance ?? UINavigationBarAppearance()).copy()
+            look.titlePositionAdjustment = UIOffset(horizontal: shift, vertical: 0)
+            navigationItem.standardAppearance = look
+        }
         guard next != shape else { return }
         shape = next
         outer.axis = next == .columns ? .horizontal : .vertical
@@ -744,10 +751,14 @@ final class RoutesController: UIViewController {
         saveButton.accessibilityIdentifier = "save"
         saveButton.isHidden = trip.opened != nil
         // Save for offline beside Start; stacked at large text. A saved route offers Start alone.
+        // Save takes the width of its label and Start the rest. Proportional filling would size the bar,
+        // and with it the side panel, to the two labels.
         let buttons = UIStackView(arrangedSubviews: [saveButton, start])
         buttons.spacing = 12
-        buttons.distribution = .fillProportionally
-        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { buttons.axis = .vertical; buttons.distribution = .fill }
+        buttons.distribution = .fill
+        saveButton.setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
+        start.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { buttons.axis = .vertical }
         let divider = UIView()
         divider.backgroundColor = .separator
         for v in [map, scroll, bar, content, buttons, divider] { v.translatesAutoresizingMaskIntoConstraints = false }
@@ -765,8 +776,9 @@ final class RoutesController: UIViewController {
                    scroll.topAnchor.constraint(equalTo: map.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                    scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor), bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                    bar.trailingAnchor.constraint(equalTo: view.trailingAnchor)]
+        // Below required only so a narrow window can take half its width; nothing inside may shrink it.
         let paneWidth = scroll.widthAnchor.constraint(equalToConstant: 420)
-        paneWidth.priority = .defaultHigh
+        paneWidth.priority = .required - 1
         sidePane = [map.topAnchor.constraint(equalTo: view.topAnchor), map.bottomAnchor.constraint(equalTo: view.bottomAnchor),
                     map.trailingAnchor.constraint(equalTo: view.trailingAnchor), map.leadingAnchor.constraint(equalTo: scroll.trailingAnchor),
                     scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),

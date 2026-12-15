@@ -40,7 +40,9 @@ if (check && named) throw Error('--check uses its own mocked service')
 const BUNDLE = 'dev.forgesworn.navigation.placeholder'
 const sim = process.env.IOS_SIMULATOR
 if (check && !sim) throw Error('Set IOS_SIMULATOR to the booted simulator to check on')
-if (check && !execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' }).includes(sim)) throw Error('Simulator ' + sim + ' is not booted')
+// A whole identifier, booted: a fragment of one, or a name, could pick another simulator.
+const isBooted = (id) => execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' }).includes('(' + id + ') (Booted)')
+if (check && !isBooted(sim)) throw Error('Simulator ' + sim + ' is not booted (name it by its identifier)')
 const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { stdio: 'inherit', ...options })
 
 // The mocked service must be listening before the build names its port.
@@ -99,7 +101,7 @@ if (check) {
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
 }
-const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named ?? 'https://dl.forgesworn.dev/rendezvous/'
+const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? 'https://dl.forgesworn.dev/rendezvous/'
 {
   const url = new URL(service)
   const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
@@ -150,11 +152,12 @@ const shots = join(out, 'screens')
 mkdirSync(shots, { recursive: true })
 
 const ipad = process.env.IOS_SIMULATOR_IPAD
-const bootedSimulators = check ? execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' }) : ''
-if (check && gallery && ipad && !bootedSimulators.includes(ipad)) throw Error('Simulator ' + ipad + ' is not booted')
+if (check && gallery && ipad && !isBooted(ipad)) throw Error('Simulator ' + ipad + ' is not booted (name it by its identifier)')
 const simctl = (...argv) => { try { execFileSync('xcrun', ['simctl', ...argv], { stdio: 'ignore' }) } catch {} }
 simctl('uninstall', sim, BUNDLE)
 simctl('privacy', sim, 'reset', 'all', BUNDLE)
+// The appearance the simulator had, put back afterwards.
+const wasAppearance = check ? execFileSync('xcrun', ['simctl', 'ui', sim, 'appearance'], { encoding: 'utf8' }).trim() : 'light'
 simctl('ui', sim, 'appearance', 'light')
 // The simulator keeps the last position it was given, from an earlier run.
 simctl('location', sim, 'clear')
@@ -182,6 +185,7 @@ async function runGallery() {
   const fixtures = join(out, 'gallery.json')
   writeFileSync(fixtures, JSON.stringify(galleryFixtures()))
   const wanted = (process.env.GALLERY_DEVICES ?? 'iphone,ipad').split(',')
+  const measured = []
   for (const [device, id] of [['iphone', sim], ...(ipad ? [['ipad', ipad]] : [])].filter(([device]) => wanted.includes(device))) {
     const dir = join(out, 'gallery')
     mkdirSync(dir, { recursive: true })
@@ -213,6 +217,13 @@ async function runGallery() {
     console.log('Gallery (' + device + '): ' + shots.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; audit: ' + audits.map(([mode, ok]) => mode + (ok ? ' every shot passes' : ' issues in audit-' + device + '-' + mode + '.txt')).join(', '))
     for (const file of shots) console.log('  ' + file)
     if (failed) throw Error(failed)
+    measured.push(...shots)
+  }
+  // The guidance colours, read back from this run's pixels. The audit's contrast verdicts on guidance
+  // are accepted only because this measures them (see GalleryTests); a pair under 7:1 fails the run.
+  if (measured.some((f) => /^guide-.*-L-(iphone|ipad)\.png$/.test(f))) {
+    writeFileSync(join(out, 'gallery-shots.txt'), measured.join('\n') + '\n')
+    execFileSync('node', [join(here, 'scripts', 'contrast-guidance.mjs'), 'ios', join(out, 'gallery'), join(out, 'gallery', 'contrast-guidance.txt'), join(out, 'gallery-shots.txt')], { stdio: 'inherit' })
   }
   assert.equal(calls.length, calling, 'The gallery sent nothing to the service')
 }
@@ -270,7 +281,7 @@ try {
   console.log('iOS app check: passes on simulator ' + sim)
 } finally {
   simctl('uninstall', sim, BUNDLE)
-  simctl('ui', sim, 'appearance', 'light')
+  simctl('ui', sim, 'appearance', /^(light|dark)$/.test(wasAppearance) ? wasAppearance : 'light')
   simctl('location', sim, 'clear')
   server.close()
 }

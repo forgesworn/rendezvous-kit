@@ -37,7 +37,7 @@ const check = args.includes('--check')
 const gallery = args.includes('--gallery')
 if (gallery && !check) throw Error('--gallery runs only with --check')
 const named = args.indexOf('--service') >= 0 ? args[args.indexOf('--service') + 1] : undefined
-if (args.length !== Number(check) + Number(gallery) + (named === undefined ? 0 : 2)) throw Error('usage: android-app.mjs [--service URL] [--check]')
+if (args.length !== Number(check) + Number(gallery) + (named === undefined ? 0 : 2)) throw Error('usage: android-app.mjs [--service URL] [--check [--gallery]]')
 if (check && named) throw Error('--check uses its own mocked service')
 const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { stdio: 'inherit', ...options })
 const newest = (dir) => readdirSync(dir).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1)
@@ -90,7 +90,7 @@ if (check) {
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
 }
-const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named ?? 'https://dl.forgesworn.dev/rendezvous/'
+const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? 'https://dl.forgesworn.dev/rendezvous/'
 {
   const url = new URL(service)
   const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
@@ -232,6 +232,13 @@ const pass = (text) => (results.push(text), console.log('  ok  ' + text))
 if ((await adb('shell', 'getprop', 'ro.kernel.qemu')).trim() !== '1' && (await adb('shell', 'getprop', 'ro.boot.qemu')).trim() !== '1')
   throw Error(process.env.ANDROID_SERIAL + ' is not an emulator; the check runs only on one')
 const wasNight = (await adb('shell', 'cmd', 'uimode', 'night')).trim().replace(/^Night mode: /, '')
+// The network as it was before the offline step, put back after it (null when not offline).
+let airplane = null
+const online = async ({ wifi, data }) => {
+  await adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'disable')
+  if (wifi !== '0') await adb('shell', 'svc', 'wifi', 'enable')
+  if (data !== '0') await adb('shell', 'svc', 'data', 'enable')
+}
 const wasLocation = (await adb('shell', 'cmd', 'location', 'is-location-enabled')).trim()
 const night = async (on) => {
   await adb('shell', 'cmd', 'uimode', 'night', on ? 'yes' : 'no')
@@ -242,9 +249,10 @@ const night = async (on) => {
 // core (Gallery.kt), then photographed in each shape. Settings the walk
 // changes are read first and put back, whatever happens.
 async function runGallery() {
+  const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -308,6 +316,7 @@ async function runGallery() {
                 const nodes = all.filter((n) => !n.package || n.package === PACKAGE)
                 // The keyboard's top edge, when one is up: a control it cuts is scrolled, not undersized.
                 const imeTop = Math.min(Infinity, ...all.filter((n) => /inputmethod|latin/i.test(n.package ?? '') && n.bounds).map((n) => Number(n.bounds.match(/\d+/g)[1])))
+                const lists = nodes.filter((n) => n.scrollable === 'true' && n.bounds).map((n) => n.bounds.match(/\d+/g).map(Number))
                 const frame = await barFrame(device + orient)
                 if (keep) writeFileSync(join(dir, `${state}-${orient}-${mode}-${scale}-${device}.nodes.json`), JSON.stringify(nodes))
                 for (const n of nodes) {
@@ -316,8 +325,9 @@ async function runGallery() {
                   const w = ((x2 - x1) * 160) / dpi
                   const h = ((y2 - y1) * 160) / dpi
                   const what = `${state} ${orient} ${device}: ${n.class} "${n.text || n['content-desc']}"`
-                  // Cut by the screen's edge or the keyboard: a scrolling list showing part of a control.
-                  const cut = y1 <= 0 || x1 <= 0 || y2 >= shape[1] || x2 >= shape[0] || Math.abs(y2 - imeTop) <= 2
+                  // Cut by the screen's edge, the keyboard or the edge of a scrolling list: part of a control in view.
+                  const cut = y1 <= 0 || x1 <= 0 || y2 >= shape[1] || x2 >= shape[0] || Math.abs(y2 - imeTop) <= 2 ||
+                    lists.some(([lx1, ly1, lx2, ly2]) => x1 >= lx1 && x2 <= lx2 && y1 >= ly1 && y2 <= ly2 && (y1 - ly1 <= 2 || ly2 - y2 <= 2))
                   if (scale === '1.0' && (w < 47.5 || h < 47.5)) (cut ? clipped : targets).push(`${what} ${w.toFixed(0)}x${h.toFixed(0)} dp`)
                   // Only controls pinned in place must clear the navigation bar; a list scrolls clear of it.
                   const pinned = /^(Start|Stop|Done|Save for offline)$/.test(n.text ?? '') || n['content-desc'] === 'Back' || /android:id\/button\d/.test(n['resource-id'] ?? '')
@@ -350,9 +360,17 @@ async function runGallery() {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', was.accel === 'null' ? '1' : was.accel).catch(() => {})
   }
   writeFileSync(join(dir, 'navbar.txt'), covered.length ? covered.join('\n') + '\n' : 'No clickable node meets the navigation bar in any shot checked (' + [...bars].map(([k, f]) => k + ' ' + (f ? '[' + f + ']' : 'no frame found')).join(', ') + ').\n')
-  writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge or the keyboard while a list scrolls (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
+  writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge, the keyboard or the edge of a scrolling list (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
   console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more') + '; ' + (covered.length ? covered.length + ' controls meet the navigation bar (see navbar.txt)' : 'no control meets the navigation bar'))
+  // The guidance colours, read back from this run's pixels; a pair under 7:1 fails the run.
+  if (written.some((f) => f.startsWith('guide-'))) {
+    writeFileSync(join(out, 'gallery-shots.txt'), written.join('\n') + '\n')
+    execFileSync('node', [join(here, 'scripts', 'contrast-guidance.mjs'), 'android', dir, join(dir, 'contrast-guidance.txt'), join(out, 'gallery-shots.txt')], { stdio: 'inherit' })
+  }
   for (const file of written) console.log('  ' + file)
+  assert.deepEqual(targets, [], 'Every control is 48 dp or more (see targets.txt)')
+  assert.deepEqual(covered, [], 'No pinned control meets the navigation bar (see navbar.txt)')
+  assert.equal(calls.length, calling, 'The gallery sent nothing to the service')
 }
 
 try {
@@ -490,7 +508,9 @@ try {
   assert.equal(await savedFile(), null, 'Nothing is written while the question is open')
   await tap(await waitFor(isYes, 'Save'))
   await waitFor(containing('Saved on this device. Open it from the start screen'), 'the saved status')
-  const kept = JSON.parse(await savedFile())
+  const file = await savedFile()
+  assert.ok(file, 'The saved route is in the no-backup folder, and only there')
+  const kept = JSON.parse(file)
   assert.equal(JSON.parse(kept.journey).name, `${dest}`, 'The file holds the chosen route, with its name')
   assert.ok(Number.isFinite(kept.savedAt))
   assert.deepEqual(await listed('no_backup'), ['saved-journey.json'], 'The route is in the no-backup folder, and only it')
@@ -718,13 +738,23 @@ try {
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
   pass('following sent nothing; the only requests were the routes, the two new routes asked for, and the two shared report files twice')
 
-  // The saved route, on a cold start with the service unreachable: nothing is asked
-  // of the network, it opens, Start guides it, and Delete asks first.
+  // The saved route, on a cold start in airplane mode with the service unreachable: the app
+  // reads the device's own connection record, says it is offline, asks nothing of the network,
+  // the route opens, Start guides it, and Delete asks first.
   await adb('reverse', '--remove', 'tcp:' + port)
+  // Airplane mode can leave the emulator's Wi-Fi up, so Wi-Fi and data go off too, and the step
+  // waits until the system has no default network before the app starts.
+  airplane = { wifi: (await adb('shell', 'settings', 'get', 'global', 'wifi_on')).trim(), data: (await adb('shell', 'settings', 'get', 'global', 'mobile_data')).trim() }
+  await adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'enable')
+  await adb('shell', 'svc', 'wifi', 'disable')
+  await adb('shell', 'svc', 'data', 'disable')
+  for (const end = Date.now() + 20000; !/Active default network: none/.test(await adb('shell', 'dumpsys', 'connectivity')); await sleep(500))
+    if (Date.now() > end) throw Error('The emulator still has a network in airplane mode')
   const offlineCalls = calls.length
   await adb('shell', 'am', 'force-stop', PACKAGE)
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
   await waitFor(withText('Find routes'), 'the plan screen after a cold start')
+  await waitFor(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line, from the device\'s own connection record')
   await scrolled(withText('Saved route'), 'the saved route card')
   await scrolled(containing(`${dest}`), 'the saved route name')
   await scrolled((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open')
@@ -744,7 +774,7 @@ try {
   await tap(await waitFor(withText('Stop'), 'Stop'))
   await waitFor(containing('Guidance stopped. Location is off.'), 'back on the saved route')
   assert.equal(calls.length, offlineCalls, 'Opening and following the saved route sent nothing')
-  pass('a saved route opens on a cold start with the service unreachable, and Start guides it')
+  pass('in airplane mode a saved route is offered on a cold start, opens with the service unreachable, and Start guides it')
   await tap(await waitFor(withBack, 'Back'))
   await tap(await scrolled((n) => n['content-desc'] === 'Delete saved route', 'Delete'))
   await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation')
@@ -762,10 +792,13 @@ try {
   assert.ok(!(await screen()).some(withText('Saved route')), 'The card is gone')
   assert.equal(calls.length, offlineCalls, 'Deleting sends nothing')
   pass('Delete asks first: Cancel keeps the file, Delete removes it')
+  await online(airplane)
+  airplane = null
   await adb('reverse', 'tcp:' + port, 'tcp:' + port)
   if (gallery) await runGallery()
   console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
 } finally {
+  if (airplane) await online(airplane).catch(() => {})
   await adb('shell', 'cmd', 'uimode', 'night', wasNight).catch(() => {})
   if (wasLocation === 'false') await adb('shell', 'cmd', 'location', 'set-location-enabled', 'false').catch(() => {})
   await adb('uninstall', PACKAGE).catch(() => {})

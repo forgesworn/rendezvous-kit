@@ -1,6 +1,6 @@
 // Check 16: the guidance colours, read back from the gallery's own shots.
 //
-//   node navigation/scripts/contrast-guidance.mjs android|ios GALLERY_DIR OUTPUT.txt
+//   node navigation/scripts/contrast-guidance.mjs android|ios GALLERY_DIR OUTPUT.txt [SHOTS.txt]
 //
 // For each guidance shot with a saved element list (uiautomator bounds on
 // Android, XCUI frames on iOS) it takes every text and control the design
@@ -14,7 +14,9 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 
-const [platform, dir, output] = process.argv.slice(2)
+const [platform, dir, output, only] = process.argv.slice(2)
+// SHOTS.txt, when given, names the shots of one gallery run (one per line), so older shots left in the folder are not judged.
+const keep = only ? new Set(readFileSync(only, 'utf8').split('\n').filter(Boolean).map((f) => f.replace(/\.png$/, ''))) : null
 if (!['android', 'ios'].includes(platform) || !dir || !output) throw Error('usage: contrast-guidance.mjs android|ios GALLERY_DIR OUTPUT.txt')
 
 function decode(bytes) {
@@ -79,11 +81,11 @@ function pairsFor(e) {
 const lines = []
 let failures = 0
 let shots = 0
-const names = readdirSync(dir).filter((f) => f.startsWith('guide-') && f.endsWith(platform === 'android' ? '.nodes.json' : '.frames.json')).sort()
+const names = readdirSync(dir).filter((f) => f.startsWith('guide-') && f.endsWith(platform === 'android' ? '.nodes.json' : '.frames.json') && (!keep || keep.has(f.replace(/\.(nodes|frames)\.json$/, '')))).sort()
 for (const file of names) {
   const base = file.replace(/\.(nodes|frames)\.json$/, '')
   const mode = base.includes('-dark-') ? 'dark' : 'light'
-  if (platform === 'ios' && !base.endsWith('-L-iphone')) continue // AX5 hides the map and is read by eye
+  if (platform === 'ios' && !/-L-(iphone|ipad)$/.test(base)) continue // AX5 hides the map and is read by eye
   const data = JSON.parse(readFileSync(join(dir, file), 'utf8'))
   const image = decode(readFileSync(join(dir, base + '.png')))
   let elements
@@ -95,9 +97,10 @@ for (const file of names) {
     elements = data.elements.filter((e) => [48, 9].includes(e.type)).map((e) => ({ text: e.label, id: e.id, x1: e.x * k, y1: e.y * k, x2: (e.x + e.w) * k, y2: (e.y + e.h) * k }))
   }
   const palette = tokens[mode]
-  // Off route and uncertain, the arrival time is muted to guide.subtle on purpose; the mark is guide.caution, a graphic that needs 3:1.
-  const muted = /guide-(away|uncertain)-/.test(base)
-  const away = base.startsWith('guide-away-')
+  // Off route (also while a new route is found) and uncertain, the arrival time is muted to guide.subtle on purpose;
+  // the mark is guide.caution, a graphic that needs 3:1.
+  const muted = /guide-(away|rerouting|uncertain)-/.test(base)
+  const away = /^guide-(away|rerouting)-/.test(base)
   const sample = (e) => {
     const x1 = Math.max(0, Math.floor(e.x1)), y1 = Math.max(0, Math.floor(e.y1)), x2 = Math.min(image.w, Math.ceil(e.x2)), y2 = Math.min(image.h, Math.ceil(e.y2))
     const counts = new Map()
