@@ -73,7 +73,7 @@ The device step needs `ANDROID_SERIAL` and touches only that device. It runs und
 11. With notifications allowed, leaving the app keeps one location request, and the notification follows the drive. Guiding out of sight for longer than the idle limit is not an absence: the notification opens guidance still running, with no new consent. Arrival out of sight removes the request and the notification, as does the notification's Stop.
 12. A long absence asks for consent again, and a start from the device's position is refused once old. The check builds with seconds for both time limits.
 13. Following sends nothing to the service: the only requests are the routes, the new routes asked for, and the two report files each time traffic is checked.
-14. In airplane mode, a cold start says the device is offline and offers the saved route, which opens and guides with the service unreachable, sending nothing.
+14. In airplane mode, a cold start says the device is offline and offers the saved route, which opens and guides with the service unreachable, sending nothing. After arriving on it, a long absence returns to the saved route.
 15. Delete asks first: Cancel keeps the file, Delete removes it.
 
 Steps 7 to 12 read the system's location log, counting every request this install opened and closed, listener by listener.

@@ -246,7 +246,8 @@ object Visit {
         if (session != null) {
             val ended = !arrived
             stopGuidance()
-            view = if (plan != null) "routes" else "plan"
+            // Back to the routes guided, planned or saved, so a saved route is never left open behind the plan screen.
+            view = if (hasRoutes) "routes" else "plan"
             routesStatus = if (ended) "Guidance ended after a long time away. Start again when you are ready." else ""
         }
     }
