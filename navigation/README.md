@@ -29,6 +29,10 @@ These are tested in `scripts/e2e.mjs` against a mocked service:
 | Route requests carry only latitude and longitude, with no referrer or cookie | Request body keys and headers |
 | Comparing loaded routes and following one send nothing | Request counts while selecting, following and leaving the route |
 | Location starts only when guidance starts, and stops on arrival, Stop or a denied permission | Stubbed `watchPosition` and `clearWatch` calls |
+| A trip with stops has its own consent, asked every time; it never covers a two-point route and a two-point consent never covers it | Consent titles in both orders |
+| A trip sends one request for each leg, one at a time, each with only its leg's two points and nothing linking them | Request log: count, order, bodies, headers, concurrency |
+| A failed or cancelled trip says how many requests were sent, and Cancel stops the rest | Status text and request log after the pending answer arrives |
+| Location is off at every stop and starts again only on Next | `watchPosition` and `clearWatch` counts |
 | Any request outside the service paths fails the test | Request allowlist |
 
 CI runs the check in Chromium. Firefox and WebKit pass when run locally with `NAV_BROWSER`. Playwright's WebKit offline mode bypasses the service worker, so in WebKit the cold restart runs with the host unreachable rather than the browser offline. None of this replaces a test on a physical phone.

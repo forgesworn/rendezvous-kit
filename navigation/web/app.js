@@ -16,6 +16,22 @@ import {
 import { drawMap } from './map.js'
 import { pickPoint } from './picker.js'
 import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from './glyphs.js'
+import {
+  canReverse,
+  describeTrip,
+  distance,
+  duration,
+  maxStops,
+  moveStop,
+  reverseTrip,
+  startLabel,
+  stayLabel,
+  stayOptions,
+  stopProblem,
+  stoppedStatus,
+  timeLinePrefix,
+  tripStatus,
+} from './stops.js'
 
 const $ = (id) => document.getElementById(id)
 const service = serviceBase()
@@ -45,25 +61,27 @@ const state = {
   wake: null,
   paused: false,
   wakeNoted: false,
+  // Trips with stops. `stops` are the Plan rows; `trip` holds the legs while Routes is open.
+  stops: [],
+  trip: null,
+  leg: null,
+  record: null,
+  resume: null,
+  nextStep: null,
+  finding: null,
 }
 for (const el of document.querySelectorAll('.host')) el.textContent = service.host
 
 // ---------- Formatting ----------
-const distance = (m) => (m < 1000 ? Math.max(10, Math.round(m / 10) * 10) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km')
 /** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
-const missedWay = (start, end) =>
+const missedWay = (start, end, from = 'your start', to = 'the destination') =>
   start && end
-    ? 'Starts about ' + distance(start) + ' from your start and ends about ' + distance(end) + ' from the destination'
+    ? 'Starts about ' + distance(start) + ' from ' + from + ' and ends about ' + distance(end) + ' from ' + to
     : start
-      ? 'Starts about ' + distance(start) + ' from your start'
+      ? 'Starts about ' + distance(start) + ' from ' + from
       : end
-        ? 'Ends about ' + distance(end) + ' from the destination'
+        ? 'Ends about ' + distance(end) + ' from ' + to
         : null
-const duration = (minutes) => {
-  const total = Math.max(1, Math.round(minutes))
-  const h = Math.floor(total / 60)
-  return h ? h + ' h ' + (total % 60) + ' min' : total + ' min'
-}
 const clock = (ms) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 const ago = (ms) => {
   const min = Math.max(0, Math.round((Date.now() - ms) / 60000))
@@ -143,9 +161,22 @@ const disclosures = {
     lede: 'Routes are calculated on a server.',
     facts: [
       ['Sent to', service.host],
-      ['What is sent', 'Your start and destination, nothing else.'],
+      ['What is sent', 'Your start and destination, how you travel and any roads to avoid. Nothing else.'],
       ['The server sees', 'Your IP address and these two points. Repeated requests can reveal your movement.'],
       ['On this device', 'Comparing the routes.'],
+    ],
+    yes: 'Find routes',
+  }),
+  // A trip is never covered by the route consent, and never covers it.
+  stops: (legs) => ({
+    title: 'Find routes with stops',
+    lede: 'Each leg of the trip is calculated on a server, one leg at a time.',
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', legs + " requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else."],
+      ['The server sees', 'Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.'],
+      ['On this device', 'Your stay times, and putting the legs together into one trip.'],
+      ['If you cancel', 'Legs already requested have been sent. The rest are not.'],
     ],
     yes: 'Find routes',
   }),
@@ -182,16 +213,22 @@ const disclosures = {
     ],
     yes: 'Find new route',
   }),
-  walk: (first, gap) => ({
+  // `where` names the end of a trip's leg: { stop: i } for a stop, or { trip: true } for the destination.
+  walk: (first, gap, where = {}) => ({
     title: first ? 'Check the first walk' : 'Check the final walk',
     lede: first
       ? 'The road route starts about ' + distance(gap) + ' from your start, in a straight line.'
-      : 'The road route ends about ' + distance(gap) + ' from the destination, in a straight line.',
+      : 'The road route ends about ' + distance(gap) + ' from ' + (where.stop ? 'stop ' + where.stop : 'the destination') + ', in a straight line.',
     facts: [
       ['Sent to', service.host],
-      ['What is sent', first ? 'Your start and where the road route begins, nothing else.' : 'Where the road route ends and your destination, nothing else.'],
+      [
+        'What is sent',
+        first
+          ? 'Your start and where the road route begins, nothing else.'
+          : 'Where the road route ends and ' + (where.stop ? 'stop ' + where.stop : 'your destination') + ', nothing else.',
+      ],
       ['The server sees', 'Your IP address and these two points.'],
-      ['Then', 'A walk that reaches both points is added to this route. Check parking and access.'],
+      ['Then', 'A walk that reaches both points is added to this ' + (where.stop || where.trip ? 'leg' : 'route') + '. Check parking and access.'],
     ],
     yes: 'Check walk',
   }),
@@ -237,8 +274,8 @@ function ask(kind, ...args) {
       'close',
       () => {
         const yes = dialog.returnValue === 'yes'
-        // Saving, rerouting and checking a walk are confirmed every time.
-        if (yes && !['save', 'reroute', 'walk'].includes(kind)) state.allowed.add(key)
+        // Saving, rerouting, checking a walk and a trip with stops are confirmed every time.
+        if (yes && !['save', 'reroute', 'walk', 'stops'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -291,8 +328,8 @@ async function loadFullLists() {
   directory = Promise.resolve(core.directory(townBytes, venues, streets, true))
 }
 
-async function searchFullLists(which) {
-  const input = $(which)
+async function searchFullLists(f) {
+  const input = f.input
   if (!(await ask('lists'))) {
     input.focus()
     return status('Full lists not downloaded. The built-in lists stay in use.')
@@ -314,24 +351,59 @@ async function searchFullLists(which) {
   showListState()
 }
 
-/** Search both fields again, so each shows the lists' state; a chosen match stays. */
+/** Search every field again, so each shows the lists' state; a chosen match stays. */
 function showListState() {
-  for (const which of ['to', 'from']) if (!state[which] && $(which).value.trim().length >= 2) search(which)
+  for (const f of allFields()) if (!f.get() && f.input.value.trim().length >= 2) search(f)
 }
 
-function choose(which, place) {
-  state[which] = place
-  fieldError(which, '')
-  $(which).value = place.name
-  $(which + '-results').replaceChildren()
+/** A place field: the destination, the start or a stop. */
+const placeField = ({ input, list, error, get, set, near, next, title, said }) => ({ input, list, error, get, set, near, next, title, said })
+const fields = {
+  to: placeField({
+    input: $('to'),
+    list: $('to-results'),
+    error: $('to-error'),
+    get: () => state.to,
+    set: (p) => (state.to = p),
+    near: () => state.from,
+    next: () => $('from'),
+    title: () => 'Choose the destination',
+    said: () => 'Destination set to the point on the map.',
+  }),
+  from: placeField({
+    input: $('from'),
+    list: $('from-results'),
+    error: $('from-error'),
+    get: () => state.from,
+    set: (p) => (state.from = p),
+    near: () => state.to,
+    next: () => state.stops[0]?.field.input ?? null,
+    title: () => 'Choose the start',
+    said: () => 'Start set to the point on the map.',
+  }),
+}
+const allFields = () => [fields.to, fields.from, ...state.stops.map((s) => s.field)]
+
+/** Reverse is offered only when it can swap two chosen places, never a position. */
+function syncPlan() {
+  $('reverse').hidden = !canReverse(state)
+}
+
+function choose(f, place) {
+  f.set(place)
+  fieldError(f, '')
+  f.input.value = place.name
+  f.list.replaceChildren()
+  syncPlan()
   drawHome()
 }
 
-async function search(which) {
-  const input = $(which)
-  const list = $(which + '-results')
+async function search(f) {
+  const input = f.input
+  const list = f.list
   const q = input.value.trim()
-  state[which] = null
+  f.set(null)
+  syncPlan()
   if (q.length < 2) return list.replaceChildren()
   const area = core.postcodeArea(q)
   if (area) {
@@ -346,7 +418,7 @@ async function search(which) {
       try {
         const pack = await gunzip(await request(new URL('postal/' + area + '.json.gz', service), { limit: 8 << 20 }))
         const [hit] = core.postcodeMatch(pack, q)
-        if (hit) choose(which, hit)
+        if (hit) choose(f, hit)
         else status('That postcode is not in the list.')
       } catch (e) {
         status('Postcode lookup failed: ' + e.message)
@@ -356,8 +428,8 @@ async function search(which) {
   }
   const places = await loadDirectory()
   if (input.value.trim() !== q) return
-  // The other end, once chosen, ranks nearby matches first. It stays here.
-  const other = state[which === 'to' ? 'from' : 'to']
+  // The point before it, once chosen, ranks nearby matches first. It stays here.
+  const other = f.near()
   const hits = places.search(q, other ? { lat: other.lat, lon: other.lon } : undefined)
   list.replaceChildren(
     ...hits.map((hit) => {
@@ -368,7 +440,7 @@ async function search(which) {
         hit.hint ? element('span', { className: 'hint', textContent: keepUnits(hit.hint) }) : null,
       )
       button.dataset.kind = hit.kind
-      button.addEventListener('click', () => choose(which, { name: hit.label ?? hit.name, lat: hit.lat, lon: hit.lon }))
+      button.addEventListener('click', () => choose(f, { name: hit.label ?? hit.name, lat: hit.lat, lon: hit.lon }))
       return element('li', {}, button)
     }),
   )
@@ -390,23 +462,33 @@ async function search(which) {
       element('span', { className: 'name', textContent: failed ? 'Try the full lists again' : 'Search the full lists' }),
       element('span', {
         className: 'hint',
-        textContent: failed ? 'The download failed. ' + fullLists.message : "The planner's full street and place lists. Downloads 16\u00a0MB, after asking.",
+        textContent: failed ? 'The download failed. ' + fullLists.message : "The planner's full street and place lists. Downloads 16 MB, after asking.",
       }),
     )
     more.dataset.kind = 'lists'
-    more.addEventListener('click', () => searchFullLists(which))
+    more.addEventListener('click', () => searchFullLists(f))
     list.append(element('li', {}, more))
   }
 }
-for (const which of ['to', 'from']) {
+/** Search as the traveller types, clear the field's error, and let Return move on. */
+function bindField(f) {
   let timer
   // Open the bundled lists while the traveller starts typing.
-  $(which).addEventListener('focus', () => loadDirectory().catch(() => {}), { once: true })
-  $(which).addEventListener('input', () => {
+  f.input.addEventListener('focus', () => loadDirectory().catch(() => {}), { once: true })
+  f.input.addEventListener('input', () => {
+    fieldError(f, '')
     clearTimeout(timer)
-    timer = setTimeout(() => search(which).catch((e) => status(e.message)), 120)
+    timer = setTimeout(() => search(f).catch((e) => status(e.message)), 120)
+  })
+  f.input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return
+    const next = f.next?.()
+    if (!next) return
+    e.preventDefault()
+    next.focus()
   })
 }
+for (const f of [fields.to, fields.from]) bindField(f)
 
 $('here').addEventListener('click', async () => {
   if (!(await ask('location'))) return
@@ -415,7 +497,7 @@ $('here').addEventListener('click', async () => {
     const { lat, lon } = await currentLocation()
     // Named with its time, so a position left from much earlier is recognisable.
     const at = Date.now()
-    choose('from', { name: 'Your location at ' + clock(at), lat, lon, at })
+    choose(fields.from, { name: 'Your location at ' + clock(at), lat, lon, at })
     status('Start set to your location.')
   } catch (e) {
     status(e.message + ' Search for a start instead.')
@@ -426,10 +508,8 @@ $('here').addEventListener('click', async () => {
 // and town list, so moving it sends nothing. The point is named as typed
 // coordinates are, by the core.
 let townRows = null
-for (const button of document.querySelectorAll('.pick'))
+function bindPick(button, f) {
   button.addEventListener('click', async () => {
-    const which = button.dataset.field
-    const other = which === 'to' ? 'from' : 'to'
     let places
     try {
       places = await loadDirectory()
@@ -438,37 +518,184 @@ for (const button of document.querySelectorAll('.pick'))
     }
     land ??= fetch('./shared/land.json').then((r) => r.json()).catch(() => null)
     townRows ??= JSON.parse(new TextDecoder().decode(townBytes)).filter((r) => r[1] === 'GB' || r[1] === 'IE')
-    $('picker-title').textContent = which === 'to' ? 'Choose the destination' : 'Choose the start'
-    // Both ends, as already chosen, to aim by.
-    const marks = [state.from && { ...state.from, kind: 'start' }, state.to && { ...state.to, kind: 'end' }].filter(Boolean)
-    const point = await pickPoint($('picker'), { land: await land, towns: townRows, marks, centre: state[which] ?? state[other] })
+    $('picker-title').textContent = f.title()
+    // Every place already chosen, to aim by.
+    const marks = [
+      state.from && { ...state.from, kind: 'start' },
+      ...state.stops.map((s) => s.place && s.field !== f && { ...s.place, kind: 'stop' }),
+      state.to && { ...state.to, kind: 'end' },
+    ].filter(Boolean)
+    const point = await pickPoint($('picker'), { land: await land, towns: townRows, marks, centre: f.get() ?? f.near() ?? state.from ?? state.to })
     // Back to the button, as a closed dialog should; WebKit does not focus a clicked button itself.
     button.focus()
     if (!point) return
     const [hit] = places.search(point.lat.toFixed(5) + ', ' + point.lon.toFixed(5)).filter((h) => h.kind === 'coordinates')
     if (!hit) return status('That point could not be used. Try typing coordinates.')
-    choose(which, { name: hit.name, lat: hit.lat, lon: hit.lon })
-    status((which === 'to' ? 'Destination' : 'Start') + ' set to the point on the map.')
+    choose(f, { name: hit.name, lat: hit.lat, lon: hit.lon })
+    status(f.said())
   })
+}
+for (const button of document.querySelectorAll('.pick')) bindPick(button, fields[button.dataset.field])
 
 function status(text) {
   $('status').textContent = text
 }
 // An error belongs under its field, with the field edge and focus (empty clears it).
-function fieldError(which, text) {
-  $(which + '-error').textContent = text
-  $(which + '-error').hidden = !text
-  if (text) $(which).setAttribute('aria-invalid', 'true')
-  else $(which).removeAttribute('aria-invalid')
+function fieldError(f, text) {
+  f.error.textContent = text
+  f.error.hidden = !text
+  if (text) f.input.setAttribute('aria-invalid', 'true')
+  else f.input.removeAttribute('aria-invalid')
 }
-for (const which of ['to', 'from'])
-  $(which).addEventListener('input', () => fieldError(which, ''))
-// Return in the destination moves to the start.
-$('to').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault()
-    $('from').focus()
+
+// ---------- Stops ----------
+// Up to four stops sit between the start and the destination, in travel
+// order. Each row owns its elements; its ids follow its place in the list.
+function planAnnounce(text) {
+  const live = $('plan-announce')
+  live.textContent = ''
+  setTimeout(() => (live.textContent = text), 50)
+}
+const arrow = (d) => {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', d)
+  svg.append(path)
+  return svg
+}
+
+function makeStop() {
+  const stop = { place: null, stay: 0 }
+  const p = {
+    badge: element('span', { className: 'badge' }),
+    label: element('label', { className: 'sr-only' }),
+    input: element('input', { type: 'search', placeholder: 'Place, street or postcode' }),
+    error: element('p', { className: 'error', hidden: true }),
+    list: element('ul', { className: 'results' }),
+    pick: element('button', { type: 'button', className: 'pick', textContent: 'Choose on the map' }),
+    stayLabel: element('label', { textContent: 'Stay' }),
+    stay: element('select', {}, ...stayOptions.map((m) => element('option', { value: String(m), textContent: stayLabel(m) }))),
+    up: element('button', { type: 'button', className: 'arrow' }, arrow('M12 19L12 5M6 11L12 5L18 11')),
+    down: element('button', { type: 'button', className: 'arrow' }, arrow('M12 5L12 19M6 13L12 19L18 13')),
+    remove: element('button', { type: 'button', className: 'text', textContent: 'Remove' }),
   }
+  p.badge.setAttribute('aria-hidden', 'true')
+  p.input.setAttribute('inputmode', 'search')
+  const index = () => state.stops.indexOf(stop)
+  stop.parts = p
+  stop.field = placeField({
+    input: p.input,
+    list: p.list,
+    error: p.error,
+    get: () => stop.place,
+    set: (place) => (stop.place = place),
+    near: () => (index() > 0 ? state.stops[index() - 1].place : state.from),
+    next: () => state.stops[index() + 1]?.field.input ?? $('find'),
+    title: () => 'Choose stop ' + (index() + 1),
+    said: () => 'Stop ' + (index() + 1) + ' set to the point on the map.',
+  })
+  stop.el = element(
+    'li',
+    { className: 'via' },
+    p.badge,
+    element(
+      'div',
+      { className: 'stop-body' },
+      p.label,
+      p.input,
+      p.error,
+      p.list,
+      p.pick,
+      element('div', { className: 'stop-controls' }, element('span', { className: 'stay' }, p.stayLabel, p.stay), p.up, p.down, p.remove),
+    ),
+  )
+  p.stay.addEventListener('change', () => (stop.stay = Number(p.stay.value)))
+  p.up.addEventListener('click', () => moveRow(stop, -1))
+  p.down.addEventListener('click', () => moveRow(stop, 1))
+  p.remove.addEventListener('click', () => removeRow(stop))
+  bindField(stop.field)
+  bindPick(p.pick, stop.field)
+  return stop
+}
+
+/** Number every row again, so ids, names and the ends of the arrows follow the order. */
+function renumberStops() {
+  const n = state.stops.length
+  state.stops.forEach((stop, i) => {
+    const k = i + 1
+    const p = stop.parts
+    p.badge.textContent = String(k)
+    p.input.id = 'via-' + k
+    p.input.setAttribute('aria-controls', 'via-' + k + '-results')
+    p.input.setAttribute('aria-describedby', 'via-' + k + '-error')
+    p.label.htmlFor = p.input.id
+    p.label.textContent = 'Stop ' + k
+    p.error.id = 'via-' + k + '-error'
+    p.list.id = 'via-' + k + '-results'
+    p.list.setAttribute('aria-label', 'Stop ' + k + ' matches')
+    p.stay.id = 'stay-' + k
+    p.stay.value = String(stop.stay)
+    p.stay.setAttribute('aria-label', 'Stay at stop ' + k)
+    p.stayLabel.htmlFor = p.stay.id
+    p.up.setAttribute('aria-label', 'Move stop ' + k + ' earlier')
+    p.down.setAttribute('aria-label', 'Move stop ' + k + ' later')
+    // Disabled, not hidden, at the ends, so a row never shifts; both go with one stop.
+    p.up.disabled = i === 0
+    p.down.disabled = i === n - 1
+    p.up.hidden = p.down.hidden = n < 2
+    p.remove.setAttribute('aria-label', 'Remove stop ' + k)
+  })
+  $('stops').hidden = !n
+  $('add-stop').hidden = n >= maxStops
+  $('stops-full').hidden = n < maxStops
+  syncPlan()
+  drawHome()
+}
+
+$('add-stop').addEventListener('click', () => {
+  if (state.stops.length >= maxStops) return
+  const stop = makeStop()
+  state.stops.push(stop)
+  $('stop-list').append(stop.el)
+  renumberStops()
+  stop.parts.input.focus()
+})
+
+function moveRow(stop, by) {
+  const i = state.stops.indexOf(stop)
+  const next = moveStop(state.stops, i, by)
+  if (next === state.stops) return
+  state.stops = next
+  $('stop-list').append(...state.stops.map((s) => s.el))
+  renumberStops()
+  planAnnounce('Stop moved. It is now stop ' + (i + by + 1) + '.')
+  // Focus stays on the same arrow in its new place, or on the other when that end is now disabled.
+  const same = by < 0 ? stop.parts.up : stop.parts.down
+  ;(same.disabled ? (by < 0 ? stop.parts.down : stop.parts.up) : same).focus()
+}
+
+function removeRow(stop) {
+  const i = state.stops.indexOf(stop)
+  state.stops.splice(i, 1)
+  stop.el.remove()
+  renumberStops()
+  planAnnounce('Stop ' + (i + 1) + ' removed.')
+  ;(state.stops[i]?.parts.input ?? state.stops[i - 1]?.parts.input ?? $('add-stop')).focus()
+}
+
+$('reverse').addEventListener('click', () => {
+  if (!canReverse(state)) return
+  const swapped = reverseTrip({ from: state.from, to: state.to, stops: state.stops })
+  Object.assign(state, { from: swapped.from, to: swapped.to, stops: swapped.stops })
+  fields.from.input.value = state.from.name
+  fields.to.input.value = state.to.name
+  for (const f of allFields()) fieldError(f, '')
+  $('stop-list').append(...state.stops.map((s) => s.el))
+  renumberStops()
+  planAnnounce('Trip reversed.')
 })
 
 // ---------- Routes ----------
@@ -481,8 +708,8 @@ const modeName = { drive: 'Car', cycle: 'Bike', walk: 'On foot' }
 
 /** Whether both points are chosen and the start is not an old position; says why not. */
 function ready() {
-  if (!state.to) return fieldError('to', 'Choose a destination from the list.'), $('to').focus(), false
-  if (!state.from) return fieldError('from', 'Choose a start from the list, or use your location.'), $('from').focus(), false
+  if (!state.to) return fieldError(fields.to, 'Choose a destination from the list.'), $('to').focus(), false
+  if (!state.from) return fieldError(fields.from, 'Choose a start from the list, or use your location.'), $('from').focus(), false
   if (state.from.at && Date.now() - state.from.at > 5 * 60_000) {
     const at = state.from.at
     state.from = null
@@ -494,7 +721,9 @@ function ready() {
 
 $('search').addEventListener('submit', async (event) => {
   event.preventDefault()
+  if (state.finding) return
   if (!ready()) return
+  if (state.stops.length) return findTrip()
   if (!(await ask('route'))) return status('No request sent. Routes need a connection to ' + service.host + '.')
   // The start may have aged while the question was open.
   if (!ready()) return
@@ -526,22 +755,239 @@ $('search').addEventListener('submit', async (event) => {
   }
 })
 
-function openPlan(req, plan, places) {
-  state.plan?.free()
+// ---------- Trip with stops ----------
+// One request for each leg, in travel order, one at a time. A leg counts as
+// sent from the moment its request starts; nothing links one to the next.
+async function findTrip() {
+  const problem = stopProblem(state.from, state.stops)
+  if (problem) {
+    const f = state.stops[problem.index].field
+    fieldError(f, problem.text)
+    return f.input.focus()
+  }
+  const n = state.stops.length + 1
+  if (!(await ask('stops', n))) return status('No request sent. Routes need a connection to ' + service.host + '.')
+  // The start may have aged while the question was open.
+  if (!ready()) return
+  if (!navigator.onLine) return status('You are offline. Finding a route needs a connection; saved journeys still work.')
+  // The places as asked for: the fields stay editable while the answers are on their way.
+  const places = {
+    from: state.from,
+    to: state.to,
+    stops: state.stops.map((s) => s.place),
+    stays: state.stops.map((s) => s.stay),
+  }
+  const points = [places.from, ...places.stops, places.to]
+  const how = { mode: mode(), ...(mode() === 'drive' && avoid().length ? { avoid: avoid() } : {}) }
+  const find = { abort: new AbortController(), cancelled: false, sent: 0 }
+  state.finding = find
+  $('find').hidden = true
+  $('cancel-find').hidden = false
+  $('cancel-find').focus()
+  const reqs = []
+  const plans = []
+  let message = ''
+  const failure = (kind, leg, reason) => tripStatus(kind, { leg, legs: n, sent: find.sent, host: service.host, reason })
+  try {
+    for (let k = 0; k < n && !find.cancelled; k++) {
+      const req = {
+        from: { lat: points[k].lat, lon: points[k].lon },
+        to: { lat: points[k + 1].lat, lon: points[k + 1].lon },
+        mode: how.mode,
+        alternates: true,
+        ...(how.avoid ? { avoid: how.avoid } : {}),
+      }
+      status('Finding leg ' + (k + 1) + ' of ' + n + '…')
+      find.sent++
+      let bytes
+      try {
+        bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 16 << 20, timeout: 30000, signal: find.abort.signal })
+      } catch (e) {
+        if (find.cancelled) break
+        message = !navigator.onLine ? failure('offline', k + 1) : e.offline ? failure('lost', k + 1) : failure('noRoute', k + 1, e.message)
+        break
+      }
+      if (find.cancelled) break
+      try {
+        plans.push(core.plan(req, bytes))
+      } catch {
+        message = failure('unusable', k + 1)
+        break
+      }
+      reqs.push(req)
+    }
+    if (find.cancelled) message = failure('cancelled')
+    if (message) {
+      for (const plan of plans) plan.free()
+      return status(message)
+    }
+    openTrip(plans, reqs, places, how)
+    status('')
+  } finally {
+    state.finding = null
+    $('cancel-find').hidden = true
+    $('find').hidden = false
+    if (message) $('find').focus()
+  }
+}
+$('cancel-find').addEventListener('click', () => {
+  state.finding?.abort.abort()
+  if (state.finding) state.finding.cancelled = true
+})
+
+/** Release every plan and the trip they were copied into. */
+function freePlans() {
+  if (state.trip) {
+    for (const leg of state.trip.legs) leg.plan.free()
+    state.trip.core.free()
+    state.trip = null
+  } else state.plan?.free()
+  Object.assign(state, { plan: null, leg: null, record: null, resume: null })
+}
+
+/** The Routes screen as a single route shows it. */
+function singleRoutes() {
+  $('routes').dataset.mode = 'single'
+  $('leg-line').hidden = true
+  $('start').textContent = 'Start'
+  $('start').className = 'primary'
+  $('save').hidden = false
+}
+
+function openTrip(plans, reqs, places, how) {
+  freePlans()
   clearTraffic()
+  const core_ = core.trip()
+  const legs = plans.map((plan, k) => ({
+    plan,
+    req: reqs[k],
+    summary: plan.summary(),
+    selected: 0,
+    from: k === 0 ? places.from : places.stops[k - 1],
+    to: k === plans.length - 1 ? places.to : places.stops[k],
+  }))
+  legs.forEach((leg, k) => core_.set(k, leg.plan, 0))
+  state.trip = { core: core_, legs, places, mode: how.mode, stays: places.stays }
+  show('routes')
+  renderTrip()
+  $('routes-title').tabIndex = -1
+  $('routes-title').focus({ preventScroll: true })
+}
+
+const tripNames = () => [...state.trip.places.stops.map((p) => p.name), state.trip.places.to.name]
+
+/** Routes with stops: totals and one row for each leg, from the core's summary. */
+function renderTrip() {
+  const t = state.trip
+  state.leg = null
+  state.plan = null
+  $('routes').dataset.mode = 'trip'
+  $('leg-line').hidden = true
+  $('traffic-section').hidden = true
+  $('save').hidden = true
+  const stops = t.places.stops.length
+  $('routes-title').textContent = 'Trip to ' + t.places.to.name
+  $('routes-from').textContent = 'From ' + t.places.from.name + ' · ' + stops + (stops === 1 ? ' stop · ' : ' stops · ') + modeName[t.mode]
+  const words = describeTrip(t.core.summary(t.stays), {
+    names: tripNames(),
+    choices: t.legs.map((l) => l.summary.length),
+    selected: t.legs.map((l) => l.selected),
+  })
+  $('trip-time').textContent = words.time
+  $('trip-km').textContent = words.distance
+  $('trip-spoken').textContent = words.spoken
+  $('trip-stays').textContent = words.stays ?? ''
+  $('trip-stays').hidden = !words.stays
+  $('trip-ferry').textContent = words.ferry ?? ''
+  $('trip-ferry').hidden = !words.ferry
+  const last = words.legs.length - 1
+  $('leg-list').replaceChildren(
+    ...words.legs.map((leg, k) => {
+      const button = element(
+        'button',
+        { type: 'button', className: 'leg' },
+        element('span', { className: k === last ? 'badge dest' : 'badge', textContent: k === last ? '' : String(k + 1) }),
+        element('span', { className: 'leg-name', textContent: leg.name }),
+        element('span', { className: 'leg-time', textContent: leg.time }),
+        element('span', { className: 'leg-line', textContent: leg.detail }),
+        ...leg.lines.map((line) => element('span', { className: 'leg-line', textContent: line })),
+        leg.chips.length ? element('span', { className: 'tags' }, ...leg.chips.map((c) => element('span', { className: 'tag flag', textContent: c }))) : null,
+        element('span', { className: 'leg-choice', textContent: leg.choice }),
+      )
+      button.setAttribute('aria-label', leg.label)
+      button.firstChild.setAttribute('aria-hidden', 'true')
+      button.addEventListener('click', () => openLeg(k))
+      return element('li', {}, button)
+    }),
+  )
+  $('start').textContent = startLabel(state.resume, t.legs.length)
+  $('start').className = 'primary'
+  drawTripMap()
+}
+function drawTripMap() {
+  const t = state.trip
+  drawMap($('canvas'), {
+    legs: t.legs.map((l) => l.summary[l.selected].path),
+    stops: t.places.stops,
+    start: t.places.from,
+    end: t.places.to,
+  })
+}
+
+/** One leg as the Routes screen shows a single route: its cards, walks and directions. */
+function openLeg(k) {
+  const t = state.trip
+  const leg = t.legs[k]
+  Object.assign(state, { leg: k, plan: leg.plan, summary: leg.summary, selected: leg.selected, request: leg.req, planTo: leg.to })
+  $('routes').dataset.mode = 'leg'
+  $('routes-title').textContent = 'Leg ' + (k + 1) + ' of ' + t.legs.length
+  $('routes-from').textContent = leg.from.name + ' to ' + leg.to.name + ' · ' + modeName[t.mode]
+  $('routes-status').textContent = ''
+  $('traffic-section').hidden = true
+  $('save').hidden = true
+  $('start').textContent = 'Start from this leg'
+  $('start').className = 'secondary'
+  $('routes-title').tabIndex = -1
+  $('routes-title').focus({ preventScroll: true })
+  renderRoutes()
+}
+function closeLeg() {
+  const k = state.leg
+  renderTrip()
+  $('routes-status').textContent = ''
+  $('leg-list').children[k]?.querySelector('button').focus()
+}
+/** The open leg's chosen option and checked walks go back into the trip. */
+function syncLeg() {
+  if (state.leg === null) return
+  const leg = state.trip.legs[state.leg]
+  leg.summary = state.summary
+  leg.selected = state.selected
+  state.trip.core.set(state.leg, leg.plan, leg.selected)
+}
+/** Where a leg's straight-line gaps are measured from and to. */
+function legEnds() {
+  if (state.leg === null) return []
+  const last = state.trip.legs.length - 1
+  return [state.leg === 0 ? 'your start' : 'stop ' + state.leg, state.leg === last ? 'the destination' : 'stop ' + (state.leg + 1)]
+}
+
+function openPlan(req, plan, places) {
+  freePlans()
+  clearTraffic()
+  singleRoutes()
   state.plan = plan
   state.request = req
   state.planTo = places.to
   state.summary = plan.summary()
   state.selected = 0
   state.journey = null
-  $('routes-to').textContent = places.to.name
+  $('routes-title').textContent = 'Routes to ' + places.to.name
   $('routes-from').textContent = 'From ' + places.from.name + ' · ' + modeName[req.mode]
   $('routes-status').textContent = ''
   $('traffic-section').hidden = req.mode !== 'drive'
   $('check-traffic').hidden = false
   $('check-traffic').textContent = 'Check traffic reports'
-  $('save').hidden = false
   $('traffic-note').textContent = 'Optional. Official reports for Wales and road works in Scotland.'
   show('routes')
   $('routes-title').tabIndex = -1
@@ -595,7 +1041,7 @@ function renderRoutes() {
     ...state.summary.map((route, i) => {
       const via = route.via.length ? 'via ' + route.via.slice(0, 2).join(' and ') : null
       const slower = route.slowerSeconds >= 30 ? duration(route.slowerSeconds / 60) + ' slower' : null
-      const missed = missedWay(route.gaps[0], route.gaps[1])
+      const missed = missedWay(route.gaps[0], route.gaps[1], ...legEnds())
       const flags = [route.toll ? 'Tolls' : null, route.motorway ? 'Motorway' : null, route.ferry ? 'Ferry' : null].filter(Boolean)
       const tag = traffic ? trafficTag(traffic.routes[i] ?? [], traffic.cover[i]) : null
       const reports = traffic?.routes[i] ?? []
@@ -634,6 +1080,7 @@ function renderRoutes() {
       )
       input.addEventListener('change', () => {
         state.selected = i
+        syncLeg()
         renderRoutes()
         // Rendering replaces the cards; focus returns to the checked one.
         $('route-list').querySelectorAll('input')[i]?.focus()
@@ -655,11 +1102,20 @@ function renderRoutes() {
   renderWalks()
   const journey = state.plan.journey(state.selected, state.planTo.name)
   renderSteps(journey)
+  if (state.leg !== null) {
+    const mine = state.trip.core.summary(state.trip.stays).legs[state.leg]
+    $('leg-line').textContent = 'In this trip: ' + duration(mine.minutes) + ' · ' + distance(mine.km * 1000) + (mine.walks ? ', with walks' : '')
+    $('leg-line').hidden = false
+  }
+  const last = state.trip ? state.trip.legs.length - 1 : 0
   drawMap($('canvas'), {
     routes: state.summary.map((r) => r.path),
     selected: state.selected,
     start: state.request.from,
     end: state.request.to,
+    // A leg between stops shows the stops' own markers at its ends.
+    startStop: state.leg > 0 ? state.leg : undefined,
+    endStop: state.leg !== null && state.leg < last ? state.leg + 1 : undefined,
     alerts: reports,
   })
 }
@@ -669,10 +1125,12 @@ function renderRoutes() {
 // that gap, asked for separately; the core checks it meets both points.
 function renderWalks() {
   const route = state.summary?.[state.selected]
-  const offer = !!route && (route.checkFirstWalk || route.checkWalk || route.walks)
+  // Only the first leg of a trip starts at the traveller's own pin.
+  const firstWalk = !!route?.checkFirstWalk && !state.leg
+  const offer = !!route && (firstWalk || route.checkWalk || route.walks)
   $('walks-section').hidden = !offer
   if (!offer) return
-  $('check-first-walk').hidden = !route.checkFirstWalk
+  $('check-first-walk').hidden = !firstWalk
   $('check-walk').hidden = !route.checkWalk
   const access = state.request.mode === 'cycle' ? 'Check cycle parking and access.' : 'Check parking and access.'
   $('walks-note').textContent = route.walks ? route.walks + '. ' + access : 'Optional. A walking route across the gap, asked for separately.'
@@ -682,7 +1140,9 @@ async function checkWalk(key) {
   const index = state.selected
   const first = key === 'firstWalk'
   const gap = state.summary[index].gaps[first ? 0 : 1]
-  if (!(await ask('walk', first, gap))) return ($('routes-status').textContent = 'No request sent.')
+  const [, endName] = legEnds()
+  const stop = endName?.startsWith('stop ') ? Number(endName.slice(5)) : 0
+  if (!(await ask('walk', first, gap, { trip: state.leg !== null, stop }))) return ($('routes-status').textContent = 'No request sent.')
   if (state.plan !== plan) return
   let req
   try {
@@ -693,11 +1153,12 @@ async function checkWalk(key) {
   // One check at a time.
   const buttons = [$('check-first-walk'), $('check-walk')]
   for (const b of buttons) b.disabled = true
-  $('routes-status').textContent = first ? 'Checking the path to the road…' : 'Checking the path to your destination…'
+  $('routes-status').textContent = first ? 'Checking the path to the road…' : stop ? 'Checking the path to stop ' + stop + '…' : 'Checking the path to your destination…'
   try {
     const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 4 << 20, timeout: 30000 })
     if (state.plan !== plan) return
     state.summary = plan.walk(index, key, bytes)
+    syncLeg()
     $('routes-status').textContent = first ? 'First walk added.' : 'Final walk added.'
     renderRoutes()
   } catch (e) {
@@ -736,9 +1197,9 @@ function renderSteps(journey) {
 }
 
 $('back').addEventListener('click', () => {
+  if (state.leg !== null) return closeLeg()
   stopGuidance()
-  state.plan?.free()
-  state.plan = null
+  freePlans()
   clearTraffic()
   show('plan')
   $('plan-title').tabIndex = -1
@@ -837,7 +1298,28 @@ function currentJourney() {
   return state.plan ? state.plan.journey(state.selected, state.planTo.name) : state.journey
 }
 
-$('start').addEventListener('click', () => startGuidance(currentJourney()))
+$('start').addEventListener('click', () => {
+  if (state.trip) return startTrip(state.leg !== null ? { part: state.leg } : (state.resume ?? { part: 0 }))
+  startGuidance(currentJourney())
+})
+/** Follow a trip from `at.part` (and `at.stage`, or its first stage). The record is built now, from the options as chosen. */
+function startTrip(at) {
+  let record
+  try {
+    record = state.trip.core.record(tripNames(), state.trip.stays, 0)
+  } catch (e) {
+    return ($('routes-status').textContent = 'This trip could not be followed: ' + e.message)
+  }
+  return startGuidance(null, at.stage, { record, part: at.part })
+}
+/** A part's first stage: its first walk when it has one. */
+function openFirst(record, part) {
+  try {
+    return core.guidePart(record, part, 'firstWalk')
+  } catch {
+    return core.guidePart(record, part, 'road')
+  }
+}
 
 // The glyph slot: a glyph for the step's type, the off-route mark, or nothing.
 function setGlyph(type, roundaboutExit, away = false) {
@@ -913,9 +1395,8 @@ function setTrip(minutes, left, planned = false) {
   $('eta').replaceChildren(endsAbout(), element('b', { textContent: clock(Date.now() + minutes * 60000) }))
   $('left').textContent = planned ? duration(minutes) + ' · ' + distance(left) : duration(minutes) + ' · ' + distance(left) + ' left'
 }
-/** The time line names the end of this stage when another follows. */
-const endsAbout = () =>
-  state.info.stage === 'firstWalk' ? 'First walk ends about ' : state.info.next ? 'Road route ends about ' : 'Arrive about '
+/** The time line names where this stage ends: a walk, the road, a stop or the destination. */
+const endsAbout = () => timeLinePrefix(state.info)
 
 function wakeWarning() {
   if (state.wakeNoted) return
@@ -939,16 +1420,24 @@ function releaseScreen() {
   wake?.release?.().catch?.(() => {})
 }
 
-/** Follow `journey` from `stage`, or from its first stage: the first walk when it has one. */
-async function startGuidance(journey, stage) {
+/**
+ * Follow `journey` from `stage`, or from its first stage: the first walk when
+ * it has one. A trip with stops passes its record and the part to follow.
+ */
+async function startGuidance(journey, stage, trip) {
   if (!(await ask('follow'))) return ($('routes-status').textContent = 'Location not used. You can still read the directions below.')
   stopGuidance()
   state.journey = journey
-  state.session = core.guide(journey, stage ?? (journey.firstWalk ? 'firstWalk' : 'road'))
+  state.record = trip?.record ?? null
+  state.session = trip
+    ? stage
+      ? core.guidePart(trip.record, trip.part, stage)
+      : openFirst(trip.record, trip.part)
+    : core.guide(journey, stage ?? (journey.firstWalk ? 'firstWalk' : 'road'))
   state.info = state.session.info()
   // The road's own gap to the destination, kept through a new route, which ends at the road's end.
   state.stageGap = state.info.stage === 'road' ? (state.info.endGap ?? 0) : 0
-  state.nextStage = null
+  state.nextStep = null
   state.arrived = false
   state.paused = false
   show('guide')
@@ -963,6 +1452,7 @@ async function startGuidance(journey, stage) {
   $('reroute').hidden = true
   $('reroute').disabled = false
   $('next-stage').hidden = true
+  $('next-stage').removeAttribute('aria-describedby')
   guideStatus('Waiting for your position…', true)
   drawGuide(null)
   state.stopWatch = watchLocation(onFix, onLocationError)
@@ -1053,7 +1543,7 @@ function onLocationError(error) {
 function arrive() {
   stopLocation()
   releaseScreen()
-  const { next, endNote, stage, stages, rerouted, endGap } = state.info
+  const { next, endNote, stage, stages, rerouted, endGap, part, parts, nextPart, nextStage } = state.info
   // A stage that hands on to another: location stops, and the next starts on a tap.
   state.arrived = !next
   $('panel').classList.remove('away')
@@ -1082,15 +1572,19 @@ function arrive() {
   say(next ? endNote : 'You have arrived.')
   announce(next ? endNote : 'You have arrived.')
   if (next) {
-    state.nextStage = stages[stages.indexOf(stage) + 1]
+    // The core says where a stop leads; inside a part the next stage follows this one.
+    const atStop = nextPart !== undefined
+    state.nextStep = atStop ? { part: nextPart, stage: nextStage } : { part, stage: stages[stages.indexOf(stage) + 1] }
+    $('next-desc').textContent = atStop ? 'Starts leg ' + (nextPart + 1) + ' of ' + parts + ' and turns location on.' : ''
+    if (atStop) $('next-stage').setAttribute('aria-describedby', 'next-desc')
     $('next-stage').focus({ preventScroll: true })
   }
 }
 $('next-stage').addEventListener('click', () => {
-  if (!state.journey || !state.nextStage) return
-  const stage = state.nextStage
-  state.nextStage = null
-  startGuidance(state.journey, stage)
+  const step = state.nextStep
+  if (!step || (!state.journey && !state.record)) return
+  state.nextStep = null
+  startGuidance(state.journey, step.stage, state.record ? { record: state.record, part: step.part } : undefined)
 })
 
 function stopLocation() {
@@ -1101,7 +1595,7 @@ function stopLocation() {
 }
 
 function stopGuidance() {
-  state.nextStage = null
+  state.nextStep = null
   setLanes(null)
   stopLocation()
   releaseScreen()
@@ -1112,7 +1606,16 @@ function stopGuidance() {
 
 $('stop').addEventListener('click', async () => {
   const arrived = state.arrived
+  const { info, nextStep } = state
   stopGuidance()
+  if (state.trip) {
+    // Start resumes at the stage in progress, or at what Next would have opened; held in memory only.
+    state.resume = arrived ? null : (nextStep ?? { part: info.part, stage: info.stage })
+    show('routes')
+    renderTrip()
+    $('routes-status').textContent = arrived ? 'You arrived. Location is off.' : stoppedStatus(info, !!nextStep && info.nextPart !== undefined)
+    return
+  }
   if (state.plan) {
     show('routes')
     renderRoutes()
@@ -1156,7 +1659,7 @@ $('voice').addEventListener('click', async () => {
 $('reroute').addEventListener('click', async () => {
   const here = state.lastFix
   if (!here || !state.session) return
-  if (!(await ask('reroute', state.info.stages.length > 1))) return
+  if (!(await ask('reroute', state.info.stages.length > 1 || (state.info.parts ?? 1) > 1))) return
   if (!state.session || !state.lastFix) return
   // To this stage's planned end, by its own mode and with the same roads avoided.
   let req
@@ -1250,21 +1753,21 @@ async function refreshSaved() {
 async function openSaved() {
   const saved = await readJourney()
   if (!saved) return refreshSaved()
-  state.plan?.free()
-  state.plan = null
+  freePlans()
   clearTraffic()
+  singleRoutes()
+  $('save').hidden = true
   state.journey = saved.journey
   $('walks-section').hidden = true
   const guide = core.guide(saved.journey)
   const info = guide.info()
   guide.free()
   state.to = { name: info.name, lat: info.path.at(-1)[0], lon: info.path.at(-1)[1] }
-  $('routes-to').textContent = info.name
+  $('routes-title').textContent = 'Routes to ' + info.name
   $('routes-from').textContent = modeName[saved.journey.mode] + ' · saved route'
   $('routes-status').textContent = ''
   $('traffic-section').hidden = false
   $('check-traffic').hidden = true
-  $('save').hidden = true
   $('traffic-note').textContent = 'Saved route. Traffic reports are not stored with it.'
   $('route-list').replaceChildren(
     element(
@@ -1303,7 +1806,7 @@ $('forget-saved').addEventListener('click', async () => {
 let land = null
 async function drawHome() {
   land ??= fetch('./shared/land.json').then((r) => r.json()).catch(() => null)
-  drawMap($('canvas'), { land: await land, start: state.from, end: state.to })
+  drawMap($('canvas'), { land: await land, start: state.from, end: state.to, stops: state.stops.map((s) => s.place) })
 }
 
 // A turned screen is drawn again, so the map keeps its framing.
@@ -1315,6 +1818,7 @@ addEventListener('resize', () => {
     if (view === 'plan') drawHome()
     else if (view === 'guide' && state.info) drawGuide(state.lastOut)
     else if (view === 'routes' && state.plan) renderRoutes()
+    else if (view === 'routes' && state.trip) drawTripMap()
   }, 120)
 })
 

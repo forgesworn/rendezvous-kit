@@ -17,10 +17,13 @@ function thin(path, limit = 1500) {
 }
 
 /**
- * Draw routes, endpoints, reports and the current position.
- * Points are latitude first. Nothing drawn here leaves the device.
+ * Draw routes, endpoints, reports and the current position. A trip passes
+ * `legs` (each leg's chosen route, all drawn as the route) and numbered
+ * `stops`; a leg's own view may show a stop's marker at either end with
+ * `startStop` and `endStop`. Points are latitude first. Nothing drawn here
+ * leaves the device.
  */
-export function drawMap(svg, { land, routes = [], selected = 0, start, end, alerts = [], position, follow } = {}) {
+export function drawMap(svg, { land, routes = [], legs = [], stops = [], selected = 0, start, end, startStop, endStop, alerts = [], position, follow } = {}) {
   const width = Math.max(1, svg.clientWidth || 360)
   const height = Math.max(1, svg.clientHeight || 360)
   svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height)
@@ -39,8 +42,8 @@ export function drawMap(svg, { land, routes = [], selected = 0, start, end, aler
     extend(position.lat - dLat, position.lon - dLon)
     extend(position.lat + dLat, position.lon + dLon)
   } else {
-    for (const path of routes) for (const [lat, lon] of path) extend(lat, lon)
-    for (const p of [start, end]) if (p) extend(p.lat, p.lon)
+    for (const path of [...routes, ...legs]) for (const [lat, lon] of path) extend(lat, lon)
+    for (const p of [start, end, ...stops]) if (p) extend(p.lat, p.lon)
     if (box && box.north - box.south < 0.01 && box.east - box.west < 0.01) {
       extend(box.south - 0.005, box.west - 0.008)
       extend(box.north + 0.005, box.east + 0.008)
@@ -60,7 +63,7 @@ export function drawMap(svg, { land, routes = [], selected = 0, start, end, aler
   const line = (path) => thin(path).map(([lat, lon]) => x(lon).toFixed(1) + ',' + y(lat).toFixed(1)).join(' ')
 
   const layers = []
-  if (land && !routes.length) {
+  if (land && !routes.length && !legs.length) {
     for (const feature of land.features ?? []) {
       const polygons = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates
       for (const rings of polygons) {
@@ -78,14 +81,26 @@ export function drawMap(svg, { land, routes = [], selected = 0, start, end, aler
     layers.push(node('polyline', { points: line(routes[selected]), class: 'route-casing' }))
     layers.push(node('polyline', { points: line(routes[selected]), class: 'route-main' }))
   }
+  for (const path of legs) {
+    layers.push(node('polyline', { points: line(path), class: 'route-casing' }))
+    layers.push(node('polyline', { points: line(path), class: 'route-main' }))
+  }
   for (const a of alerts) {
     // Pin where the report meets the route, not at the middle of long works.
     const [lat, lon] = a.at ?? [a.lat, a.lon]
     const [px, py] = [x(lon), y(lat)]
     layers.push(node('path', { d: `M${px},${py - 11}L${px + 10},${py + 7}L${px - 10},${py + 7}Z`, class: 'alert-mark ' + a.kind }))
   }
-  if (start) layers.push(node('circle', { cx: x(start.lon), cy: y(start.lat), r: 7, class: 'start-mark' }))
-  if (end) layers.push(node('circle', { cx: x(end.lon), cy: y(end.lat), r: 9, class: 'end-mark' }))
+  // A stop is an accent disc with its number, ringed in the map's own colour.
+  const marker = (p, n) => {
+    layers.push(node('circle', { cx: x(p.lon), cy: y(p.lat), r: 11, class: 'stop-mark' }))
+    const text = node('text', { x: x(p.lon), y: y(p.lat), class: 'stop-num' })
+    text.textContent = String(n)
+    layers.push(text)
+  }
+  if (start) startStop ? marker(start, startStop) : layers.push(node('circle', { cx: x(start.lon), cy: y(start.lat), r: 7, class: 'start-mark' }))
+  if (end) endStop ? marker(end, endStop) : layers.push(node('circle', { cx: x(end.lon), cy: y(end.lat), r: 9, class: 'end-mark' }))
+  stops.forEach((p, i) => p && marker(p, i + 1))
   if (position) {
     layers.push(node('circle', { cx: x(position.lon), cy: y(position.lat), r: 16, class: 'position-halo' }))
     layers.push(node('circle', { cx: x(position.lon), cy: y(position.lat), r: 8, class: 'position' + (position.away ? ' away' : '') }))

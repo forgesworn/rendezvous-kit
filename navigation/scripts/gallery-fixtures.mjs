@@ -1,7 +1,7 @@
 // Fixture data for the native state galleries: real router responses and the
 // positions to feed the core for each guidance state. The gallery builds
 // every state by giving these to the core, never by setting text on a view.
-import { bayDrives, bayLanes, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const along = (path, from, to, step = 30) => {
@@ -9,6 +9,16 @@ const along = (path, from, to, step = 30) => {
   const out = []
   for (let m = from; m <= Math.min(to, track.lengthMetres); m += step) out.push(track.pointAt(m))
   return out
+}
+
+/**
+ * The two answers a router gives when a leg cannot be planned, as the status
+ * and JSON body the service passes on: no path between the points, and a
+ * point with no road near it.
+ */
+export const routerErrors = {
+  noPath: { status: 400, body: { error_code: 442, error: 'No path could be found for input', status_code: 400, status: 'Bad Request' } },
+  farFromRoad: { status: 400, body: { error_code: 171, error: 'No suitable edges near location', status_code: 400, status: 'Bad Request' } },
 }
 
 export function galleryFixtures() {
@@ -80,6 +90,9 @@ export function galleryFixtures() {
     },
     // The two shared traffic files, as they stood at `now`: Welsh reports a minute old and Scottish works four hours old.
     traffic: { now, wales: bulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) },
+    // A trip with two stops (Senedd, Harbour Road) back to the castle: each leg's request and the router's
+    // answers, with the walks checked on leg 1; stays are [20, 0]; `errors` answer a leg that cannot be planned.
+    stops: { ...bayStops(), stays: [20, 0], errors: routerErrors },
     metres,
   }
 }
