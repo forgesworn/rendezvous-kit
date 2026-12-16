@@ -3,7 +3,7 @@
 import { strict as assert } from 'node:assert'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const origin = new URL(server.site).origin
@@ -28,6 +28,7 @@ try {
       if (req.url().startsWith(url)) packets.push([req.url(), req.postData()])
     })
     page.setDefaultTimeout(60000)
+    await pair(page)
     await page.goto(link)
     await page.locator('#planner:not([inert])').waitFor()
     pages.push(page)

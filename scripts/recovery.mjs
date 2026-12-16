@@ -1,6 +1,6 @@
 // Simulated fixes, local voices and a private router fixture. No real coordinates leave this browser.
 import { strict as assert } from 'node:assert'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const base = server.site
@@ -133,7 +133,7 @@ try {
   const click = (id) => el(id).click()
   const consent = async (id, yes = true) => {
     await click(id)
-    assert.match(await el('disclosure').innerText(), /dl\.forgesworn\.dev/)
+    assert.match(await el('disclosure').innerText(), /127\.0\.0\.1.*your service/)
     await page.locator('#consent [value=' + (yes ? 'yes' : 'no') + ']').click()
     await el('consent').waitFor({ state: 'hidden' })
   }
@@ -147,6 +147,7 @@ try {
     await page.locator('#consent [value=yes]').click()
     await page.waitForFunction(() => window.fix != null)
   }
+  await pair(page)
   await page.goto(base + '#planner')
   await page.locator('#planner:not([inert])').waitFor()
   await page.evaluate(async () => {
@@ -207,13 +208,13 @@ try {
   assert.equal(await el('guide-reroute').isVisible(), false)
   await consent('guide-auto')
   await page.locator('#guide-auto[aria-pressed=true]').waitFor({ timeout: 4000 })
-  assert.match(await el('guide-label').innerText(), /ForgeSworn/i)
+  assert.match(await el('guide-label').innerText(), /Your service/i)
   await send(51.516, -0.13, 6, 5000)
   assert.equal(await count(), 0)
   await send(51.516, -0.13)
   await page.waitForFunction(() => window.sent.length === 1)
   const request = await page.evaluate(() => window.sent[0])
-  assert.equal(request.url, 'https://dl.forgesworn.dev/rendezvous/api/route')
+  assert.equal(request.url, server.site + 'rendezvous/api/route')
   assert.equal(request.credentials, 'omit')
   assert.equal(request.redirect, 'error')
   assert.equal(request.cache, 'no-store')
@@ -316,8 +317,8 @@ try {
   await click('guide-close')
   await page.waitForFunction(() => !document.querySelector('#guide-map').childElementCount)
   // A restored drive retains the filters for each explicit or automatic reroute.
-  await page.evaluate(async () => {
-    document.querySelector('#valhalla').value = 'https://dl.forgesworn.dev/rendezvous/api'
+  await page.evaluate(async (api) => {
+    document.querySelector('#valhalla').value = api
     const { openJourney } = await import('./journey.js')
     const { packJourney, unpackJourney } = await import('./route-map.js')
     const { journey } = await unpackJourney(
@@ -340,7 +341,7 @@ try {
       }),
     )
     openJourney(journey)
-  })
+  }, server.site + 'rendezvous/api')
   await start()
   await send(51.516, -0.13, 6, 5000)
   await send(51.516, -0.13)

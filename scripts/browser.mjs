@@ -1,8 +1,8 @@
 // Pass the optional Playwright module path or use a locally installed copy.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
+const server = await startPreview()
 let browser
 try {
   browser = await chromium.launch()
@@ -20,7 +20,8 @@ try {
       offsite.push(route.request().url())
       return route.fulfill({ status: 204 })
     })
-    await page.goto(process.env.SITE_URL || server.site)
+    await pair(page)
+    await page.goto(server.site)
     const el = (s) => page.locator(s)
     const slider = async (id, value) =>
       el('#' + id).evaluate((e, v) => {
@@ -89,6 +90,7 @@ try {
     const group = JSON.parse(new URLSearchParams(new URL(link).hash.slice(1)).get('group'))
     assert.ok(group.every(([hash]) => hash.length <= 6))
     offsite.length = 0
+    await pair(page)
     await page.goto(link)
     await page.reload()
     await el('#planner:not([inert])').waitFor()

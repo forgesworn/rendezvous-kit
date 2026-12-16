@@ -1,8 +1,8 @@
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import assert from 'node:assert/strict'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const site = process.env.SITE_URL || server.site
+const server = await startPreview()
+const site = server.site
 let browser
 try {
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
@@ -15,7 +15,7 @@ try {
   const errors = [],
     contacts = []
   context.on('request', (r) => {
-    if (/^http/.test(r.url()) && !r.url().startsWith(site)) contacts.push(r.url())
+    if (/^http/.test(r.url()) && !(r.url().startsWith(site) && !r.url().startsWith(site + 'rendezvous/'))) contacts.push(r.url())
   })
   p.on('pageerror', (e) => {
     console.log(e)
@@ -78,7 +78,7 @@ try {
   await p.waitForFunction(
     () => document.querySelector('#desk.night.has-vector #basemap[data-ready]') !== null,
   )
-  await p.locator('.close').click()
+  await p.locator('#options .close').click()
   await el('desk').evaluate((e) => e.scrollIntoView())
   await shot('night')
   await click('manual')

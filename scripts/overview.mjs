@@ -1,4 +1,4 @@
-// Rebuild a fixed, view-independent file from our regional Protomaps archive.
+// Rebuild a fixed, view-independent file from a regional Protomaps archive, read from your own service.
 import { writeFile, readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import { VectorTile } from '@mapbox/vector-tile'
@@ -38,7 +38,10 @@ async function build() {
     const cache = process.env.TILE_CACHE && process.env.TILE_CACHE + '/' + key.replaceAll('/', '-') + '.mvt'
     if (cache) bytes = await readFile(cache).catch(() => null)
     if (!bytes) {
-      const response = await fetch('https://dl.forgesworn.dev/rendezvous/tiles/islands/' + key + '.mvt', {
+      // Your own service: SERVICE_URL such as https://nav.example.org/rendezvous/ and SERVICE_KEY.
+      if (!process.env.SERVICE_URL || !process.env.SERVICE_KEY) throw Error('Set SERVICE_URL and SERVICE_KEY, or TILE_CACHE with the tiles')
+      const response = await fetch(process.env.SERVICE_URL + 'tiles/islands/' + key + '.mvt', {
+        headers: { Authorization: 'Bearer ' + process.env.SERVICE_KEY },
         redirect: 'error',
         signal: AbortSignal.timeout(20000),
       })

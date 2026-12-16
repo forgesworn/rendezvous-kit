@@ -1,9 +1,9 @@
 // Simulate a restored journey and fixes. Never send a route or search string.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const base = process.env.SITE_URL || server.site
+const server = await startPreview()
+const base = server.site
 const browser = await chromium.launch()
 try {
   for (const [width, height] of [
@@ -54,6 +54,7 @@ try {
       if (process.env.CAPTURE)
         await page.screenshot({ path: process.env.CAPTURE + '/' + name + width + '.png' })
     }
+    await pair(page)
     await page.goto(base + '#planner')
     await page.locator('#planner:not([inert])').waitFor()
     await page.evaluate(async () => {

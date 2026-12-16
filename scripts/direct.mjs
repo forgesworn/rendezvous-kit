@@ -1,10 +1,10 @@
 // Public landmarks only. Never send browser location or real user input.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const site = process.env.SITE_URL || server.site
+const server = await startPreview()
+const site = server.site
 let browser
 try {
   browser = await chromium.launch()
@@ -25,7 +25,7 @@ try {
     page.on('request', (r) => {
       if (!r.url().startsWith('http')) return
       if (/(venues|landmarks)\.json\.gz$/.test(r.url())) packs.push(r.url())
-      if (!r.url().startsWith(site) || /\/(api|postal|tiles)\//.test(r.url())) contacts.push(r)
+      if (!(r.url().startsWith(site) && !r.url().startsWith(site + 'rendezvous/')) || /\/(api|postal|tiles)\//.test(r.url())) contacts.push(r)
     })
     const el = (id) => page.locator('#' + id)
     const click = (id) => el(id).click()
@@ -34,6 +34,7 @@ try {
         await page.screenshot({ path: process.env.CAPTURE + '/' + name + width + '.png' })
     }
     const consent = async (allow) => page.locator('#consent [value=' + (allow ? 'yes' : 'no') + ']').click()
+    await pair(page)
     await page.goto(site + '#route')
     await el('solo').waitFor()
     await click('custom')
@@ -92,7 +93,7 @@ try {
     )
     if (server || width === 1280) {
       if (server)
-        await page.route('https://dl.forgesworn.dev/rendezvous/api/route', (r) => {
+        await page.route(server.site + 'rendezvous/api/route', (r) => {
           const body = r.request().postDataJSON()
           const [a, b] = body.locations
           const seconds = { pedestrian: 1020, auto: 405, bicycle: 512 }[body.costing]
@@ -161,7 +162,7 @@ try {
       assert.equal(contacts.length, 3)
       const modes = []
       for (const req of contacts) {
-        assert.equal(req.url(), 'https://dl.forgesworn.dev/rendezvous/api/route')
+        assert.equal(req.url(), server.site + 'rendezvous/api/route')
         const data = req.postDataJSON()
         assert.equal(data.alternates, 2)
         assert.deepEqual(data.locations, [

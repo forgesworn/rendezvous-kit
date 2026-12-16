@@ -1,9 +1,9 @@
 // Observe text actually painted from the shared local overview and a local PMTiles file.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const site = process.env.SITE_URL || server.site
+const server = await startPreview()
+const site = server.site
 let browser
 try {
   browser = await chromium.launch()
@@ -17,7 +17,7 @@ try {
       errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('request', (r) => {
-      if (r.url().startsWith('http') && (!r.url().startsWith(site) || /\/(api|tiles|postal)\//.test(r.url())))
+      if (r.url().startsWith('http') && (!(r.url().startsWith(site) && !r.url().startsWith(site + 'rendezvous/')) || /\/(api|tiles|postal)\//.test(r.url())))
         outside.push(r.url())
     })
     await page.addInitScript(() => {
@@ -43,6 +43,7 @@ try {
         return paint.call(this, text, ...rest)
       }
     })
+    await pair(page)
     await page.goto(site + '#planner')
     await page.locator('#planner:not([inert])').waitFor()
     const shot = async (id) => {

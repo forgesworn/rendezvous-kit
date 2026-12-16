@@ -1,12 +1,12 @@
 // Synthetic venue and route replies stay inside this browser.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const site = server.site
-const endpoint = 'https://dl.forgesworn.dev/rendezvous/api/route'
+const endpoint = server.site + 'rendezvous/api/route'
 let browser
 try {
   browser = await chromium.launch()
@@ -53,7 +53,7 @@ try {
           ],
         })
       }
-      if (url.startsWith(site) || url.startsWith('blob:' + site)) return r.continue()
+      if ((url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) || url.startsWith('blob:' + site)) return r.continue()
       contacts.push(url)
       if (url !== endpoint) return r.abort()
       const body = r.request().postDataJSON()
@@ -91,6 +91,7 @@ try {
         .first()
         .click()
     }
+    await pair(page)
     await page.goto(site + '#route')
     await el('solo').waitFor()
     await find('from', 'River Glass Hall')

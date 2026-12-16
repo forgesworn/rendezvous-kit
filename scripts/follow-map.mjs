@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { encodeLine } from './route-fixture.mjs'
 import { tilePlan } from '../docs/route-map.js'
-import { home } from '../docs/places.js'
 
 // Exercise the real location and reroute controls. The only approved tiles
 // are those of the fixed route, even if the device moves during consent.
+import { pair } from './preview.mjs'
 export async function checkFollowing(browser, site, street, viewport) {
   const page = await browser.newPage({ viewport, reducedMotion: 'reduce' })
   const calls = [],
@@ -19,6 +19,7 @@ export async function checkFollowing(browser, site, street, viewport) {
   ]
   const steps = ['Start', 'Right', 'Arrive'].map((text, index) => ({ text, index, minutes: 1 }))
   const journey = { version: 1, mode: 'drive', name: 'Park', path, steps }
+  const home = site + 'rendezvous/'
   const prefix = home + 'tiles/islands/'
   const keys = (p) => tilePlan({ path: p, steps }).keys.map((k) => prefix + k + '.mvt')
   const planned = keys(path)
@@ -63,7 +64,7 @@ export async function checkFollowing(browser, site, street, viewport) {
   await page.route('**/*', async (r) => {
     const req = r.request(),
       url = req.url()
-    if (url.startsWith(site) || url.startsWith('blob:' + site)) return r.continue()
+    if ((url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) || url.startsWith('blob:' + site)) return r.continue()
     if (req.headers().referer || req.headers().cookie) errors.push('Unexpected headers')
     if (url === home + 'api/route') {
       const [a, b] = req.postDataJSON().locations
@@ -98,6 +99,7 @@ export async function checkFollowing(browser, site, street, viewport) {
       .catch(() => {})
   })
   try {
+    await pair(page)
     await page.goto(site + '#route')
     await page.evaluate(async (plan) => (await import('./journey.js')).openJourney(plan), journey)
     await start()
@@ -127,7 +129,7 @@ export async function checkFollowing(browser, site, street, viewport) {
       const sending = page.waitForRequest((r) => r.url().startsWith(prefix))
       await consent()
       await sending
-      assert.match(await el('guide-label').innerText(), /ForgeSworn/i)
+      assert.match(await el('guide-label').innerText(), /Your service/i)
       await reroute(51.56)
       unblock()
       block = null

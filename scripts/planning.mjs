@@ -1,9 +1,9 @@
 // Regression checks for the complete planner surface, using local fixtures.
 import { strict as assert } from 'node:assert'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const base = process.env.SITE_URL || server.site
+const server = await startPreview()
+const base = server.site
 let browser
 try {
   browser = await chromium.launch()
@@ -27,6 +27,7 @@ try {
     page.setDefaultTimeout(12000)
     const el = (id) => page.locator('#' + id)
     const click = (id) => el(id).click()
+    await pair(page)
     await page.goto(base + '#planner')
     await page.locator('#planner:not([inert])').waitFor()
     await el('where').fill('London')
@@ -117,7 +118,7 @@ try {
 async function roadChoices(page, el, click) {
   const sent = []
   let failure = 0
-  await page.route('https://dl.forgesworn.dev/rendezvous/api/**', (route) => {
+  await page.route(server.site + 'rendezvous/api/**', (route) => {
     const req = route.request()
     if (!req.url().endsWith('sources_to_targets')) return route.fulfill({ status: 422 })
     const { targets, sources } = req.postDataJSON()
