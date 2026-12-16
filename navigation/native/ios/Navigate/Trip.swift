@@ -92,6 +92,8 @@ struct OpenedTrip {
 final class Traffic {
     let held: [ReportSource: Held]
     var judged: Judged?
+    /// A trip's reports, one judgement for each leg by its own plan.
+    var legs: [Judged] = []
     init(_ held: [ReportSource: Held]) { self.held = held }
 }
 
@@ -310,7 +312,8 @@ final class Trip {
     /// Download the two shared files, each on its own so one failing never hides the other, then match them
     /// to the routes on this device. Called only after consent; nothing about the routes is sent.
     func checkTraffic() {
-        guard let asked = plan else { return }
+        // A trip's check is one for all its legs; the two files are fetched once and nothing is sent about any leg.
+        guard let asked: AnyObject = itinerary ?? plan else { return }
         trafficRound += 1
         let round = trafficRound
         rejudge?.cancel()
@@ -327,7 +330,7 @@ final class Trip {
                 return out
             }.value
             // Answers for routes that have gone, or a newer check, are dropped.
-            guard round == trafficRound, plan === asked else { return }
+            guard round == trafficRound, (itinerary ?? plan) === asked else { return }
             var held: [ReportSource: Held] = [:]
             for (source, result) in zip(reportSources, got) {
                 switch result {
@@ -343,12 +346,20 @@ final class Trip {
 
     /// Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download.
     func judgeTraffic() {
-        guard let held = traffic, let plan else { return }
+        guard let held = traffic else { return }
         rejudge?.cancel()
         rejudge = nil
         let at = now()
-        let judged = judge(plan, held.held, count: summary.count, now: at)
-        held.judged = judged
+        let judged: Judged
+        if let itinerary {
+            held.legs = judgeUnits(itinerary.legs.map { ($0.plan, $0.summary.count) }, held.held, now: at, subject: "this trip")
+            guard let first = held.legs.first else { return }
+            judged = first
+        } else {
+            guard let plan else { return }
+            judged = judge(plan, held.held, count: summary.count, now: at)
+            held.judged = judged
+        }
         trafficNote = judged.note
         if judged.due.isFinite, pinned == nil {
             let item = DispatchWorkItem { [weak self] in self?.judgeTraffic() }

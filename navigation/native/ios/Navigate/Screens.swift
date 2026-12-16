@@ -261,8 +261,6 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             center.addObserver(forName: Trip.savedChanged, object: trip, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 renderSaved()
-                // Offline at launch, with a saved route: say so, unless something else is being said.
-                if trip.saved != nil, trip.offline, statusLine.text?.isEmpty ?? true { statusLine.text = "You are offline. Your saved route works; a new route needs a connection." }
             },
             center.addObserver(forName: Trip.expired, object: trip, queue: .main) { [weak self] _ in
                 // A long absence may have dropped a location start.
@@ -307,7 +305,14 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         delete.accessibilityIdentifier = "delete-saved"
         let actions = UIStackView(arrangedSubviews: [open, UIView(), delete])
         actions.alignment = .center
-        let content = stack([label(saved.name, bold: true), label(saved.isTrip ? "\(modeName) · \(saved.stops) \(saved.stops == 1 ? "stop" : "stops") · saved \(savedDate(saved.savedAt))" : "\(modeName) · saved \(savedDate(saved.savedAt))", style: .subheadline, quiet: true), actions], spacing: 4)
+        var lines = [label(saved.name, bold: true), label(saved.isTrip ? "\(modeName) · \(saved.stops) \(saved.stops == 1 ? "stop" : "stops") · saved \(savedDate(saved.savedAt))" : "\(modeName) · saved \(savedDate(saved.savedAt))", style: .subheadline, quiet: true)]
+        // Offline at launch the card is at the top and says so itself, so the line is on screen without scrolling.
+        if trip.offline {
+            let offline = label("You are offline. Your saved \(saved.isTrip ? "trip" : "route") works; a new route needs a connection.", style: .subheadline)
+            offline.accessibilityIdentifier = "offline-line"
+            lines.append(offline)
+        }
+        let content = stack(lines + [actions], spacing: 4)
         content.translatesAutoresizingMaskIntoConstraints = false
         let card = UIView()
         card.backgroundColor = .secondarySystemBackground
@@ -345,12 +350,12 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     /// Delete asks first, and only then removes the file.
     func confirmDelete() {
         guard let saved = trip.saved else { return }
-        let alert = UIAlertController(title: "Delete the saved route?", message: saved.isTrip ? "The trip to \(saved.name), with its \(saved.stops) \(saved.stops == 1 ? "stop" : "stops"), is removed from this device." : "The route to \(saved.name) is removed from this device.", preferredStyle: .alert)
+        let alert = UIAlertController(title: saved.isTrip ? "Delete the saved trip?" : "Delete the saved route?", message: saved.isTrip ? "The trip to \(saved.name), with its \(saved.stops) \(saved.stops == 1 ? "stop" : "stops"), is removed from this device." : "The route to \(saved.name) is removed from this device.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [unowned self] _ in
             try? Saved.forget()
             trip.refreshSaved()
-            statusLine.text = "Saved route deleted from this device."
+            statusLine.text = saved.isTrip ? "Saved trip deleted from this device." : "Saved route deleted from this device."
         })
         present(alert, animated: true)
     }
@@ -1147,7 +1152,7 @@ protocol GuideReturn: AnyObject {
 /// One leg of a trip as a row: the stop's number, its name and time, the core's notes and warnings, and the
 /// choice. The whole row is one button that opens the leg, so VoiceOver reads it as one thing.
 final class LegCard: UIControl {
-    init(badge: Int?, words: LegWords, stacked: Bool) {
+    init(badge: Int?, words: LegWords, stacked: Bool, kind: String? = nil) {
         super.init(frame: .zero)
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
@@ -1165,7 +1170,8 @@ final class LegCard: UIControl {
         for line in words.lines { lines.append(label(line, style: .subheadline, quiet: true)) }
         if !words.chips.isEmpty {
             let chips = ChipFlow()
-            for chip in words.chips { chips.addSubview(RouteCard.chip(chip, filled: false)) }
+            // The traffic chip is last, as on a route card, with its mark when there is a report.
+            for (i, chip) in words.chips.enumerated() { chips.addSubview(RouteCard.chip(chip, filled: false, kind: words.traffic && i == words.chips.count - 1 ? kind : nil)) }
             lines.append(chips)
         }
         let choice = label(words.choice, style: .subheadline)
@@ -1221,9 +1227,16 @@ final class TripController: UIViewController, GuideReturn {
     private let ferryNote = label("", style: .subheadline, quiet: true)
     private let legList = stack(spacing: 12)
     private let savedNote = label("Saved trip. Traffic reports are not stored with it.", style: .subheadline, quiet: true)
+    /// Traffic for the whole trip, on a car trip: one check, the two shared files, each leg judged by its own plan.
+    private let trafficBox = stack(spacing: 4)
+    private let trafficHeading = label("Traffic", style: .headline)
+    private var trafficButton: UIButton!
+    private let trafficNote = label("", style: .subheadline, quiet: true)
+    private var observer: NSObjectProtocol?
     private let map = RouteMapView()
     private let scroll = UIScrollView()
     private let bar = UIView()
+    private var actions: ActionPlacement!
     private var startButton: UIButton!
     private var saveButton: UIButton!
     private var cards: [LegCard] = []
@@ -1240,6 +1253,8 @@ final class TripController: UIViewController, GuideReturn {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
     private var saved: Bool { trip.openedTrip != nil }
     private var legCount: Int { trip.itinerary?.legs.count ?? trip.openedTrip?.names.count ?? 0 }
@@ -1265,10 +1280,18 @@ final class TripController: UIViewController, GuideReturn {
         totals.isAccessibilityElement = true
         totals.accessibilityIdentifier = "trip-totals"
         let attribution = label("Routes © OpenStreetMap contributors", style: .footnote, quiet: true)
-        let content = stack([heading, supporting, statusLine, totals, staysNote, ferryNote, legList, savedNote, attribution], spacing: 8)
+        trafficHeading.accessibilityTraits = .header
+        trafficButton = plainButton("Check traffic reports") { [unowned self] in checkTraffic() }
+        trafficButton.accessibilityIdentifier = "check-traffic"
+        trafficNote.accessibilityIdentifier = "traffic-note"
+        for view in [trafficHeading, trafficButton!, trafficNote] { trafficBox.addArrangedSubview(view) }
+        trafficBox.isHidden = saved || trip.itinerary?.mode != "drive"
+        observer = NotificationCenter.default.addObserver(forName: Trip.trafficChanged, object: trip, queue: .main) { [weak self] _ in self?.render() }
+        let content = stack([heading, supporting, statusLine, totals, staysNote, ferryNote, legList, trafficBox, savedNote, attribution], spacing: 8)
+        content.setCustomSpacing(16, after: legList)
         content.setCustomSpacing(12, after: statusLine)
         content.setCustomSpacing(16, after: ferryNote)
-        content.setCustomSpacing(24, after: legList)
+        content.setCustomSpacing(24, after: trafficBox)
         savedNote.isHidden = !saved
         statusLine.accessibilityIdentifier = "trip-status"
         startButton = primaryButton("Start") { [unowned self] in start() }
@@ -1314,10 +1337,12 @@ final class TripController: UIViewController, GuideReturn {
             content.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
             divider.topAnchor.constraint(equalTo: bar.topAnchor), divider.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: bar.trailingAnchor), divider.heightAnchor.constraint(equalToConstant: 1),
-            buttons.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
-            buttons.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
-            buttons.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
+        let pinnedButtons = [buttons.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+                             buttons.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+                             buttons.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12)]
+        NSLayoutConstraint.activate(pinnedButtons)
+        actions = ActionPlacement(bar: bar, buttons: buttons, column: content, scroll: scroll, pinned: pinnedButtons)
         let modeName = ["drive": "Car", "cycle": "Bike", "walk": "On foot"][trip.planMode] ?? ""
         if let it = trip.itinerary {
             heading.text = "Trip to \(it.to.name)"
@@ -1345,10 +1370,10 @@ final class TripController: UIViewController, GuideReturn {
         if isViewLoaded { render() }
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
         // Going back to the plan ends this trip; a leg or guidance covering it does not.
-        if isMovingFromParent { trip.closePlan() }
+        if parent == nil { trip.closePlan() }
     }
 
     func stopped(_ message: String) {
@@ -1379,14 +1404,26 @@ final class TripController: UIViewController, GuideReturn {
         // At large text the time sits over the distance.
         totals.axis = big ? .vertical : .horizontal
         totals.alignment = big ? .leading : .firstBaseline
+        actions.update(in: view)
     }
 
     /// The totals, the legs and the map, from the core's summary of the options as chosen.
     private func render() {
         let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let words: TripWords
+        var tags: [String?] = []
+        var kinds: [String?] = []
         if let it = trip.itinerary {
-            words = describeTrip(it.summary(), names: it.names, choices: it.legs.map { $0.summary.count }, selected: it.legs.map(\.selected))
+            // Each leg's traffic chip is for the option chosen in it, from the reports as judged by its own plan.
+            let now = trip.now()
+            let judged = trip.traffic?.legs ?? []
+            for (k, leg) in it.legs.enumerated() {
+                let one = k < judged.count ? judged[k] : nil
+                let reports = one.flatMap { leg.selected < $0.routes.count ? $0.routes[leg.selected] : nil } ?? []
+                kinds.append(reports.first?["kind"] as? String)
+                tags.append(one.flatMap { leg.selected < $0.cover.count ? reportTag(reports, $0.cover[leg.selected], now: now) : nil })
+            }
+            words = describeTrip(it.summary(), names: it.names, choices: it.legs.map { $0.summary.count }, selected: it.legs.map(\.selected), traffic: tags)
             let paths = it.legs.map { leg in (leg.summary[min(leg.selected, leg.summary.count - 1)]["path"] as? [[Double]] ?? []).map { ($0[0], $0[1]) } }
             map.data = MapData(start: (it.from.lat, it.from.lon), end: (it.to.lat, it.to.lon), legs: paths, stops: it.stops.map { ($0.lat, $0.lon) })
         } else if let opened = trip.openedTrip {
@@ -1405,13 +1442,23 @@ final class TripController: UIViewController, GuideReturn {
         cards = []
         let last = words.legs.count - 1
         for (k, leg) in words.legs.enumerated() {
-            let card = LegCard(badge: k == last ? nil : k + 1, words: leg, stacked: big)
+            let card = LegCard(badge: k == last ? nil : k + 1, words: leg, stacked: big, kind: k < kinds.count ? kinds[k] : nil)
             card.accessibilityIdentifier = "leg-\(k + 1)"
             card.addAction(UIAction { [unowned self] _ in openLeg(k) }, for: .touchUpInside)
             legList.addArrangedSubview(card)
             cards.append(card)
         }
         startButton.configuration?.title = startLabel(resume: trip.resume?.part, legs: words.legs.count)
+        trafficButton.isEnabled = !trip.trafficBusy
+        trafficButton.configuration?.title = trip.traffic != nil ? "Check again" : "Check traffic reports"
+        trafficNote.text = trip.trafficNote
+    }
+
+    /// Check the traffic reports once for the whole trip: asked once a visit, and nothing is requested before the answer.
+    private func checkTraffic() {
+        ask(trip, "traffic", refused: { [weak self] in self?.trip.noteTraffic("Not checked. Routes are compared without reports.") }) { [unowned self] in
+            trip.checkTraffic()
+        }
     }
 
     private func openLeg(_ k: Int) {
@@ -1590,16 +1637,22 @@ final class RouteCard: UIControl {
         accessibilityLabel = tag.map { spoken + ", " + $0 } ?? spoken
     }
 
-    static func chip(_ text: String, filled: Bool) -> UIView {
+    static func chip(_ text: String, filled: Bool, kind: String? = nil) -> UIView {
         let l = label(text, style: .subheadline)
+        let inner: UIView = kind.map { kind in
+            let row = UIStackView(arrangedSubviews: [ReportMark(kind: kind, size: 12), l])
+            row.spacing = 6
+            row.alignment = .center
+            return row
+        } ?? l
         let box = UIView()
         box.layer.cornerRadius = 12
         if filled { box.backgroundColor = .systemBackground } else { box.layer.borderWidth = 1; box.layer.borderColor = Palette.outline.cgColor }
-        l.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(l)
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
         NSLayoutConstraint.activate([
-            l.topAnchor.constraint(equalTo: box.topAnchor, constant: 3), l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -3),
-            l.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10), l.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 3), inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -3),
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10), inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
         ])
         return box
     }
@@ -1631,6 +1684,7 @@ final class RoutesController: UIViewController, GuideReturn {
     private let map = RouteMapView()
     private let scroll = UIScrollView()
     private let bar = UIView()
+    private var actions: ActionPlacement!
     private var saveButton: UIButton!
     /// Traffic: a heading, the check button, the note, and the chosen route's reports.
     private let trafficBox = stack(spacing: 4)
@@ -1762,10 +1816,12 @@ final class RoutesController: UIViewController, GuideReturn {
             content.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
             divider.topAnchor.constraint(equalTo: bar.topAnchor), divider.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: bar.trailingAnchor), divider.heightAnchor.constraint(equalToConstant: 1),
-            buttons.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
-            buttons.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
-            buttons.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
+        let pinnedButtons = [buttons.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12), buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+                             buttons.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+                             buttons.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor, constant: -12)]
+        NSLayoutConstraint.activate(pinnedButtons)
+        actions = ActionPlacement(bar: bar, buttons: buttons, column: content, scroll: scroll, pinned: pinnedButtons)
         let modeName = ["drive": "Car", "cycle": "Bike", "walk": "On foot"][trip.planMode] ?? ""
         if let leg {
             heading.text = "Leg \(leg + 1) of \(legCount)"
@@ -1808,6 +1864,7 @@ final class RoutesController: UIViewController, GuideReturn {
         } else {
             map.isHidden = false
         }
+        actions.update(in: view)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -2023,17 +2080,22 @@ final class RoutesController: UIViewController, GuideReturn {
 
     /// The Traffic section, the cards' traffic tags, the chosen route's reports and their pins. A saved route says its reports are not kept.
     private func updateTraffic() {
-        // Traffic reports are not checked for a trip's legs.
-        if leg != nil { trafficBox.isHidden = true; return }
         let saved = trip.opened != nil
-        trafficBox.isHidden = !(saved || trip.planMode == "drive")
-        trafficHeading.isHidden = saved
-        trafficButton.isHidden = saved
+        // A trip's check is made on the trip screen; a leg lists the reports on it, once they have been checked.
+        if leg != nil {
+            trafficBox.isHidden = trip.traffic == nil
+            trafficHeading.text = "Reports on this leg"
+            trafficButton.isHidden = true
+        } else {
+            trafficBox.isHidden = !(saved || trip.planMode == "drive")
+            trafficHeading.isHidden = saved
+            trafficButton.isHidden = saved
+        }
         trafficButton.isEnabled = !trip.trafficBusy
         trafficButton.configuration?.title = trip.traffic != nil ? "Check again" : "Check traffic reports"
         trafficNote.text = saved ? "Saved route. Traffic reports are not stored with it." : trip.trafficNote
         let now = trip.now()
-        let judged = trip.traffic?.judged
+        let judged = leg.flatMap { k in trip.traffic.flatMap { $0.legs.indices.contains(k) ? $0.legs[k] : nil } } ?? trip.traffic?.judged
         if !saved {
             for (i, card) in cards.enumerated() {
                 let reports = judged.flatMap { i < $0.routes.count ? $0.routes[i] : nil } ?? []
@@ -2062,6 +2124,12 @@ final class RoutesController: UIViewController, GuideReturn {
     }
 
     #if DEBUG
+    /// Gallery: show the Traffic section, where a leg lists its reports.
+    func galleryShowTraffic() {
+        view.layoutIfNeeded()
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, min(trafficBox.frame.minY - 16, scroll.contentSize.height - scroll.bounds.height))), animated: false)
+    }
+
     /// Gallery: show the Walking section.
     func galleryShowWalks() {
         view.layoutIfNeeded()
@@ -2237,7 +2305,8 @@ final class GuideController: UIViewController {
         then.font = font(.body, base: s.then, cap: 99, bold: false)
         lanesWhen.font = font(.body, base: s.then, cap: 99, bold: false)
         lanesChoice.font = font(.body, base: s.then, cap: 99)
-        banner.font = font(.body, base: s.then, cap: 99, bold: false)
+        // A notice, not the instruction: it scales with the text but stays small enough to leave the instruction in view.
+        banner.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 17), maximumPointSize: 30)
         remaining.font = font(.body, base: s.then, cap: 99, bold: false)
         arrival.font = font(.body, base: s.then, cap: 99, bold: false)
         finish.font = font(.body, base: s.then, cap: 99, bold: false)
@@ -2422,7 +2491,7 @@ final class GuideController: UIViewController {
             bannerBox.leadingAnchor.constraint(greaterThanOrEqualTo: map.leadingAnchor, constant: 16), bannerBox.trailingAnchor.constraint(lessThanOrEqualTo: map.trailingAnchor, constant: -16),
         ]
         bannerInFlow = [
-            bannerBox.topAnchor.constraint(equalTo: bannerHolder.topAnchor, constant: 12), bannerBox.bottomAnchor.constraint(equalTo: bannerHolder.bottomAnchor),
+            bannerTop, bannerBox.bottomAnchor.constraint(equalTo: bannerHolder.bottomAnchor, constant: -12),
             bannerBox.leadingAnchor.constraint(equalTo: bannerHolder.leadingAnchor, constant: 16), bannerBox.trailingAnchor.constraint(equalTo: bannerHolder.trailingAnchor, constant: -16),
         ]
         bannerHolder.isHidden = true
@@ -2529,8 +2598,10 @@ final class GuideController: UIViewController {
     }
 
     private var tripStack: UIStackView!
+    /// In the scrolling column the banner leads it, so it clears the status bar itself.
+    private lazy var bannerTop = bannerBox.topAnchor.constraint(equalTo: bannerHolder.topAnchor, constant: 12)
 
-    /// At accessibility sizes the panel, any banner and the arrival time scroll together, and only
+    /// At accessibility sizes any banner, the panel and the arrival time scroll together, and only
     /// Voice and Stop are pinned, so Stop stays in view and nothing is squeezed. Otherwise the banner
     /// floats over the map and the arrival time sits under it.
     private func arrange(big: Bool) {
@@ -2545,7 +2616,8 @@ final class GuideController: UIViewController {
             bannerBox.translatesAutoresizingMaskIntoConstraints = false
             bannerHolder.addSubview(bannerBox)
             NSLayoutConstraint.activate(bannerInFlow)
-            flow.addArrangedSubview(bannerHolder)
+            // The banner leads the scrolling column: under a panel that fills the screen at this size it would sit below the fold, cut off.
+            flow.insertArrangedSubview(bannerHolder, at: 0)
             flow.addArrangedSubview(info)
         } else {
             flow.removeArrangedSubview(bannerHolder)
@@ -2573,6 +2645,7 @@ final class GuideController: UIViewController {
         let next: Shape = (size.width > size.height) ? .columns : .single
         let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         if big != bigFlow { arrange(big: big) }
+        bannerTop.constant = 12 + view.safeAreaInsets.top
         setFonts(sizes(size))
         // At accessibility sizes in portrait the glyph stacks above the distance, so the text has the full width.
         // At accessibility sizes Voice sits above a full-width Stop, so neither is squeezed.
@@ -2639,9 +2712,12 @@ final class GuideController: UIViewController {
     }
 
     private func showBanner(_ text: String) {
-        banner.text = text
-        bannerBox.isHidden = text.isEmpty
-        bannerHolder.isHidden = text.isEmpty
+        // At large text the new-route button below says "Finding a new route…" itself, so the banner would only
+        // push the instruction out of view.
+        let shown = bigFlow && text == "Finding a new route…" ? "" : text
+        banner.text = shown
+        bannerBox.isHidden = shown.isEmpty
+        bannerHolder.isHidden = shown.isEmpty
     }
 
     private func setThen(_ step: Int, _ next: [String: Any]?) {

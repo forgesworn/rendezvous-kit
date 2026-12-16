@@ -114,4 +114,6 @@ let after = describeTrip(chosen, names: ["Senedd", "Harbour Road", "Cardiff Cast
 check(after.distance == "7.1 km" && after.legs[1].detail == "1.2 km" && after.legs[1].choice == "Route 2 of 2 · Change" && after.time == "40 min", "a changed option updates the row and the totals")
 let chip = describeTrip(bayTrip, names: ["a", "b", "c"], choices: [1, 1, 1], selected: [0, 0, 0], traffic: [nil, "1 report nearby", nil])
 check(chip.legs[1].chips == ["1 report nearby"] && chip.legs[1].time == words.legs[1].time && chip.time == words.time, "a traffic chip is added last and changes no figure")
+check(chip.legs.map(\.traffic) == [false, true, false] && words.legs.allSatisfy { !$0.traffic }, "only the leg with a traffic chip says its last chip is traffic")
+check(chip.legs[1].label.hasSuffix("1 report nearby. Directions."), "the traffic chip is spoken in the leg's name")
 print("iOS UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes, trips with stops (reverse, move, problems, counts, statuses, time lines, totals, leg words)")

@@ -30,7 +30,7 @@ final class GalleryTests: XCTestCase {
         case "plan-places": return text("label CONTAINS 'OpenStreetMap contributors'")
         case "plan-error": return text("label CONTAINS 'Choose a destination'")
         case "routes-1", "routes-2", "routes-3", "routes-gap", "routes-saved": return app.buttons["start"]
-        case "plan-saved", "plan-offline-saved": return app.buttons["open-saved"]
+        case "plan-saved", "plan-offline-saved", "plan-offline-saved-stops": return app.buttons["open-saved"]
         case "routes-traffic": return app.buttons.containing(NSPredicate(format: "label CONTAINS 'report nearby'")).firstMatch
         case "routes-traffic-stale": return text("label CONTAINS 'Welsh reports have expired'")
         case "delete-confirm": return app.alerts["Delete the saved route?"]
@@ -57,11 +57,13 @@ final class GalleryTests: XCTestCase {
         case "plan-stops-finding": return text("label CONTAINS 'Finding leg 2 of 3'")
         case "plan-stops-failed": return text("label CONTAINS 'No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.'")
         case "plan-stops-cancelled": return text("label CONTAINS 'Cancelled. 2 of 3 requests were sent; the rest were not.'")
-        case "routes-stops", "routes-saved-stops": return app.buttons["start"]
+        case "routes-stops", "routes-saved-stops": return app.buttons["leg-3"]
         case "routes-stops-leg", "routes-stops-leg-walk": return app.buttons["start-leg"]
-        case "routes-stops-stopped": return app.buttons["Start leg 2 of 3"]
+        case "routes-stops-traffic": return app.buttons.containing(NSPredicate(format: "label CONTAINS 'report nearby'")).firstMatch
+        case "routes-stops-traffic-leg": return text("label CONTAINS 'Bute Street'")
+        case "routes-stops-stopped": return text("label CONTAINS 'Guidance stopped on leg 2 of 3'")
         case "plan-saved-stops": return app.buttons["open-saved"]
-        case "delete-confirm-stops": return app.alerts["Delete the saved route?"]
+        case "delete-confirm-stops": return app.alerts["Delete the saved trip?"]
         case "guide-stop-leg": return text("label BEGINSWITH 'Finish about '")
         case "guide-stop-end": return app.buttons["Next · Harbour Road"]
         case "guide-stop-end-gap": return app.buttons["Next · Cardiff Castle"]
@@ -105,7 +107,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,routes-stops-traffic,routes-stops-traffic-leg,consent-save-stops,plan-saved-stops,plan-offline-saved-stops,routes-saved-stops,delete-confirm-stops,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -143,6 +145,13 @@ final class GalleryTests: XCTestCase {
                         if wide() != wanted { XCTFail("\(name): the window did not turn \(orient)") }
                         // Layout and the sheet's own animation settle after the state exists.
                         Thread.sleep(forTimeInterval: 1.0)
+                        // Offline, the saved card carries the offline line, and at the default text size it is on screen without scrolling.
+                        if state.hasPrefix("plan-offline-saved") {
+                            let line = app.staticTexts["offline-line"]
+                            let word = state.hasSuffix("-stops") ? "trip" : "route"
+                            // At the largest text a sideways phone shows barely the card's name, so there it need only be in the card.
+            if line.label != "You are offline. Your saved \(word) works; a new route needs a connection." || (size == "L" && !line.isHittable) { XCTFail("\(name): the offline line is missing or off screen: \(line.label)") }
+                        }
                         try screenshot().write(to: folder.appendingPathComponent(name + ".png"))
                         written.append(name + ".png")
                         if state.hasPrefix("guide-") || state.hasPrefix("routes-") {

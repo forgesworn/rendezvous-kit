@@ -800,6 +800,57 @@ final class TripFlowTests: XCTestCase {
         try shot("trip-4-routes")
         pass("the trip shows the core's totals and one button for each leg, with every word in its name")
 
+        // Traffic on the trip: one check for the whole trip, the two shared files and no request for any leg; each leg
+        // is judged by its own plan, and nothing the reports say changes a time, a total or a choice.
+        _ = try ask("__trip?bulletin=1")
+        // The single route test checked traffic too: count only what this trip asks for.
+        let allTraffic = { try self.received().compactMap { $0["path"] as? String }.filter { $0.contains("/traffic/") } }
+        let trafficBase = try allTraffic().count
+        let trafficFiles = { Array(try allTraffic().dropFirst(trafficBase)).sorted() }
+        let beforeTraffic = (legs.map(\.label), [words("trip-time"), words("trip-distance"), words("trip-stays")], app.otherElements["trip-totals"].label)
+        let legCalls = try legRequests().count
+        wait(app.buttons["check-traffic"], "the trip's traffic check")
+        XCTAssertEqual(app.staticTexts["traffic-note"].label, "Optional. Official reports for Wales and road works in Scotland.")
+        app.buttons["check-traffic"].tap()
+        consent("Check traffic reports", false)
+        wait(text("Not checked. Routes are compared without reports."), "the refusal")
+        XCTAssertEqual(try trafficFiles(), [], "Refusing fetched nothing")
+        XCTAssertFalse(legs.contains { $0.label.contains("report") }, "Refusing put no chip on any leg")
+        app.buttons["check-traffic"].tap()
+        consent("Check traffic reports", true)
+        wait(text("Reports are advisory and never change a route time."), "the reports' note")
+        XCTAssertEqual(try trafficFiles(), ["/rendezvous/traffic/scotland-v1.json", "/rendezvous/traffic/wales-v1.json"], "Exactly the two shared files, once")
+        XCTAssertEqual(try legRequests().count, legCalls, "No request for any leg")
+        XCTAssertTrue(legs[0].label.contains(" 1 report nearby. Route 1 of "), "Leg 1's first option has the works: " + legs[0].label)
+        XCTAssertEqual(legs[1].label, "Leg 2 of 3, to stop 2, \(name(p[2])). 3 min, 1.1 km. Unrouted · 66 m at start · 42 m at finish. Allow extra time. No reports nearby. Route 1 of 2. Change.")
+        XCTAssertEqual(legs[2].label, "Leg 3 of 3, to the destination, \(name(p[3])). 7 min, 3.2 km. Ferry, Tolls, Rough surface, 1 report nearby. Directions.", "The traffic chip comes last")
+        XCTAssertEqual(app.buttons["check-traffic"].label, "Check again")
+        XCTAssertEqual(([words("trip-time"), words("trip-distance"), words("trip-stays")], app.otherElements["trip-totals"].label) == (beforeTraffic.1, beforeTraffic.2), true, "Times, distances and totals are as before")
+        for (k, label) in beforeTraffic.0.enumerated() {
+            XCTAssertEqual([", 1 report nearby", ", No reports nearby", " 1 report nearby.", " No reports nearby."].reduce(legs[k].label) { $0.replacingOccurrences(of: $1, with: "") }, label, "Leg \(k + 1) says nothing else differently")
+        }
+        try shot("trip-4b-traffic")
+        // Leg 1's view lists the report on its chosen option only, with a chip on each option.
+        legs[0].tap()
+        wait(text("Reports on this leg"), "leg 1's reports")
+        XCTAssertFalse(app.buttons["check-traffic"].exists, "The check is on the trip screen only")
+        XCTAssertTrue(text("Bute Street: lane closed for resurfacing").exists)
+        XCTAssertFalse(text("Dock Road: broken-down vehicle").exists, "Leg 3's incident is not on leg 1")
+        XCTAssertEqual(app.buttons.containing(NSPredicate(format: "label ENDSWITH '1 report nearby'")).count, 1, "Only the first option has the report")
+        XCTAssertGreaterThanOrEqual(app.buttons.containing(NSPredicate(format: "label ENDSWITH 'No reports nearby'")).count, 1)
+        try shot("trip-4c-traffic-leg")
+        back()
+        wait(app.buttons["leg-1"], "the trip again")
+        // Checking again asks nothing (once a visit), fetches the two files again and still sends nothing for a leg.
+        app.buttons["check-traffic"].tap()
+        let again = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Check again' AND enabled == true"), object: app.buttons["check-traffic"])
+        XCTAssertEqual(XCTWaiter.wait(for: [again], timeout: 15), .completed)
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "The consent holds for the visit")
+        XCTAssertEqual(try trafficFiles().count, 4, "The second check fetched the two files again")
+        XCTAssertEqual(try legRequests().count, legCalls, "Still no request for any leg")
+        pass("a car trip offers one traffic check: refusing sends nothing, accepting fetches the two shared files once and no leg, each leg's chip is of its own chosen option and comes last, a leg lists its reports, and no figure changes")
+        _ = try ask("__trip?bulletin=0")
+
         // Leg 2: the final walk only, naming the stop; a choice goes back into the trip.
         legs[1].tap()
         wait(app.buttons["check-walk"], "leg 2's final walk offer")
@@ -861,7 +912,13 @@ final class TripFlowTests: XCTestCase {
         next.tap()
         wait(text("Arrive at stop 1 about "), "the last stage of a part that ends at a stop")
         XCTAssertFalse(app.staticTexts["finish"].exists, "No finish time while a ferry is ahead")
-        for point in track["finalWalk"] ?? [] { fix(point) }
+        // Past the walk's first turn the Then row is the arrival, which the core names: stop 1, not the destination.
+        let finalWalk = track["finalWalk"] ?? []
+        for point in finalWalk.prefix(8) { fix(point) }
+        // The core names the stop at the end of a leg: in the Then row it is "stop 1", not "your destination".
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'You have arrived at stop 1.'")).firstMatch, "the Then row naming stop 1")
+        XCTAssertFalse(text("You have arrived at your destination.").exists, "A leg that ends at a stop never says destination")
+        for point in finalWalk.dropFirst(8) { fix(point) }
         let turn = { (start: String) in self.app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH %@", start)).firstMatch }
         wait(turn("Stop 1 of 2. Planned stay 20 minutes."), "the stop's own note")
         XCTAssertEqual(next.label, "Next · " + name(p[2]))
@@ -967,11 +1024,11 @@ final class TripFlowTests: XCTestCase {
         back()
         wait(app.buttons["delete-saved"], "the saved card again")
         app.buttons["delete-saved"].tap()
-        let confirm = app.alerts["Delete the saved route?"]
+        let confirm = app.alerts["Delete the saved trip?"]
         wait(confirm, "the delete confirmation")
         XCTAssertTrue(confirm.staticTexts.containing(NSPredicate(format: "label == %@", "The trip to \(name(p[3])), with its 2 stops, is removed from this device.")).firstMatch.exists)
         confirm.buttons["Delete"].tap()
-        wait(text("Saved route deleted from this device."), "the deletion status")
+        wait(text("Saved trip deleted from this device."), "the deletion status")
         XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false)
         _ = try ask("__up")
         pass("a saved trip opens on a cold start with the service unreachable, totals as before; Start guides it, and Delete says what goes")

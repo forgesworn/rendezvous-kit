@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bayLanes, bayStops, bayWalks, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
@@ -70,7 +70,7 @@ let down = false
 const stopsFix = bayStops()
 const stopsCore = await loadCore(readFileSync(resolve(here, 'web/core.wasm')))
 const legPaths = stopsFix.legs.map((l) => stopsCore.plan(l.request, JSON.stringify(l.response)).summary()[0].path)
-const tripMock = { fail: null, hold: null, inflight: 0, peak: 0 }
+const tripMock = { fail: null, hold: null, inflight: 0, peak: 0, bulletin: false }
 // The saved file is read as the simulator keeps it: under the app's data container, in Application Support.
 const savedFile = () => {
   try {
@@ -102,13 +102,15 @@ if (check) {
       if (q.has('hold')) tripMock.hold = Number(q.get('hold')) >= 0 ? { leg: Number(q.get('hold')), gate: new Promise((r) => (tripMock.release = r)), passed: false } : null
       if (q.has('release')) tripMock.release?.()
       if (q.has('reset')) tripMock.peak = 0
+      // ?bulletin=1 serves the trip's own Traffic Wales snapshot (one report on leg 1's first option, one on leg 3).
+      if (q.has('bulletin')) tripMock.bulletin = q.get('bulletin') === '1'
       return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ peak: tripMock.peak, passed: tripMock.hold?.passed ?? null }))
     }
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
     if (down) return req.socket.destroy()
     // The two shared traffic files, as the planner serves them.
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
-    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
+    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(tripMock.bulletin ? bayStopsBulletin(Date.now() - 60000) : bulletin(Date.now() - 60000))
     if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
     // The planner's full lists, whole, so the bounds are those of the real files.
     if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
@@ -361,8 +363,10 @@ try {
     // Exactly what the trip test is meant to send: one single route (the first leg's two points), then legs 1-2 (a failing
     // leg 2), 1-2 (cancelled while leg 2 is held), 1-3 (found) and 1-3 again in the second visit; a refused stops
     // consent sends none. Leg 1's two walk checks; the refused leg 2 walk check sends nothing. Nothing else on any path.
+    // The traffic check on the trip: the two shared files, fetched twice (the second check asks nothing first), never a request for a leg.
     const others = calls.slice(beforeTrips).filter((c) => c.path !== '/rendezvous/api/route')
-    assert.deepEqual(others.map((c) => c.path), [], 'Nothing but route requests was sent by the trip test')
+    assert.deepEqual(others.map((c) => c.path).sort(), Array(2).fill('/rendezvous/traffic/scotland-v1.json').concat(Array(2).fill('/rendezvous/traffic/wales-v1.json')), 'Nothing but route requests and the two traffic files, twice, was sent by the trip test')
+    assert.ok(others.every((c) => c.method === 'GET' && c.body === ''), 'The traffic files are plain GETs with nothing in them')
     const legs = made.filter(({ body }) => body.costing !== 'pedestrian' && legOf(body) >= 0)
     assert.equal(legs.length, 1 + 2 + 2 + 3 + 3, 'Requests for a leg: the single route of the first leg, then 2, 2, 3 and 3')
     assert.equal(made.filter(({ body }) => body.costing === 'pedestrian').length, 2, 'Two walk checks, both on leg 1')

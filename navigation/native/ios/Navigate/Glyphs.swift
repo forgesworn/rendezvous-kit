@@ -163,6 +163,8 @@ struct LegWords {
     let chips: [String]
     let choice: String
     let label: String
+    /// Whether the last chip is the traffic chip.
+    var traffic = false
 }
 
 /// The trip screen's words, from the core's summary: totals, then one entry per leg.
@@ -197,14 +199,15 @@ func describeTrip(_ summary: [String: Any], names: [String], choices: [Int], sel
         let choice = count > 1 ? "Route \((k < selected.count ? selected[k] : 0) + 1) of \(count) · Change" : "Directions"
         let lines = [leg["walks"] as? String, leg["access"] as? String].compactMap { $0 }
         var chips = leg["warnings"] as? [String] ?? []
-        if k < traffic.count, let tag = traffic[k] { chips.append(tag) }
+        let tagged = k < traffic.count ? traffic[k] : nil
+        if let tag = tagged { chips.append(tag) }
         let name = k < names.count ? names[k] : ""
         var label = "Leg \(k + 1) of \(n), to \(where_), \(name). \(legTime), \(km)."
         if stay > 0 { label += " Stay \(stayLabel(stay))." }
         for line in lines { label += " " + sentence(line) }
         if !chips.isEmpty { label += " " + chips.joined(separator: ", ") + "." }
         label += " " + choice.replacingOccurrences(of: " · ", with: ". ") + "."
-        legs.append(LegWords(name: name, time: legTime, detail: detail, lines: lines, chips: chips, choice: choice, label: label))
+        legs.append(LegWords(name: name, time: legTime, detail: detail, lines: lines, chips: chips, choice: choice, label: label, traffic: tagged != nil))
     }
     let spoken = ["Trip", time, total, stays.map { $0.lowercased() }].compactMap { $0 }.joined(separator: ", ")
     return TripWords(time: time, distance: total, stays: stays, ferry: ferry, spoken: spoken, legs: legs)

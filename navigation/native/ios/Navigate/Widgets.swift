@@ -604,3 +604,58 @@ func buzz(_ kind: Buzz) {
     case .arrived: UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 }
+
+// MARK: - Action bar
+
+/**
+ * The Save and Start buttons of a trip or a route: pinned under the list in a bar, or, when pinned they would take
+ * more than a third of the pane's height (large text on a phone held sideways), at the end of the scrolling content,
+ * so the route, the legs and the heading can all be reached.
+ */
+final class ActionPlacement {
+    private let bar: UIView
+    private let buttons: UIStackView
+    private let column: UIStackView
+    private let scroll: UIScrollView
+    private let pinned: [NSLayoutConstraint]
+    private let collapsed: NSLayoutConstraint
+    private(set) var inline = false
+
+    init(bar: UIView, buttons: UIStackView, column: UIStackView, scroll: UIScrollView, pinned: [NSLayoutConstraint]) {
+        self.bar = bar
+        self.buttons = buttons
+        self.column = column
+        self.scroll = scroll
+        self.pinned = pinned
+        collapsed = bar.heightAnchor.constraint(equalToConstant: 0)
+    }
+
+    /// Place the buttons for the pane `view` now has. Called from layout; it only acts when the answer changes.
+    func update(in view: UIView) {
+        // What the bar would take: the buttons at the pane's width, their margins and the home indicator's space.
+        let width = max(1, (scroll.bounds.width > 0 ? scroll.bounds.width : view.bounds.width) - 32)
+        let fitted = buttons.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                                                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        let barHeight = fitted + 24 + view.safeAreaInsets.bottom + 1
+        let paneHeight = view.bounds.height - view.safeAreaInsets.top
+        let wanted = barHeight > paneHeight / 3
+        if wanted != inline {
+            inline = wanted
+            if wanted {
+                NSLayoutConstraint.deactivate(pinned)
+                column.addArrangedSubview(buttons)
+                column.setCustomSpacing(16, after: column.arrangedSubviews.dropLast().last ?? buttons)
+                collapsed.isActive = true
+            } else {
+                collapsed.isActive = false
+                buttons.removeFromSuperview()
+                bar.addSubview(buttons)
+                NSLayoutConstraint.activate(pinned)
+            }
+            bar.isHidden = wanted
+        }
+        // Inline, the end of the content clears the home indicator itself.
+        let inset: CGFloat = inline ? view.safeAreaInsets.bottom : 0
+        if scroll.contentInset.bottom != inset { scroll.contentInset.bottom = inset }
+    }
+}

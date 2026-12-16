@@ -281,6 +281,18 @@ enum Gallery {
             // Once leg 1 has been answered and leg 2 is pending.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { planScreen.galleryCancel() }
         case "routes-stops": _ = tripScreen(tripItinerary())
+        case "routes-stops-traffic", "routes-stops-traffic-leg":
+            // The two shared files from the fixtures, judged for each leg by its own plan; leg 1's view lists its report.
+            _ = tripScreen(tripItinerary())
+            let files = tripData["traffic"] as! [String: Any]
+            trip.galleryTraffic(wales: json(files["wales"]!), scotland: json(files["scotland"]!), at: files["now"] as! Double)
+            navigation.view.layoutIfNeeded()
+            if state == "routes-stops-traffic-leg" {
+                let leg = RoutesController(trip, leg: 0)
+                navigation.pushViewController(leg, animated: false)
+                navigation.view.layoutIfNeeded()
+                leg.galleryShowTraffic()
+            }
         case "routes-stops-leg", "routes-stops-leg-walk":
             // Leg 2, its walks unchecked: the final walk is offered, and no first walk.
             _ = tripScreen(tripItinerary())
@@ -299,8 +311,9 @@ enum Gallery {
         case "consent-save-stops":
             saved()
             tripScreen(tripItinerary()).gallerySave()
-        case "plan-saved-stops", "routes-saved-stops", "delete-confirm-stops":
+        case "plan-saved-stops", "plan-offline-saved-stops", "routes-saved-stops", "delete-confirm-stops":
             try! Saved.write(record: try! tripItinerary().record())
+            trip.offline = state == "plan-offline-saved-stops"
             trip.refreshSaved()
             if state == "plan-saved-stops" { planScreen.galleryScrollToEnd() }
             if state == "routes-saved-stops" { planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded() }
