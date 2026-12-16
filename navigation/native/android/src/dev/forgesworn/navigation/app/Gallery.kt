@@ -282,7 +282,7 @@ object Gallery {
             "plan-no-service" -> Service.inject(null, null, null)
             "plan-no-service-moved" -> { Service.inject(null, null, null); screen.getSharedPreferences("ui", 0).edit().putBoolean("cardMoved", true).apply() }
             "routes-saved-no-service" -> { saved(); v.openSaved(); Service.inject(null, null, null) }
-            "guide-away-no-service" -> { guide("routes-2", "away"); Service.inject(null, null, null) }
+            "guide-away-no-service" -> { Service.inject(null, null, null); guide("routes-2", "away") }
             "routes-traffic-wales" -> { connectedAs("partial"); plan("routes-2") }
             "service-form-keyboard" -> { Service.inject(null, null, null); v.svcForm = true; screen.openService(); screen.focusKeyFromGallery() }
             "plan-no-service-find" -> { Service.inject(null, null, null); screen.findFromGallery() }

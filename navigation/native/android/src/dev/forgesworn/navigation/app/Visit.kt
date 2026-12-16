@@ -1117,6 +1117,8 @@ object Visit {
                 guide.status = when {
                     rerouting -> "Finding a new route…"
                     noticed() -> notice
+                    // With no service there is nothing to ask, so the hint is left out.
+                    !Service.connected -> ""
                     else -> "You can ask for a new route from here. That sends your position."
                 }
                 if (out.optBoolean("deviation")) {
