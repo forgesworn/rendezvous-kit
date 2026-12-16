@@ -68,6 +68,8 @@ class GuideText {
 /** The report files fetched for the open routes, and how they were last judged. */
 class Traffic(val held: Map<ReportSource, Held>) {
     var judged: Judged? = null
+    /** For a trip with stops, one for each leg, judged by that leg's own plan. */
+    var units: List<Judged> = emptyList()
 }
 
 /** What the traffic note says before anything is checked. */
@@ -680,7 +682,8 @@ object Visit {
      * match them to the routes on this device. Called only after consent; nothing about the routes is sent.
      */
     fun checkTraffic() {
-        val asked = plan ?: return
+        // A trip is checked once for all its legs; a single route is its own plan.
+        val asked: Any = trip ?: plan ?: return
         val round = ++trafficRound
         main.removeCallbacks(rejudge)
         trafficBusy = true
@@ -690,7 +693,7 @@ object Visit {
             val got = reportSources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
             main.post {
                 // Answers for routes that have gone, or a newer check, are dropped.
-                if (round != trafficRound || plan !== asked) return@post
+                if (round != trafficRound || (trip ?: plan) !== asked) return@post
                 val held = LinkedHashMap<ReportSource, Held>()
                 reportSources.forEachIndexed { i, source ->
                     held[source] = got[i].fold({ Held(bytes = it) }, { Held(error = source.label + " unavailable: " + (it.message ?: "no answer")) })
@@ -706,14 +709,39 @@ object Visit {
     /** Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download. */
     fun judgeTraffic() {
         val held = traffic ?: return
-        val current = plan ?: return
         main.removeCallbacks(rejudge)
         val at = now()
-        val judged = judge(current, held.held, summary.length(), at)
-        held.judged = judged
+        val t = trip
+        val judged = if (t != null) {
+            val units = judgeUnits(t.legs.map { it.plan }, t.legs.map { it.summary.length() }, held.held, at, "this trip")
+            held.units = units
+            units.first()
+        } else {
+            val current = plan ?: return
+            judge(current, held.held, summary.length(), at).also { held.judged = it }
+        }
         trafficNote = judged.note
         trafficRev++
         if (judged.due != Long.MAX_VALUE && pinned == null) main.postDelayed(rejudge, minOf(Int.MAX_VALUE.toLong(), maxOf(0L, judged.due - at) + 50))
+    }
+
+    /** The reports for the route on show: the open leg's own in a trip, else the one plan's. */
+    fun judgedHere(): Judged? {
+        val held = traffic ?: return null
+        if (trip == null) return held.judged
+        return leg?.let { held.units.getOrNull(it) }
+    }
+
+    /** Each leg's traffic chip for the option chosen in it, and the kind of its first report; empty until checked. */
+    fun legTraffic(): List<Pair<String?, String?>> {
+        val t = trip ?: return emptyList()
+        val held = traffic ?: return emptyList()
+        val at = now()
+        return t.legs.mapIndexed { k, l ->
+            val unit = held.units.getOrNull(k) ?: return@mapIndexed null to null
+            val reports = unit.routes.getOrNull(l.selected) ?: emptyList()
+            reportTag(reports, unit.cover.getOrNull(l.selected), at) to reports.firstOrNull()?.optString("kind")
+        }
     }
 
     /** Gallery: reports from fixture bytes, judged at [at]. */

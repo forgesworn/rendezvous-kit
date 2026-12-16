@@ -73,6 +73,9 @@ function pairsFor(e) {
   if (/^(New route from here|Next · .+)$/.test(t)) return [['Action button', 'onAction', 'action']]
   // On a leg of a trip with stops the time line names the stop, and a finish line follows it.
   if (/^Finish about /.test(t)) return [['Finish line', 'subtle', 'canvas']]
+  // The one-node trip block: the time line's label and time, the lines of what is left, and the finish line when there is one.
+  if (/^Arrive at stop \d+ about \d\d:\d\d\. /.test(t))
+    return [['Arrive about (label)', 'subtle', 'canvas'], ['Arrive about (time)', 'text', 'canvas'], ['Trip detail', 'subtle', 'canvas'], / Finish about /.test(t) && ['Finish line', 'subtle', 'canvas']].filter(Boolean)
   if (/^(Arrive (at stop \d+ )?about|Location stopped)/.test(t)) return /^Arrive/.test(t) ? [['Arrive about (label)', 'subtle', 'canvas'], ['Arrive about (time)', 'text', 'canvas']] : [['Arrival line', 'text', 'canvas']]
   if (/ left$/.test(t)) return [['Trip detail', 'subtle', 'canvas']]
   if (/^Then\b/.test(t)) return [['Then row', 'muted', 'panel']]
@@ -104,7 +107,8 @@ for (const file of names) {
   let elements
   if (platform === 'android') {
     // The lane diagram has no text: it is one image, named by its content description.
-    const named = (n) => n.text || (/^From left to right\. /.test(n['content-desc'] ?? '') ? n['content-desc'] : '')
+    // The trip block on a stop leg is one node: its lines are read from the description, over the block's rectangle.
+    const named = (n) => n.text || (/^(From left to right\. |Arrive at stop \d+ about )/.test(n['content-desc'] ?? '') ? n['content-desc'] : '')
     elements = data.filter((n) => n.bounds && named(n)).map((n) => { const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number); return { text: named(n), id: '', x1, y1, x2, y2 } })
   } else {
     const k = image.w / data.window.w

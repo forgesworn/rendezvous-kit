@@ -99,6 +99,18 @@ fun absenceStatus(part: Int, parts: Int) = "Guidance ended after a long time awa
 /** What the finish line says, from the planned finish time, or null when the core gave none. */
 fun finishLine(clock: String?) = clock?.let { "Finish about $it, with stays" }
 
+/**
+ * The one node a screen reader gets for the trip block on a stop leg (spec 9.4): the time line, what is
+ * left and the finish line, as sentences. Null when the time line does not name a stop, so other
+ * guidance keeps its own nodes. [remaining] is the visible line, such as "7 min · 3.2 km left".
+ */
+fun tripBlockLabel(eta: String, remaining: String, finish: String): String? {
+    if (!eta.startsWith("Arrive at stop ")) return null
+    val parts = remaining.removeSuffix(" left").split(" · ").filter { it.isNotEmpty() }
+    val left = if (parts.size == 2) "${parts[0]} and ${parts[1]} left." else if (parts.isEmpty()) null else parts.joinToString(", ") + " left."
+    return listOfNotNull("$eta.", left, if (finish.isEmpty()) null else "$finish.").joinToString(" ")
+}
+
 /** The core's facts about one leg of a summary. */
 class LegFacts(val minutes: Double, val km: Double, val stay: Int, val warnings: List<String>, val walks: String?, val access: String?)
 

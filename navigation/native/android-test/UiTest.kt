@@ -58,6 +58,10 @@ fun main() {
 fun tripChecks() {
     check(listOf(0, 5, 20, 60, 90, 120).map(::stayLabel) == listOf("No stay", "5 min", "20 min", "1 h", "1 h 30 min", "2 h"), "stay labels")
     check(STAY_OPTIONS.size == 11, "eleven stays on offer")
+    check(tripBlockLabel("Arrive at stop 1 about 10:20", "7 min · 3.2 km left", "Finish about 16:10, with stays") ==
+        "Arrive at stop 1 about 10:20. 7 min and 3.2 km left. Finish about 16:10, with stays.", "the accessible trip block")
+    check(tripBlockLabel("Arrive at stop 2 about 10:20", "7 min · 3.2 km left", "") == "Arrive at stop 2 about 10:20. 7 min and 3.2 km left.", "the block with no finish")
+    check(tripBlockLabel("Arrive about 10:20", "7 min · 3.2 km left", "") == null, "no block off a stop leg")
 
     // reverseTripKeepsStays: [A, s1(20), s2(0), B] becomes [B, s2(0), s1(20), A].
     val (from, to, via) = reverseTrip("A", "B", listOf("s1" to 20, "s2" to 0))

@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bayLanes, bayStops, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
 import { loadCore } from '../web/core.js'
@@ -62,7 +62,7 @@ const walked = []
 // answered with that leg; `fail` answers one leg with a router error and `hold` keeps one leg's answer back until its
 // gate opens, so a request can be pending. `peak` is the most route requests open at once.
 const stopsFix = bayStops()
-const legMock = { fail: null, hold: null, open: 0, peak: 0 }
+const legMock = { fail: null, hold: null, open: 0, peak: 0, traffic: false }
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
   // The bay drives, the first with lane diagrams from the gateway's lane pass.
@@ -127,7 +127,7 @@ if (check) {
     }
     // The two shared traffic files, as the planner serves them.
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
-    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
+    if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(legMock.traffic ? bayStopsBulletin(Date.now() - 60000) : bulletin(Date.now() - 60000))
     if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
     // The planner's full lists, whole, so the bounds and memory are those of the real files.
     if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
@@ -304,7 +304,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-traffic,routes-stops-traffic-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -346,7 +346,7 @@ async function runGallery() {
     // The picker reads the town names before it opens.
     if (state.startsWith('picker-')) await waitFor((n) => /^Choose the (destination|start)$/.test(n.text ?? ''), 'the map picker')
     // A trip being found settles through the worker; its status sits below the form, so the lists scroll down to it.
-    if (/^plan-stops-(finding|failed|cancelled)$/.test(state)) {
+    if (/^(plan-stops-(finding|failed|cancelled)|routes-stops-traffic(-leg)?)$/.test(state)) {
       await sleep(1800)
       for (const n of (await screen()).filter((n) => n.scrollable === 'true' && n.bounds)) {
         const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number)
@@ -1158,6 +1158,10 @@ try {
     throw Error('Timed out waiting for ' + what)
   }
   const legDesc = (words, k) => (n) => n['content-desc'] === words.legs[k].label
+  // A row by its place in the trip, for after traffic reports add a chip to its words.
+  const legRow = (k) => (n) => n.class === 'android.widget.Button' && (n['content-desc'] ?? '').startsWith(`Leg ${k + 1} of 3, `)
+  // The time line and what is left are one node on a stop leg, so their words are read from either.
+  const said = (prefix) => (n) => (n.text ?? '').startsWith(prefix) || (n['content-desc'] ?? '').startsWith(prefix)
 
   // Visit one: a trip first. Its consent is asked every time, and refusing sends nothing.
   await restart()
@@ -1254,19 +1258,66 @@ try {
   let words = wordsFor([0, 0, 0])
   for (const text of [words.time, words.distance, words.stays, words.ferry]) await waitFor(withText(text), 'the trip figure ' + text)
   assert.equal((await screen()).find((n) => n['content-desc'] === words.spoken)?.['content-desc'], words.spoken, 'The totals read as one node')
-  const rowsAt = async () => {
-    for (let k = 0; k < 3; k++) await scrolled(legDesc(words, k), 'leg row ' + (k + 1))
-    return (await screen()).filter((n) => /^Leg \d of 3, /.test(n['content-desc'] ?? ''))
-  }
-  const rows = await rowsAt()
+  // The trip screen is longer than one view, so each row is found by scrolling to it.
+  const rows = []
+  for (let k = 0; k < 3; k++) rows.push(await scrolled(legDesc(words, k), 'leg row ' + (k + 1)))
   assert.equal(rows.length, 3, 'Three leg rows')
   for (const r of rows) assert.ok(r.class === 'android.widget.Button' && r.clickable === 'true', 'Each row is one button')
   assert.match(rows[0]['content-desc'], /^Leg 1 of 3, to stop 1, 51\.46350, -3\.16450\./)
   await shot('8-routes-stops')
   pass('three requests, one at a time, each with only its two points; the totals and the leg rows come from the core, one button each')
 
+  // Traffic on a trip: one check for the whole trip, asked once a visit, the two shared files fetched once and
+  // nothing for any leg. Each leg is judged by its own plan; reports never change a time, a total or a choice.
+  legMock.traffic = true
+  const trafficBase = calls.length
+  await scrolled(withText('Check traffic reports'), 'the trip offers the traffic check')
+  await scrolled(withText('Optional. Official reports for Wales and road works in Scotland.'), 'the note before checking')
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports'))
+  await asking('Check traffic reports')
+  await shot('8-consent-traffic-stops')
+  await tap(await waitFor(isNo, 'Not now'))
+  await scrolled(withText('Not checked. Routes are compared without reports.'), 'the refusal')
+  await sleep(600)
+  assert.equal(calls.length, trafficBase, 'Refusing the traffic check sends nothing')
+  await tap(await scrolled(withText('Check traffic reports'), 'Check traffic reports, again'))
+  await asking('Check traffic reports')
+  await tap(await waitFor(isYes, 'Check'))
+  await scrolled(withText('Check again'), 'the check made')
+  assert.deepEqual(calls.slice(trafficBase).map((c) => c.path).sort(), ['/rendezvous/traffic/scotland-v1.json', '/rendezvous/traffic/wales-v1.json'], 'Exactly the two shared files, once, and no request for any leg')
+  assert.deepEqual(calls.slice(trafficBase).map((c) => c.method + c.body), ['GET', 'GET'], 'With GET and no body')
+  const chipWords = describeTrip(tripBy([0, 0, 0]).summary(stays), {
+    names: pinNames.slice(1), choices: legPlans.map((p) => p.summary().length), selected: [0, 0, 0],
+    traffic: ['1 report nearby', 'No reports nearby', '1 report nearby'],
+  })
+  await toTop()
+  for (const text of [words.time, words.distance, words.stays, words.ferry]) await waitFor(withText(text), 'the figure ' + text + ', as before')
+  for (let k = 0; k < 3; k++) await scrolled(legDesc(chipWords, k), 'leg row ' + (k + 1) + ' with its own chip')
+  assert.match(chipWords.legs[0].label, /1 report nearby\. Route 1 of 2\. Change\.$/)
+  for (let k = 0; k < 3; k++) assert.deepEqual([chipWords.legs[k].time, chipWords.legs[k].detail], [words.legs[k].time, words.legs[k].detail], 'Leg ' + (k + 1) + ' times and distances as before')
+  await scrolled(containing('Reports are advisory and never change a route time.'), 'the credit note')
+  await shot('8-routes-stops-traffic')
+  // Leg 1 lists only its chosen option's reports; the check stays on the trip screen.
+  await toTop()
+  await tap(await scrolled(legRow(0), 'leg 1'))
+  await waitFor(withText('Leg 1 of 3'), 'the leg view')
+  await scrolled(withText('Reports on this leg'), 'the leg lists its reports')
+  assert.ok(!(await screen()).some((n) => /^(Check traffic reports|Check again)$/.test(n.text ?? '')), 'The check is on the trip screen only')
+  await scrolled(containing('Bute Street: lane closed for resurfacing'), 'the report on the leg')
+  await toTop()
+  await waitFor((n) => n.checkable === 'true' && /1 report nearby$/.test(n.text ?? ''), 'the first option\'s chip')
+  await scrolled((n) => n.checkable === 'true' && /No reports nearby$/.test(n.text ?? ''), 'the second option\'s chip')
+  await shot('8-routes-stops-traffic-leg')
+  await tap(await waitFor(withBack, 'Back to the trip'))
+  await waitFor(withText('Trip to ' + pinNames[3]), 'the trip again')
+  await toTop()
+  for (let k = 0; k < 3; k++) await scrolled(legDesc(chipWords, k), 'leg row ' + (k + 1) + ' as it was')
+  assert.equal(calls.length, trafficBase + 2, 'Nothing more was sent')
+  pass('traffic on a trip: one check, asked once, refusing sends nothing; exactly the two shared files, no leg request; each leg has the chip of its own chosen option and its reports; no figure changes')
+
   // A leg's own view: no first walk after leg 1, the walk consent names the stop, and a changed option updates the trip.
-  await tap(await scrolled(legDesc(words, 1), 'leg 2'))
+  await toTop()
+  await tap(await scrolled(legRow(1), 'leg 2'))
   await waitFor(withText('Leg 2 of 3'), 'the leg view')
   await waitFor(withText(pinNames[1] + ' to ' + pinNames[2] + ' · Car'), 'the leg supporting line')
   const legNow = tripBy([0, 0, 0]).summary(stays).legs[1]
@@ -1304,7 +1355,7 @@ try {
   await waitFor(withText(`In this trip: ${duration(legAfter.minutes)} · ${distance(legAfter.km * 1000)}`), 'the trip figure after the change')
   await tap(await waitFor(withBack, 'Back to the trip'))
   await waitFor(withText('Trip to ' + pinNames[3]), 'the trip again')
-  await scrolled(legDesc(words, 1), 'leg 2, with its other option')
+  assert.match((await scrolled(legRow(1), 'leg 2, with its other option'))['content-desc'], /Route 2 of 2\. Change\.$/)
   await waitFor(withText(words.distance), 'the changed total')
   assert.ok(words.legs[1].choice === 'Route 2 of 2 · Change' && words.legs[1].label.includes('Route 2 of 2'), 'The row names the chosen route')
   pass('a leg opens its own view with no first walk, its walk consent names stop 2, and choosing another route updates its row and the totals')
@@ -1325,14 +1376,23 @@ try {
     for (const end = Date.now() + 20000; Date.now() < end; await sleep(400)) {
       const nodes = await screen()
       if (nodes.some(containing('Waiting for your position'))) return
-      const prompt = nodes.find((n) => /permission_(allow_foreground_only_button|allow_one_time_button|deny_button)$/.test(n['resource-id'] ?? ''))
+      // Location is allowed (while using the app, or this time); notifications are refused.
+      const prompt = nodes.find((n) => /permission_(allow_foreground_only_button|allow_one_time_button)$/.test(n['resource-id'] ?? ''))
+        ?? nodes.find((n) => /permission_deny_button$/.test(n['resource-id'] ?? '') || /^Don.t allow$/.test(n.text ?? ''))
       if (prompt) await tap(prompt)
+      // With a position already known there is no waiting banner; guidance is open once Stop is.
+      else if (nodes.some(withText('Stop')) && nodes.some(withText('Voice'))) return
     }
-    throw Error('Guidance did not open')
+    throw Error('Guidance did not open. On screen: ' + (await screen()).map((n) => n.text).filter(Boolean).join(' | '))
   }
   assert.deepEqual((await registrations()).open, [], 'No location before Start')
   await begin(false)
-  await waitFor(startsWith('Arrive at stop 1 about '), 'the time line names the stop')
+  await waitFor(said('Arrive at stop 1 about '), 'the time line names the stop')
+  // On a stop leg the time line and what is left are one node, in the spec's words; the visible lines are unchanged.
+  await fix(legPath[0][0])
+  await fix(legPath[0][1])
+  const block = await waitFor((n) => /^Arrive at stop 1 about \d\d:\d\d\. .+ and .+ left\.( Finish about \d\d:\d\d, with stays\.)?$/.test(n['content-desc'] ?? ''), 'the accessible trip block')
+  assert.ok(!(await screen()).some((n) => n.text === block['content-desc']), 'It is a description, not a second line of text')
   assert.equal((await registrations()).open.length, 1, 'Following leg 1')
   await driveTo(0)
   await waitFor(containing('Stop 1 of 2. Planned stay 20 minutes.'), 'the stop note')
@@ -1347,7 +1407,7 @@ try {
 
   await tap(await waitFor(startsWith('Next · '), 'Next'))
   await waitFor(startsWith('Drive south on the bay road.'), 'leg 2 begins')
-  await waitFor(startsWith('Arrive at stop 2 about '), 'leg 2 names stop 2')
+  await waitFor(said('Arrive at stop 2 about '), 'leg 2 names stop 2')
   await noDialog()
   assert.equal((await registrations()).open.length, 1, 'Next starts location again, with no question')
   pass('Next opens the next leg and starts location only then, with no consent on the tap')
@@ -1381,7 +1441,8 @@ try {
   await toTop()
   await waitFor(containing('You arrived. Location is off.'), 'the arrival status')
   await waitFor(withText('Start'), 'Start once arrived')
-  assert.equal(calls.length, beforeTrip + 3, 'Following the trip sent nothing')
+  // The three legs and the two shared traffic files.
+  assert.equal(calls.length, beforeTrip + 5, 'Following the trip sent nothing')
   pass('the last leg arrives with Done, and Start reads Start again; following sent nothing')
 
   // Saving a trip: asked every time, with what it includes; the file is the core\'s own record, with no progress.
@@ -1497,12 +1558,13 @@ try {
   await tap(await waitFor(withBack, 'Back to the saved trip'))
   await tap(await waitFor(withBack, 'Back to the plan'))
   await tap(await scrolled((n) => n['content-desc'] === 'Delete saved trip', 'Delete'))
-  await waitFor(dialogTitled('Delete the saved route?'), 'the delete confirmation')
+  await waitFor(dialogTitled('Delete the saved trip?'), 'the delete confirmation')
   await waitFor(withText(`The trip to ${pinNames[3]}, with its 2 stops, is removed from this device.`), 'what Delete removes')
   await shot('8-delete-confirm-stops')
   await tap(await waitFor((n) => n['resource-id'] === 'android:id/button1' && n.text?.toLowerCase() === 'delete', 'Delete'))
   await sleep(600)
   assert.equal(await savedFile(), null, 'Delete removes the file')
+  await scrolled(containing('Saved trip deleted from this device.'), 'the deletion status names a trip')
   assert.equal(calls.length, offlineTrip, 'Deleting sends nothing')
   pass('a saved trip opens in airplane mode, totals match the core, Start follows it part by part, and Delete names the trip')
   await online(airplane)

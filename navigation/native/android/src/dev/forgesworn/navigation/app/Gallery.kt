@@ -91,6 +91,11 @@ object Gallery {
             }
         }
 
+        fun stopsTraffic() {
+            val files = bay.getJSONObject("traffic")
+            v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now"))
+        }
+
         /** The found trip: [count] legs from the fixture answers, with leg 1's walks checked unless [walks] is false. */
         fun tripOf(count: Int = 3, walks: Boolean = true, end: Place? = null, stay: List<Int> = stays) {
             val core = NavCore.trip()
@@ -184,6 +189,9 @@ object Gallery {
             "plan-stops-failed" -> finding("failed")
             "plan-stops-cancelled" -> finding("cancelled")
             "routes-stops" -> tripOf()
+            // One check for the whole trip, from the trip's own two shared files; the leg view lists its chosen option's reports.
+            "routes-stops-traffic" -> { tripOf(); stopsTraffic() }
+            "routes-stops-traffic-leg" -> { tripOf(); stopsTraffic(); v.openLeg(0) }
             "routes-stops-leg" -> { tripOf(); v.openLeg(1) }
             "routes-stops-leg-walk" -> { tripOf(walks = false); v.openLeg(1) }
             "consent-walk-stop" -> { tripOf(walks = false); v.openLeg(1); screen.render(); screen.finalWalkFromGallery() }
