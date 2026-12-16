@@ -614,14 +614,34 @@ try {
   })
   const surface = g.locator('#picker .picker-map')
   const use = g.locator('#picker [data-pick=use]')
-  // Drag a town's dot to the pin, in the middle of the map.
+  // The drawing matches the map's size: the readout below the map wraps as it
+  // changes, which moves the map's edge, and the map is then drawn again.
+  const drawnAtSize = () =>
+    g.waitForFunction(() => {
+      const map = document.querySelector('#picker .picker-map')
+      const view = map.querySelector('svg').viewBox.baseVal
+      return view.width === Math.max(1, map.clientWidth) && view.height === Math.max(1, map.clientHeight)
+    })
+  // Drag a town's dot to the pin, in the middle of the map. A readout change can
+  // still move the map between reading the dot and pressing on it, so aim again
+  // (at most twice) until the town is under the pin.
   const toPin = async (name) => {
-    const box = await surface.boundingBox()
-    const at = await g.locator('#picker text.town-name', { hasText: new RegExp('^' + name + '$') }).first().evaluate((t) => t.dataset.at.split(',').map(Number))
-    await g.mouse.move(box.x + at[0], box.y + at[1])
-    await g.mouse.down()
-    await g.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
-    await g.mouse.up()
+    const label = g.locator('#picker text.town-name', { hasText: new RegExp('^' + name + '$') }).first()
+    let off = Infinity
+    for (let tries = 0; tries < 3 && off > 3; tries++) {
+      await drawnAtSize()
+      const box = await surface.boundingBox()
+      const at = await label.evaluate((t) => t.dataset.at.split(',').map(Number))
+      await g.mouse.move(box.x + at[0], box.y + at[1])
+      await g.mouse.down()
+      await g.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+      await g.mouse.up()
+      await drawnAtSize()
+      const [x, y] = await label.evaluate((t) => t.dataset.at.split(',').map(Number))
+      const [width, height] = await surface.evaluate((m) => [m.clientWidth, m.clientHeight])
+      off = Math.hypot(x - width / 2, y - height / 2)
+    }
+    assert.ok(off <= 3, name + ' is under the pin, ' + off.toFixed(1) + ' px away')
   }
   // Leaving without a point changes nothing, and focus goes back to the button.
   await g.click('button.pick[data-field=from]')
@@ -952,6 +972,17 @@ try {
       .evaluate(() => ['status', 'routes-status', 'guide-status', 'turn-distance', 'turn-text'].map((id) => id + ': ' + document.getElementById(id)?.textContent))
       .catch((e) => [String(e)])
     console.error(seen.join('\n'))
+    // With the map open: what it shows, so a missing name can be told from a missed drag.
+    const picker = await lastPage
+      .evaluate(() => {
+        const dialog = document.getElementById('picker')
+        if (!dialog?.open) return null
+        const map = dialog.querySelector('.picker-map')
+        const names = [...dialog.querySelectorAll('text.town-name')].slice(0, 12).map((t) => t.textContent + '@' + t.dataset.at)
+        return 'Picker ' + map.clientWidth + 'x' + map.clientHeight + ': ' + dialog.querySelector('.picker-readout')?.textContent + ' | ' + names.join(', ')
+      })
+      .catch((e) => String(e))
+    if (picker) console.error(picker)
     console.error('Service requests:', calls.map((c) => c.method + ' ' + c.url).join(', '))
     console.error('Controlled by a service worker:', await lastPage.evaluate(() => !!navigator.serviceWorker?.controller).catch(() => 'unknown'))
   }

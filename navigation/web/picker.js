@@ -218,7 +218,9 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
   }
   const zoomIn = () => zoom(2)
   const zoomOut = () => zoom(0.5)
-  const resized = () => draw()
+  // Redrawn whenever the map's own size changes, not only the window's: the readout
+  // below it wraps to more or fewer lines as it changes, which moves the map's edge.
+  const resized = new ResizeObserver(() => draw())
 
   surface.addEventListener('pointerdown', down)
   surface.addEventListener('pointermove', move)
@@ -229,7 +231,7 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
   surface.addEventListener('keydown', keys)
   dialog.querySelector('[data-pick=in]').addEventListener('click', zoomIn)
   dialog.querySelector('[data-pick=out]').addEventListener('click', zoomOut)
-  addEventListener('resize', resized)
+  resized.observe(surface)
 
   dialog.returnValue = 'no'
   dialog.showModal()
@@ -248,7 +250,7 @@ export function pickPoint(dialog, { land, towns, marks = [], centre }) {
         surface.removeEventListener('keydown', keys)
         dialog.querySelector('[data-pick=in]').removeEventListener('click', zoomIn)
         dialog.querySelector('[data-pick=out]').removeEventListener('click', zoomOut)
-        removeEventListener('resize', resized)
+        resized.disconnect()
         readout.textContent = ''
         resolve(dialog.returnValue === 'use' ? { lat: view.lat, lon: view.lon } : null)
       },
