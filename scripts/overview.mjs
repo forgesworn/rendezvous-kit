@@ -2,7 +2,7 @@
 import { writeFile, readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import { VectorTile } from '@mapbox/vector-tile'
-import Pbf from 'pbf'
+import { PbfReader } from 'pbf'
 import { tileAt } from '../map-kit/index.js'
 import { tileNames } from '../docs/cartography.js'
 import { pathsFromTile } from '../docs/overview.js'
@@ -47,7 +47,7 @@ async function build() {
       if (cache) await writeFile(cache, bytes)
     }
     if (!bytes.length) continue
-    const { layers } = new VectorTile(new Pbf(bytes))
+    const { layers } = new VectorTile(new PbfReader(bytes))
     const z = +key.split('/')[0]
     const tile = pathsFromTile(layers, z)
     const labels = tileNames(layers, z)
