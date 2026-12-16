@@ -120,6 +120,16 @@ function day(value) {
   return stamp ? stamp.slice(0, 10) : undefined
 }
 
+/** The tile archive's fixed shape, as `evenway.mjs tiles` cuts it. */
+export const TILES = { maxzoom: 15, schema: 'protomaps-v4', bounds: [-10.8, 49.5, 2.1, 61.1], batch: 128 }
+// Typical bytes per square for a Protomaps cut of the islands; an operator may measure their own archive and put it in stamps/tiles.json.
+const MEAN_TILE_BYTES = { 10: 41000, 12: 30000, 14: 22000, 15: 14000 }
+const tileMean = (measured) => {
+  const out = {}
+  for (const z of Object.keys(MEAN_TILE_BYTES)) out[z] = Number.isSafeInteger(measured?.[z]) && measured[z] > 0 && measured[z] <= 2 << 20 ? measured[z] : MEAN_TILE_BYTES[z]
+  return out
+}
+
 /**
  * Build info.json from what is configured and what the builders and
  * refreshers have stamped. A feature with no data yet is left out, so the
@@ -148,7 +158,9 @@ export function buildInfo({ name, version, features = {}, stamps = {} }) {
   if (features_.routes) features_.planner = true
   const tiles = features.tiles && day(stamps.tiles)
   if (tiles) {
-    features_.tiles = { date: tiles }
+    // What an app needs to draw and to fetch a corridor: the schema its style is written for, the area and zoom
+    // covered, how many squares one request may name, and the mean bytes of a square at each zoom it fetches.
+    features_.tiles = { date: tiles, maxzoom: TILES.maxzoom, schema: TILES.schema, bounds: TILES.bounds, batch: TILES.batch, mean: tileMean(stamps.tilesMean) }
     credits.push(...CREDITS.tiles)
   }
   const when = features.timetable && iso(stamps.timetable)
@@ -203,6 +215,7 @@ export function readStamps(dataDir) {
     postcodes: stamp('postcodes'),
     fullLists: stamp('fullLists'),
     tiles: stamp('tiles'),
+    tilesMean: readJson(join(dataDir, 'stamps', 'tiles.json'))?.mean,
     timetable: stamp('timetable'),
     walks: stamp('walks'),
     searchPacks: stamp('searchPacks'),

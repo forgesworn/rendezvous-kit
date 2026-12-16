@@ -119,3 +119,25 @@ try {
   globalThis.fetch = original
 }
 console.log('Batched streets, limits, cancellation, reuse and damaged replies checked')
+
+// A corridor asks for one zoom from 10 to 15: each square is read at that zoom, inside that zoom's share of the
+// islands, and a square the archive holds nothing for comes back as an empty record, not a failed batch.
+{
+  const { gunzipSync } = await import('node:zlib')
+  const asked = []
+  const read = async (url) => {
+    asked.push(url)
+    return url.endsWith('/1/1.mvt') ? new Response(null, { status: 204 }) : new Response(bytes)
+  }
+  const zoom = 12
+  const [x, y] = [16372 >> 3, 10901 >> 3]
+  const out = gunzipSync(await streetBatch({ zoom, tiles: [[x, y], [x + 1, y]] }, signal, read))
+  assert.ok(asked[0].endsWith('/islands/12/' + x + '/' + y + '.mvt'))
+  assert.deepEqual([out.readUInt16BE(0), out.readUInt16BE(2), out.readUInt32BE(4)], [x, y, bytes.length])
+  await assert.rejects(streetBatch({ zoom: 10, tiles: [[1, 1]] }, signal, read), /Invalid square/, 'a square outside the zoom-10 bounds is refused')
+  for (const bad of [{ zoom: 9, tiles: [first] }, { zoom: 16, tiles: [first] }, { zoom: 12.5, tiles: [[x, y]] }, { zoom: 12, tiles: [first] }])
+    await assert.rejects(streetBatch(bad, signal, () => assert.fail('Read before validation')), /Invalid/)
+  const sea = gunzipSync(await streetBatch({ zoom: 15, tiles: [first] }, signal, async () => new Response(null, { status: 204 })))
+  assert.deepEqual([sea.length, sea.readUInt32BE(4)], [8, 0], 'an empty square is a record of length 0')
+  console.log('Corridor zooms, per-zoom bounds and empty squares checked')
+}

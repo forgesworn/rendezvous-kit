@@ -201,7 +201,7 @@ test('the Caddyfile serves only the fixed shell without the key and checks the k
     assert.ok(caddyfile.indexOf(word) > check, word + ' must come after the key check')
   }
   // The shell's headers.
-  assert.match(shellBlock, /Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'/)
+  assert.match(shellBlock, /Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'/)
   assert.match(shellBlock, /Referrer-Policy no-referrer/)
   assert.match(shellBlock, /X-Content-Type-Options nosniff/)
   assert.match(shellBlock, /Cache-Control no-cache/)
@@ -260,7 +260,7 @@ test('info.json adds planner features and attribution without breaking the Evenw
   assert.deepEqual(Object.keys(everything).sort(), ['api', 'credits', 'features', 'graph', 'name', 'software'])
   assert.equal(everything.api, 1)
   assert.equal(everything.features.planner, true)
-  assert.deepEqual(everything.features.tiles, { date: '2026-12-10' })
+  assert.deepEqual(everything.features.tiles, { date: '2026-12-10', maxzoom: 15, schema: 'protomaps-v4', bounds: [-10.8, 49.5, 2.1, 61.1], batch: 128, mean: { 10: 41000, 12: 30000, 14: 22000, 15: 14000 } })
   assert.deepEqual(everything.features.walks, { date: '2026-12-12' })
   assert.deepEqual(everything.features.searchPacks, { date: '2026-12-12' })
   assert.ok(everything.features.timetable.updated)
@@ -284,6 +284,9 @@ test('info.json adds planner features and attribution without breaking the Evenw
   const none = buildInfo({ name: 'x', version: '1', features: { tiles: true }, stamps: { graph: '2026-12-01' } })
   assert.equal(none.features.tiles, undefined)
   assert.ok(!none.credits.some((l) => /Protomaps/.test(l)))
+  // An operator's own measure of a square's size is kept where it is sane; the rest keep the typical figure.
+  const measured = buildInfo({ name: 'x', version: '1', features: { tiles: true }, stamps: { graph: '2026-12-01', tiles: '2026-12-10', tilesMean: { 12: 31000, 14: -5, 15: 'big', 10: 3 << 20 } } })
+  assert.deepEqual(measured.features.tiles.mean, { 10: 41000, 12: 31000, 14: 22000, 15: 14000 })
 })
 
 test('the packs and tiles commands copy fixed files and date them', async () => {
@@ -415,7 +418,7 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
   writeFileSync(join(dir, 'site', 'secret.txt'), 'nope')
   mkdirSync(join(dir, 'web', 'shared'), { recursive: true })
   writeFileSync(join(dir, 'web', 'index.html'), '<!doctype html>SHELL-INDEX')
-  for (const f of ['app.css', 'app.js', 'core.js', 'host.js', 'map.js', 'glyphs.js', 'picker.js', 'core.wasm', 'manifest.webmanifest', 'icon.svg', 'sw.js', 'shared/cities.json.gz', 'shared/landmarks.json.gz', 'shared/centres.bin.gz', 'shared/land.json']) writeFileSync(join(dir, 'web', f), 'shell:' + f)
+  for (const f of ['app.css', 'app.js', 'core.js', 'host.js', 'map.js', 'street.js', 'style.js', 'glyphs.js', 'picker.js', 'core.wasm', 'manifest.webmanifest', 'icon.svg', 'sw.js', 'shared/cities.json.gz', 'shared/landmarks.json.gz', 'shared/centres.bin.gz', 'shared/land.json']) writeFileSync(join(dir, 'web', f), 'shell:' + f)
   writeFileSync(join(dir, 'web', 'extra-not-listed.js'), 'EXTRA')
   writeFileSync(join(dir, 'web', '.env'), 'DOTENV-IN-WEB')
   writeFileSync(join(dir, '.env'), 'DOTENV-OUTSIDE')
@@ -467,7 +470,7 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
         for (const key of [undefined, 'wrongwrongwrongwrongwrongwrongwrongwrong1']) {
           const r = await get(p, key, { method })
           assert.equal(r.status, 200, method + ' ' + p)
-          assert.match(r.headers.get('content-security-policy'), /^default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'/)
+          assert.match(r.headers.get('content-security-policy'), /^default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'/)
           assert.equal(r.headers.get('referrer-policy'), 'no-referrer')
           assert.equal(r.headers.get('x-content-type-options'), 'nosniff')
           assert.equal(r.headers.get('cache-control'), 'no-cache')
