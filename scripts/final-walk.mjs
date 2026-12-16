@@ -2,7 +2,7 @@
 // All service responses are local fixtures.
 import assert from 'node:assert/strict'
 import { startPreview } from './preview.mjs'
-import Pbf from 'pbf'
+import { PbfWriter } from 'pbf'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
@@ -13,7 +13,7 @@ const join = { lat: 51.5, lon: -0.12 },
   stop = { lat: 51.501, lon: -0.12 },
   target = { lat: 51.50203, lon: -0.12 }
 // A vector tile with one line in the roads layer.
-const tile = new Pbf()
+const tile = new PbfWriter()
 tile.writeMessage(3, (_, layer) => {
   layer.writeVarintField(15, 2)
   layer.writeStringField(1, 'roads')

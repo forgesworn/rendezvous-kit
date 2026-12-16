@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import Pbf from 'pbf'
+import { PbfWriter } from 'pbf'
 import { gunzipSync } from 'node:zlib'
 import { streetBatch } from '../server/tiles.mjs'
 import { downloadMap, fullMap } from '../docs/route-map.js'
 import { home } from '../docs/places.js'
 
-const source = new Pbf()
+const source = new PbfWriter()
 source.writeMessage(3, (_, layer) => {
   layer.writeVarintField(15, 2)
   layer.writeStringField(1, 'roads')
