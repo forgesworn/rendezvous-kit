@@ -4,7 +4,8 @@ import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from '../web/g
 import { across, fitIsles, nearWords, projection, usableAcross } from '../web/picker.js'
 import { canReverse, describeTrip, finishIn, moveStop, reverseTrip, sentCount, startLabel, stayLabel, stayOptions, stopProblem, stoppedStatus, timeLinePrefix, tripStatus } from '../web/stops.js'
 import { loadCore } from '../web/core.js'
-import { canPair, clearPairing, consentKey, failureText, isKey, readPairing, statusKind, writePairing } from '../web/service.js'
+import { canPair, clearPairing, consentKey, failureText, incoming, dropIncoming, isKey, readPairing, statusKind, takeFragment, writePairing } from '../web/service.js'
+import { pairingLink } from '../../server/own/lib.mjs'
 import { fixtureKey, rotatedKey } from './service-fixtures.mjs'
 import { bayStops } from './fixtures.mjs'
 import { readFileSync } from 'node:fs'
@@ -265,3 +266,28 @@ console.log('Trip words and time line prefixes for trips passed')
   assert.equal(failureText('refused', { host, status: 400 }), 'nav.example.org refused this request (400).')
   console.log('Service store, https-only pages, consent key and error classes passed')
 }
+
+// The link the server bundle prints is read by the core as it is, for the default path, a custom path and a port.
+for (const [options, service] of [
+  [{ domain: 'nav.example.org', key: fixtureKey.padEnd(43, '0') }, 'https://nav.example.org/rendezvous/'],
+  [{ domain: 'nav.example.org', key: rotatedKey.padEnd(43, '1'), path: '/a/b/' }, 'https://nav.example.org/a/b/'],
+  [{ domain: 'https://nav.example.org/', key: fixtureKey.padEnd(43, '0'), port: 8443 }, 'https://nav.example.org:8443/rendezvous/'],
+]) {
+  const link = pairingLink(options)
+  const read = core.pairing(link, false)
+  assert.equal(read.key, options.key, 'the key survives the round trip')
+  assert.equal(read.service, service, 'the service survives the round trip')
+}
+// The fragment is taken out of the address bar and the history entry at once, and held for the page.
+{
+  const key = fixtureKey.padEnd(43, '0')
+  const calls = []
+  const where = { hash: '#pair=' + key + '&service=%2Frendezvous%2F', pathname: '/', search: '' }
+  takeFragment(where, { replaceState: (...args) => calls.push(args) })
+  assert.deepEqual(calls, [[null, '', '/']], 'the history entry is replaced without the fragment')
+  assert.equal(incoming(), 'pair=' + key + '&service=%2Frendezvous%2F')
+  dropIncoming()
+  assert.equal(incoming(), null)
+  takeFragment({ hash: '#other', pathname: '/', search: '' }, { replaceState: () => assert.fail('an unrelated fragment is left alone') })
+}
+console.log('The bundle\'s pairing link reads in the core, and a fragment is taken out of the address bar and history')

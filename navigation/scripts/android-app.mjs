@@ -449,7 +449,7 @@ async function runGallery() {
   writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge, the keyboard or the edge of a scrolling list (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
   console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more') + '; ' + (covered.length ? covered.length + ' controls meet the navigation bar (see navbar.txt)' : 'no control meets the navigation bar'))
   // The guidance colours, read back from this run's pixels; a pair under 7:1 fails the run.
-  if (written.some((f) => f.startsWith('guide-'))) {
+  if (written.some((f) => f.startsWith('guide-') && existsSync(join(dir, f.replace(/\.png$/, '.nodes.json'))))) {
     writeFileSync(join(out, 'gallery-shots.txt'), written.join('\n') + '\n')
     execFileSync('node', [join(here, 'scripts', 'contrast-guidance.mjs'), 'android', dir, join(dir, 'contrast-guidance.txt'), join(out, 'gallery-shots.txt')], { stdio: 'inherit' })
   }
@@ -1731,6 +1731,31 @@ try {
       await top()
       await waitFor(withText('Ending 0000'), 'the key, by its last four')
       pass('a short key is refused in words with nothing sent, the key field hides it, and a link pairs a service that was forgotten')
+
+      // Stage 4: a pairing link, cold and warm, and as the service's page hands it over with the package named.
+      const asked = async (words) => {
+        await waitFor(dialogTitled('Connect to ' + svcHost), words)
+        assert.ok((await screen()).some(containing('One request with your service key')), 'The consent says what is sent')
+      }
+      await adb('shell', 'am', 'force-stop', PACKAGE)
+      n = mark()
+      await open(connectLink(fixtureKey))
+      await asked('the connect consent, from a cold start')
+      assert.equal(mark(), n, 'A link sends nothing before the consent')
+      await tap(await waitFor(isNo, 'Not now'))
+      await waitFor(withText('Not connected. Nothing was sent.'), 'the refusal status')
+      // Warm: the app is running and its screen is the service.
+      await open(connectLink(fixtureKey))
+      await asked('the connect consent, with the app running')
+      await tap(await waitFor(isNo, 'Not now'))
+      // The page's own hand-off: an intent URI naming the package, the key as an extra and never in the data.
+      const handoff = `intent://pair#Intent;scheme=evenway;package=${PACKAGE};S.service=${encodeURIComponent('http://127.0.0.1:' + port + '/rendezvous/')};S.key=${fixtureKey};end`
+      await adb('shell', 'am', 'start', '-W', `'${handoff}'`)
+      await asked('the connect consent, from the page hand-off')
+      await tap(await waitFor(isYes, 'Connect'))
+      await waitFor(withText('Connected to ' + svcHost + '.'), 'the connection')
+      assert.equal(since(n).filter((c) => c.path === '/rendezvous/info.json').length, 1, 'One request, after the consent')
+      pass('an evenway link opens the Connect consent cold and warm, and the page hand-off carries the key as an extra; nothing is sent first')
     } finally {
       other.close()
       mockState.redirectTo = null

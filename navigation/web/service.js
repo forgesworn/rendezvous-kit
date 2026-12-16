@@ -4,6 +4,27 @@
 // never put in a URL, a cache, the console or an error message.
 
 const entry = 'navigation-service-v1'
+
+// A pairing link opened in this page: its fragment is read and removed from the address bar and the history
+// entry before anything else runs, so no request, script or screenshot can see the key there. The text is
+// held in memory until it is taken or dropped.
+let held = null
+/** Read and remove a `#pair=` fragment. Called at load, before any other module's code, and on a later hash change. */
+export function takeFragment(where = globalThis.location, history = globalThis.history) {
+  if (!where || !/^#pair=/.test(where.hash)) return
+  held = where.hash.slice(1)
+  history.replaceState(null, '', where.pathname + where.search)
+}
+/** The held fragment text (without the #), or null. */
+export const incoming = () => held
+/** Forget the held fragment. */
+export const dropIncoming = () => {
+  held = null
+}
+takeFragment()
+
+/** Whether the service answered 401 or 403 to the key this browser holds, until its next good answer. */
+export const refusal = { on: false }
 const keyShape = /^[A-Za-z0-9_-]{43}$/
 
 /** Whether `text` is a service key: 32 random bytes as 43 base64url characters. */

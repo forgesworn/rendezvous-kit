@@ -123,6 +123,8 @@ object Visit {
     var selected = 0
     var view = "plan"
     /** Your service screen: what it says, whether its form is open, whether Change service shows Connect, and the address typed. The key is never kept here. */
+    /** A pairing link that arrived during guidance: kept in memory until guidance ends, then asked about. */
+    var pendingLink: String? = null
     var svcStatus = ""
     var svcForm = false
     var svcChange = false

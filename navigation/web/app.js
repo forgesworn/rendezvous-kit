@@ -1,5 +1,6 @@
 // Web host for the navigation core. This file wires the screen, consent and
 // platform services to core.wasm; it makes no routing or guidance decisions.
+import { canPair, checkedAt, clearPairing, consentKey, dropIncoming, featureRows, incoming, isKey, offers, readInfo, readPairing, refusal, takeFragment, writePairing } from './service.js'
 import { loadCore } from './core.js'
 import {
   serviceBase,
@@ -13,7 +14,6 @@ import {
   forgetJourney,
   installShell,
 } from './host.js'
-import { canPair, checkedAt, clearPairing, consentKey, featureRows, isKey, offers, readInfo, readPairing, writePairing } from './service.js'
 import { drawMap } from './map.js'
 import { pickPoint } from './picker.js'
 import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from './glyphs.js'
@@ -106,12 +106,14 @@ const ago = (ms) => {
 const when = (ms) =>
   new Date(ms).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 function show(section) {
-  for (const id of ['plan', 'service', 'routes', 'guide']) $(id).hidden = id !== section
+  for (const id of ['plan', 'service', 'pair', 'routes', 'guide']) $(id).hidden = id !== section
   document.body.dataset.view = section
   // The map sits in the guidance layout while following, and in the app grid otherwise.
   const map = $('map')
   if (section === 'guide') $('guide-map').prepend(map)
   else if (map.parentElement !== $('app')) $('app').prepend(map)
+  // A pairing link that arrived during guidance waits until guidance ends.
+  if (section !== 'guide' && incoming()) queueMicrotask(handleIncoming)
   map.querySelector('svg').toggleAttribute('aria-hidden', section === 'guide')
   if (section === 'guide') map.querySelector('svg').removeAttribute('role')
   else map.querySelector('svg').setAttribute('role', 'img')
@@ -2124,8 +2126,19 @@ function syncService() {
     : 'This browser is not paired with ' + service.host + ' yet. Until it is, nothing is sent to it except loading this page. No account, ads, analytics or tracking.'
   $('open-service').setAttribute('aria-label', on ? 'Your service, ' + service.host : 'Your service, not connected')
   const card = $('service-card')
-  card.hidden = on
-  if (!on) {
+  // A key the service refused asks to pair again, in the footer.
+  const refused = on && refusal.on
+  card.hidden = on && !refused
+  if (refused) {
+    $('service-card-title').textContent = 'Pair again with your service'
+    $('card-lead').textContent = service.host + " did not accept this device's key. If the key was changed, open the new pairing link."
+    $('card-rest').textContent = ''
+    $('card-connect').textContent = 'Pair again'
+    $('card-later').hidden = true
+    $('card-foot').append(card)
+  } else if (!on) {
+    $('service-card-title').textContent = 'Pair this browser'
+    $('card-connect').textContent = 'Pair this browser'
     // First run, with nothing saved and the card not yet moved: it heads the plan. Otherwise it sits in the footer.
     const top = !cardMoved() && !state.saved
     $(top ? 'card-top' : 'card-foot').append(card)
@@ -2158,7 +2171,8 @@ function svgIcon(path) {
 function renderService() {
   const record = readPairing()
   $('service-intro').textContent = record ? '' : 'This browser is not paired with ' + service.host + ' yet. Paste the pairing link or the key to find routes here.'
-  $('svc-none').hidden = !!record
+  // A refused key brings the Connect section back, so the new link can be pasted.
+  $('svc-none').hidden = !!record && !refusal.on
   $('svc-yes').hidden = !record
   $('svc-nolink').textContent = 'No pairing link? Whoever runs ' + service.host + " can make one with the setup's pair step."
   if (!record) return
@@ -2225,6 +2239,7 @@ async function connectWith(key) {
     const bytes = await request(new URL('info.json', service), { limit: 16 * 1024, timeout: 15000, key })
     const info = readInfo(bytes, service.host)
     writePairing({ key, info, checked: Date.now() })
+    refusal.on = false
     dropServiceData()
     $('key').value = ''
     clearTimeout(slow)
@@ -2350,8 +2365,69 @@ $('svc-forget').addEventListener('click', async () => {
   $('connect-title').focus()
 })
 
+document.addEventListener('service-refusal', syncService)
+
+// ---------- Pairing links opened in this page ----------
+const touch = () => matchMedia('(any-pointer: coarse)').matches
+let pairKey = null
+/** The link that hands a key to the app: the package is named on Android, so no other app can take it. */
+function handoff(key) {
+  const base = encodeURIComponent(service.href)
+  if (/Android/i.test(navigator.userAgent)) {
+    const pkg = document.querySelector('meta[name="navigation-android-package"]')?.content ?? ''
+    return 'intent://pair#Intent;scheme=evenway;package=' + pkg + ';S.service=' + base + ';S.key=' + key + ';end'
+  }
+  return 'evenway://pair#service=' + base + '&key=' + key
+}
+function leavePair() {
+  pairKey = null
+  $('open-app').setAttribute('href', '#')
+  $('pair-status').textContent = ''
+}
+function handleIncoming() {
+  const text = incoming()
+  if (!text || !$('guide').hidden) return
+  dropIncoming()
+  let link
+  try {
+    link = core.pairing(location.origin + '/#' + text, ['localhost', '127.0.0.1'].includes(location.hostname))
+  } catch {
+    return status('This pairing link is not complete. Ask whoever runs the service for a new one.')
+  }
+  if (link.service && !ownService(link.service)) return status('This link is for another service. To use it, open its address.')
+  if (!touch()) {
+    openService()
+    return connectWith(link.key)
+  }
+  pairKey = link.key
+  $('pair-title').textContent = 'Connect to ' + service.host
+  $('pair-body').textContent = 'This link pairs a device with the service at ' + service.host + '. Whoever runs it sees the routes you find.'
+  $('open-app').setAttribute('href', handoff(link.key))
+  show('pair')
+  $('pair-title').focus()
+}
+$('open-app').addEventListener('click', () => {
+  $('pair-status').textContent = 'Opening the app. If nothing happens, install the app, or use this browser.'
+})
+$('pair-browser').addEventListener('click', () => {
+  const key = pairKey
+  leavePair()
+  openService()
+  connectWith(key)
+})
+$('pair-later').addEventListener('click', () => {
+  leavePair()
+  show('plan')
+  $('open-service').focus()
+})
+window.addEventListener('hashchange', () => {
+  takeFragment()
+  handleIncoming()
+})
+
 show('plan')
 syncService()
 drawHome()
 refreshSaved()
 document.body.dataset.ready = 'true'
+handleIncoming()

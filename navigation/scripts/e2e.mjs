@@ -2185,6 +2185,100 @@ try {
       await ctx.close()
     }
     mock.features = everything
+    // Check 30: a page opened with #pair= takes the fragment out first, then shows the pair view on touch or the consent directly.
+    {
+      const androidAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36'
+      const opened = async ({ touch, agent, hash }) => {
+        const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: touch, isMobile: touch, userAgent: agent, reducedMotion: 'reduce', colorScheme: scheme })
+        watch(ctx)
+        await ctx.addInitScript(devices, { unpaired: true })
+        // Records where the address stood at every fetch: the key must never be in it.
+        await ctx.addInitScript(() => {
+          window.__seen = []
+          const first = window.fetch.bind(window)
+          window.fetch = (...args) => (window.__seen.push(location.href), first(...args))
+        })
+        const pg = await ctx.newPage()
+        pg.setDefaultTimeout(15000)
+        await pg.goto(server.site + hash)
+        await pg.waitForSelector('body[data-ready=true]')
+        return { ctx, pg }
+      }
+      const good = '#pair=' + fixtureKey + '&service=%2Frendezvous%2F'
+      calls.length = 0
+      let { ctx: tctx, pg: t } = await opened({ touch: true, agent: androidAgent, hash: good })
+      lastPage = t
+      const seen = await t.evaluate(() => window.__seen)
+      assert.ok(seen.length > 0 && seen.every((h) => !h.includes('#pair') && !h.includes(fixtureKey)), 'Check 30: no request saw the key in the address')
+      assert.ok(!t.url().includes('pair') && !t.url().includes(fixtureKey), 'The fragment is gone from the address bar')
+      assert.equal(await t.evaluate(() => history.state), null)
+      assert.equal(calls.length, 0, 'The pair view asks nothing of the service')
+      assert.equal(await t.locator('#pair').isVisible(), true, 'Touch: the pair view shows')
+      assert.equal(await t.locator('#pair-title').textContent(), 'Connect to ' + new URL(server.site).host)
+      assert.equal(await t.evaluate(() => document.activeElement.id), 'pair-title', 'The heading is focused')
+      const href = await t.locator('#open-app').getAttribute('href')
+      assert.match(href, /^intent:\/\/pair#Intent;scheme=evenway;package=dev\.forgesworn\.navigation\.placeholder;S\.service=/)
+      assert.ok(href.endsWith(';S.key=' + fixtureKey + ';end'), 'The key travels as an extra')
+      assert.equal(decodeURIComponent(href.match(/S\.service=([^;]*);/)[1]), server.site + 'rendezvous/')
+      await shot(t, 'pair-view')
+      await t.evaluate(() => document.getElementById('open-app').addEventListener('click', (e) => e.preventDefault()))
+      await t.click('#open-app')
+      assert.equal(await t.locator('#pair-status').textContent(), 'Opening the app. If nothing happens, install the app, or use this browser.')
+      await t.click('#pair-browser')
+      await consentOn(t)
+      await t.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      assert.equal(calls.filter((c) => c.url === 'info.json').length, 1, 'Use in this browser sends one request, after the consent')
+      await tctx.close()
+      // Other platforms get the evenway: link; Not now drops the key and the link.
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: good }))
+      assert.match(await t.locator('#open-app').getAttribute('href'), /^evenway:\/\/pair#service=.*&key=/)
+      await t.click('#pair-later')
+      assert.equal(await t.locator('#pair').isHidden(), true)
+      assert.equal(await t.locator('#open-app').getAttribute('href'), '#', 'Not now drops the key from the page')
+      await tctx.close()
+      // A pointer-only device goes straight to the consent.
+      calls.length = 0
+      ;({ ctx: tctx, pg: t } = await opened({ touch: false, agent: undefined, hash: good }))
+      await t.locator('#consent').waitFor({ state: 'visible' })
+      assert.equal(calls.length, 0, 'Nothing is sent before the consent')
+      await consentOn(t)
+      await t.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      await tctx.close()
+      // A link that is not complete says so on the plan, and sends nothing.
+      calls.length = 0
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: '#pair=short&service=%2Frendezvous%2F' }))
+      assert.equal(await t.locator('#status').textContent(), 'This pairing link is not complete. Ask whoever runs the service for a new one.')
+      assert.equal(calls.length, 0)
+      await tctx.close()
+      // A link for another service is refused before anything is asked.
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: '#pair=' + fixtureKey + '&service=%2Felsewhere%2F' }))
+      assert.equal(await t.locator('#status').textContent(), 'This link is for another service. To use it, open its address.')
+      assert.equal(calls.length, 0)
+      await tctx.close()
+    }
+    // Stage 5: a key the service refuses asks to pair again, and pairing again clears it.
+    {
+      const { ctx: rctx, pg: r } = await fresh({})
+      lastPage = r
+      mock.key = rotatedKey
+      await r.click('#open-service')
+      await r.click('#svc-test')
+      await r.locator('#service-status', { hasText: 'did not accept this key' }).waitFor()
+      await r.click('#service-back')
+      await r.locator('#service-card-title', { hasText: 'Pair again with your service' }).waitFor()
+      assert.equal(await r.evaluate(() => document.getElementById('service-card').parentElement.id), 'card-foot', 'The card sits in the footer')
+      assert.match(await r.locator('#card-lead').textContent(), /did not accept this device's key\. If the key was changed, open the new pairing link\./)
+      await shot(r, 'plan-key-refused')
+      await r.evaluate((l) => (window.__clip = l), link(rotatedKey))
+      await r.click('#card-connect')
+      await r.click('#paste')
+      await consentOn(r)
+      await r.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      await r.click('#service-back')
+      assert.equal(await r.locator('#service-card').isHidden(), true, 'Pairing again clears the card')
+      mock.key = fixtureKey
+      await rctx.close()
+    }
     console.log('Your service, the not-paired plan, feature gating, consent wording and Privacy and data passed')
   }
   assert.deepEqual(unexpected, [], 'No context requested anything outside the app origin')

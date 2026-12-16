@@ -2266,6 +2266,11 @@ class MainActivity : Activity() {
         val text = if (data.encodedFragment.isNullOrEmpty() && given.hasExtra("key"))
             "evenway://pair#service=" + Uri.encode(given.getStringExtra("service") ?: "") + "&key=" + (given.getStringExtra("key") ?: "")
         else data.toString()
+        // Guidance is never interrupted: the link waits until it ends, then asks as usual.
+        if (v.view == "guide" && v.session != null) {
+            v.pendingLink = text
+            return
+        }
         v.view = "service"
         v.svcStatus = ""
         render()
@@ -2404,6 +2409,15 @@ class MainActivity : Activity() {
         privacyView.visibility = if (screen == "privacy") View.VISIBLE else View.GONE
         serviceView.visibility = if (screen == "service") View.VISIBLE else View.GONE
         if (screen == "service") renderService()
+        val waiting = v.pendingLink
+        if (waiting != null && screen != "guide") {
+            v.pendingLink = null
+            v.view = "service"
+            v.svcStatus = ""
+            render()
+            receive(waiting, typed = false)
+            return
+        }
         statusIcons(screen != "guide")
         if (screen == "routes") renderRoutes()
         renderSavedCard()
@@ -2435,6 +2449,14 @@ class MainActivity : Activity() {
     fun confirmForgetFromGallery() = confirmForget()
 
     fun openPrivacyFromGallery() = openPrivacy()
+
+    /** The key field focused with the keyboard up, as a person typing the key sees the form. */
+    fun focusKeyFromGallery() {
+        svcKeyField.post {
+            svcKeyField.requestFocus()
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(svcKeyField, 0)
+        }
+    }
 
     /** The final walk's consent on the leg open, and Save on the trip, as the buttons would open them. */
     fun finalWalkFromGallery() = checkWalk(NavCore.Stage.WALK)

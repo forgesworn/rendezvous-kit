@@ -1,7 +1,7 @@
 // Platform services for the web host. Native hosts implement the same small
 // set: fetch from the chosen service, device location, local voices and
 // local storage. Nothing here keeps a position, a search or a route history.
-import { canPair, failure, readPairing, statusKind } from './service.js'
+import { canPair, failure, readPairing, refusal, statusKind } from './service.js'
 
 /** The routing and data service. Set it in index.html to self-host. */
 export function serviceBase(doc = document) {
@@ -11,6 +11,12 @@ export function serviceBase(doc = document) {
   if ((url.protocol !== 'https:' && !local) || url.username || url.password || url.search || url.hash)
     throw Error('Use an HTTPS service without credentials.')
   return url
+}
+
+function setRefusal(on) {
+  if (refusal.on === on) return
+  refusal.on = on
+  document.dispatchEvent(new Event('service-refusal'))
 }
 
 /**
@@ -40,7 +46,12 @@ export async function request(url, { body, limit = 4 << 20, timeout = 20000, sig
   })
   // A refused redirect arrives opaque, so its target cannot be read or followed.
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw failure('redirect', { host })
-  if (!res.ok) throw failure(statusKind(res.status, new URL(url).pathname.endsWith('/info.json')), { host, status: res.status, address: new URL('./', url).href })
+  if (!res.ok) {
+    const kind = statusKind(res.status, new URL(url).pathname.endsWith('/info.json'))
+    if (kind === 'key' && !key) setRefusal(true)
+    throw failure(kind, { host, status: res.status, address: new URL('./', url).href })
+  }
+  if (!key) setRefusal(false)
   if (Number(res.headers.get('content-length')) > limit) throw Error('Response too large')
   const reader = res.body.getReader()
   const parts = []

@@ -72,7 +72,7 @@ h3 { font-size: 1rem; font-weight: 700; margin: 24px 0 8px; }
 #map { position: relative; min-height: 0; overflow: hidden; background: var(--surface); }
 #canvas { width: 100%; height: 100%; display: block; }
 .sheet { background: var(--canvas); overflow-y: auto; min-height: 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
-body:is([data-view='plan'], [data-view='service']) #map { display: none; }
+body:is([data-view='plan'], [data-view='service'], [data-view='pair']) #map { display: none; }
 body[data-view='routes'] #app { grid-template-rows: clamp(160px, 30dvh, 320px) 1fr; }
 body[data-view='routes'] #map { grid-row: 1; }
 body[data-view='routes'] #routes { grid-row: 2; }
@@ -354,7 +354,7 @@ dialog .actions button { flex: 1 1 140px; min-height: 52px; }
   #app { grid-template-columns: minmax(320px, 420px) 1fr; grid-template-rows: 1fr !important; }
   #map { grid-column: 2; grid-row: 1; }
   .sheet { grid-column: 1; grid-row: 1; border-right: 1px solid var(--line); padding-inline: 16px; }
-  body:is([data-view='plan'], [data-view='service']) #map { display: block; }
+  body:is([data-view='plan'], [data-view='service'], [data-view='pair']) #map { display: block; }
   body[data-view='routes'] #map, body[data-view='routes'] #routes { grid-row: 1; }
   .back { position: static; margin-bottom: 12px; }
   .bar { bottom: calc(-16px - env(safe-area-inset-bottom)); margin: 0 -16px calc(-16px - env(safe-area-inset-bottom)); padding-inline: 16px; }
@@ -369,8 +369,8 @@ dialog .actions button { flex: 1 1 140px; min-height: 52px; }
 }
 /* Short landscape (a phone on a mount): the form takes two columns, with no map. */
 @media (orientation: landscape) and (max-height: 479px) {
-  body:is([data-view='plan'], [data-view='service']) #app { grid-template-columns: 1fr; }
-  body:is([data-view='plan'], [data-view='service']) #map { display: none; }
+  body:is([data-view='plan'], [data-view='service'], [data-view='pair']) #app { grid-template-columns: 1fr; }
+  body:is([data-view='plan'], [data-view='service'], [data-view='pair']) #map { display: none; }
   /* Two columns that scroll on their own, so Find routes stays in view beside a long list of stops. */
   #plan { grid-column: 1; border-right: 0; overflow: hidden; display: flex; flex-direction: column; }
   #plan form { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; align-items: stretch; }
@@ -464,3 +464,7 @@ body[data-walks='off'] :is(#check-first-walk, #check-walk) { display: none; }
 body[data-traffic='off'] #traffic-section { display: none; }
 @media (orientation: landscape) and (max-height: 479px) { .service-card .rest { display: none; } }
 #service button.text { padding-inline: 0; }
+a.button { display: block; box-sizing: border-box; min-height: 56px; padding: 15px 20px; border-radius: 999px; font-weight: 700; text-align: center; text-decoration: none; margin-top: 12px; }
+#pair h3, #pair button { margin-top: 8px; }
+#pair-title { margin-bottom: 8px; overflow-wrap: anywhere; }
+@media (orientation: landscape) and (max-height: 479px) { #pair-title { font-size: 1.25rem; } }

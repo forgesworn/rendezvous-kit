@@ -7,6 +7,7 @@
     <!-- Routing, traffic and postcode packs. Point this at your own service to self-host.
          A service on another origin must also be added to connect-src below. -->
     <meta name="navigation-service" content="/rendezvous/" />
+    <meta name="navigation-android-package" content="dev.forgesworn.navigation.placeholder" />
     <meta name="theme-color" content="#0d1b2a" />
     <meta
       http-equiv="Content-Security-Policy"
@@ -130,6 +131,18 @@
         <div class="row">
           <button id="card-connect" type="button" class="secondary">Pair this browser</button>
           <button id="card-later" type="button" class="text">Not now</button>
+        </div>
+      </section>
+
+      <section id="pair" class="sheet" aria-labelledby="pair-title" hidden>
+        <div class="service-body">
+          <h2 id="pair-title" tabindex="-1"></h2>
+          <p id="pair-body"></p>
+          <a id="open-app" class="button primary" href="#">Open in the app</a>
+          <p class="hint field-hint">Needs the app on this phone.</p>
+          <button id="pair-browser" type="button" class="secondary">Use in this browser</button>
+          <button id="pair-later" type="button" class="text">Not now</button>
+          <p id="pair-status" class="status" role="status" aria-live="polite"></p>
         </div>
       </section>
 
