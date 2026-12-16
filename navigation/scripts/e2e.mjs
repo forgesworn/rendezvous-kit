@@ -2,7 +2,7 @@
 // contract written as assertions. Public landmarks and synthetic shapes only.
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [NAV_BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
 import assert from 'node:assert/strict'
-import { gzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
 import { readFileSync } from 'node:fs'
 import { bayLanes, bayStops, bayWalks, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
@@ -31,7 +31,28 @@ const stopPins = [stopsFix.legs[0].request.from, stopsFix.legs[0].request.to, st
 const nodeCore = await loadCore(readFileSync(new URL('../web/core.wasm', import.meta.url)))
 // Each leg's chosen road, as the page decodes it, to drive guidance along.
 const legPaths = stopsFix.legs.map((l) => nodeCore.plan(l.request, JSON.stringify(l.response)).summary()[0].path)
-mock.stops = { fail: null, hold: null }
+mock.stops = { fail: null, hold: null, noFerry: false }
+// Readable names for the trip's pins: the built-in landmark list with these public names put at the fixture's own
+// points (the real Cardiff Castle entry moves to the destination's pin), so each pin is chosen by name.
+const stopNames = new Map([
+  [0, undefined],
+  [1, 'Senedd'],
+  [2, 'Wales Millennium Centre, Cardiff Bay'],
+  [3, 'Cardiff Castle'],
+])
+const landmarks = (() => {
+  const list = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/landmarks.json.gz', import.meta.url))))
+  const named = [...stopNames.values()].filter(Boolean)
+  const row = (name, pin) => [name, 'attraction', Math.round(pin.lat * 1e5), Math.round(pin.lon * 1e5)]
+  const kept = list.filter((r) => !named.includes(r[0]) && !/^(Senedd|Wales Millennium Centre)/.test(r[0]))
+  return gzipSync(JSON.stringify([...kept, ...[...stopNames].filter(([, n]) => n).map(([k, n]) => row(n, stopPins[k]))]))
+})()
+// The finish line needs a trip with no ferry ahead, so the core gives its minutes after each stage.
+const noFerry = (response) => {
+  const copy = JSON.parse(JSON.stringify(response))
+  for (const t of [copy.trip, ...(copy.alternates ?? []).map((a) => a.trip)]) for (const l of t.legs) for (const m of l.maneuvers) delete m.ferry
+  return copy
+}
 const walkTurns = [
   { type: 1, text: 'Walk south on the footway.' },
   { type: 10, text: 'Turn right onto the footway.' },
@@ -85,7 +106,7 @@ async function answer(req, res, path) {
       }
       const fail = mock.stops.fail?.leg === leg ? mock.stops.fail.answer : null
       if (fail) return res.writeHead(fail.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(fail.body))
-      return json(stopsFix.legs[leg].response)
+      return json(mock.stops.noFerry ? noFerry(stopsFix.legs[leg].response) : stopsFix.legs[leg].response)
     }
     if (from.lat > 55) return json({ trip: edinburgh.trip })
     if (from.lat > 54.5) return json({ trip: border.trip })
@@ -896,12 +917,13 @@ try {
   // location stops at every stop and starts again only when the traveller says so.
   mock.stops.active = true
   const pinText = (p) => p.lat + ', ' + p.lon
-  const pinName = (p) => p.lat.toFixed(5) + ', ' + p.lon.toFixed(5)
+  const pinName = (p) => stopNames.get(stopPins.indexOf(p)) ?? p.lat.toFixed(5) + ', ' + p.lon.toFixed(5)
   const [pinA, pinS1, pinS2, pinB] = stopPins
   const tripContext = async (viewport, { localVoice = false } = {}) => {
     const ctx = await browser.newContext({ viewport, timezoneId: 'Europe/London', reducedMotion: 'reduce', colorScheme: scheme })
     watch(ctx)
     await ctx.addInitScript(devices, { localVoice })
+    await ctx.route('**/shared/landmarks.json.gz', (r) => r.fulfill({ status: 200, contentType: 'application/gzip', body: landmarks }))
     const p = await ctx.newPage()
     p.setDefaultTimeout(15000)
     await p.goto(server.site)
@@ -909,7 +931,8 @@ try {
     return [ctx, p]
   }
   const placeIn = async (p, id, pin) => {
-    await p.fill('#' + id, pinText(pin))
+    // The list matches words, not commas: the part before one finds the place.
+    await p.fill('#' + id, stopNames.get(stopPins.indexOf(pin))?.split(',')[0] ?? pinText(pin))
     await p.locator('#' + id + '-results button').first().click()
   }
   // A plain two-point route the mock answers: the castle to the Senedd.
@@ -1154,7 +1177,7 @@ try {
     for (const [label, text] of labels) for (const word of text.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w))) assert.ok(label.includes(word.replace(/[,.]$/, '')), 'The name has the visible word ' + word + ': ' + label)
     assert.deepEqual(await t.locator('button.leg .leg-time').allTextContents(), ['10 min', '3 min', '7 min'])
     assert.deepEqual(await t.locator('button.leg .leg-line').allTextContents().then((x) => x.filter((l) => / km/.test(l))), ['2.8 km · Stay 20 min', '1.1 km', '3.2 km'])
-    assert.equal(await $t('save').isHidden(), true, 'Saving a trip waits for the core')
+    assert.equal(await $t('save').isVisible(), true, 'A trip can be saved')
     assert.equal(await t.locator('#canvas polyline.route-main').count(), 3, 'Three legs on the map')
     assert.equal(await t.locator('#canvas .stop-num').allTextContents().then((x) => x.join()), '1,2', 'Numbered stop markers')
     assert.equal(await t.locator('#canvas .route-alt').count(), 0, 'No alternatives on the trip map')
@@ -1224,6 +1247,7 @@ try {
     await $t('next-stage').click()
     await t.waitForFunction(() => window.__geo.starts === 2)
     assert.match(await $t('eta').textContent(), /^Road route ends about \d\d:\d\d$/)
+    assert.ok(await $t('finish').isHidden(), 'With a ferry ahead the core gives no finish, so none is shown')
     await emitAlong(t, legPaths[0], 40)
     await emitEnd(t, legPaths[0])
     await $t('next-stage').filter({ hasText: 'Next · Final walk' }).waitFor()
@@ -1318,6 +1342,146 @@ try {
     await ctx.close()
   }
   {
+    // The finish line: the core's minutes after this stage, with no ferry ahead. Absent otherwise.
+    mock.stops.noFerry = true
+    const [ctx, t] = await tripContext({ width: 390, height: 844 })
+    lastPage = t
+    const $t = (id) => t.locator('#' + id)
+    await planTrip(t)
+    await $t('find').click()
+    await answerConsent(t, 'Find routes with stops', 'yes')
+    await $t('routes').waitFor({ state: 'visible' })
+    const plans = stopsFix.legs.map((l) => nodeCore.plan(l.request, JSON.stringify(noFerry(l.response))))
+    const tc = nodeCore.trip()
+    plans.forEach((plan, k) => tc.set(k, plan, 0))
+    const record = tc.record(stopPins.slice(1).map((_, k) => pinName(stopPins[k + 1])), [20, 0], 0)
+    const sess = nodeCore.guidePart(record, 0, 'road')
+    const info = sess.info()
+    sess.free()
+    assert.equal(typeof info.afterMinutes, 'number', 'The core gives minutes after the first leg when no ferry is ahead')
+    const clock = (ms) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })
+    const lo = Date.now()
+    await $t('start').click()
+    await answerConsent(t, 'Follow with your location', 'yes')
+    await $t('guide').waitFor({ state: 'visible' })
+    await t.waitForFunction(() => window.__geo.starts === 1)
+    const shown = await $t('finish').textContent()
+    const hi = Date.now()
+    const wanted = [clock(lo + (info.minutes + info.afterMinutes) * 60000), clock(hi + (info.minutes + info.afterMinutes) * 60000)]
+    assert.match(shown, /^Finish about \d\d:\d\d, with stays$/)
+    assert.ok(wanted.some((w) => shown === 'Finish about ' + w + ', with stays'), shown + ' against ' + wanted)
+    await shot(t, 'guide-finish-stops')
+    await emitAlong(t, legPaths[0], 40)
+    await emitEnd(t, legPaths[0])
+    assert.ok(await $t('finish').isHidden(), 'No finish line at a stop')
+    await ctx.close()
+    mock.stops.noFerry = false
+  }
+  {
+    // Saved trips: one slot shared with a single route. Nothing is stored before consent.
+    const [ctx, t] = await tripContext({ width: 390, height: 844 })
+    lastPage = t
+    const $t = (id) => t.locator('#' + id)
+    const slot = () => t.evaluate(async () => { if (!(await caches.keys()).includes('navigation-journey-v1')) return null; const c = await caches.open('navigation-journey-v1'); const [k] = await c.keys(); return k ? (await (await c.match(k)).json()) : null })
+    assert.equal(await slot(), null, 'Nothing is stored at the start')
+    // A single route first: it takes the slot.
+    await planRoute(t)
+    await $t('find').click()
+    await answerConsent(t, 'Find routes online', 'yes')
+    await $t('routes').waitFor({ state: 'visible' })
+    await $t('save').click()
+    await t.locator('#consent-title', { hasText: 'Save for offline use' }).waitFor()
+    assert.doesNotMatch(await $t('consent').innerText(), /Includes|Replaces/)
+    await t.locator('#consent button[value=yes]').click()
+    await $t('routes-status').filter({ hasText: /^Saved on this device/ }).waitFor()
+    assert.equal((await slot()).journey.version, 1, 'A single route is a version 1 record')
+    await $t('back').click()
+    await $t('saved').waitFor({ state: 'visible' })
+    assert.equal(await $t('saved-title').textContent(), 'Saved route')
+    // Now a trip: its consent says what it includes and what it replaces; refusing stores nothing.
+    await planTrip(t)
+    await $t('find').click()
+    await answerConsent(t, 'Find routes with stops', 'yes')
+    await $t('routes').waitFor({ state: 'visible' })
+    assert.ok(await $t('save').isVisible(), 'A trip can be saved')
+    const before = JSON.stringify(await slot())
+    await $t('save').click()
+    await t.locator('#consent-title', { hasText: 'Save for offline use' }).waitFor()
+    const text = await $t('consent').innerText()
+    assert.match(text, /Includes\s*Your start, 2 stops and destination, the stay times, and the chosen route for each leg\./)
+    assert.match(text, /Replaces\s*Your saved route to /)
+    await shot(t, 'consent-save-stops')
+    await t.locator('#consent button[value=no]').click()
+    assert.equal(JSON.stringify(await slot()), before, 'Refusing stores nothing and keeps the saved route')
+    await $t('save').click()
+    await answerConsent(t, 'Save for offline use', 'yes')
+    await $t('routes-status').filter({ hasText: /^Saved on this device/ }).waitFor()
+    const saved = await slot()
+    assert.deepEqual(Object.keys(saved.journey).sort(), ['index', 'parts', 'stays', 'version'], 'Only the record, with no progress')
+    assert.deepEqual([saved.journey.version, saved.journey.index, saved.journey.stays, saved.journey.parts.length], [2, 0, [20, 0], 3])
+    assert.deepEqual(saved.journey.parts.map((x) => x.name), [pinName(pinS1), pinName(pinS2), pinName(pinB)])
+    assert.ok(!/position|progress|resume|stage|accuracy/i.test(Object.keys(saved.journey).concat(saved.journey.parts.flatMap(Object.keys)).join()), 'No position or progress is stored')
+    // The plan's card.
+    await $t('back').click()
+    await $t('saved').waitFor({ state: 'visible' })
+    assert.equal(await $t('saved-title').textContent(), 'Saved trip')
+    assert.equal(await $t('saved-name').textContent(), 'Cardiff Castle')
+    assert.match(await $t('saved-detail').textContent(), /^Car · 2 stops · saved \d{1,2} \w{3} \d{4}$/)
+    assert.equal(await $t('open-saved').getAttribute('aria-label'), 'Open saved trip to Cardiff Castle')
+    await shot(t, 'plan-saved-stops')
+    // Reopen with the service unreachable: totals from the core, parts guided from the record.
+    unreachable = true
+    const sent = calls.length
+    await $t('open-saved').click()
+    await $t('routes').waitFor({ state: 'visible' })
+    assert.equal(await $t('routes-title').textContent(), 'Trip to Cardiff Castle')
+    assert.equal(await $t('routes-from').textContent(), 'Car · 2 stops · saved route')
+    assert.equal(await t.locator('button.leg').count(), 3)
+    const savedWords = await t.evaluate(() => ({ time: document.getElementById('trip-time').textContent, km: document.getElementById('trip-km').textContent, stays: document.getElementById('trip-stays').textContent }))
+    const want = nodeCore.savedTripSummary(saved.journey)
+    assert.equal(savedWords.time, want.durationMinutes + ' min', 'The totals are the core\'s own for the saved record')
+    assert.equal(savedWords.km, want.distanceKm.toFixed(1) + ' km')
+    assert.match(savedWords.stays, /20 min of stays/)
+    assert.doesNotMatch(await $t('leg-list').innerText(), /Route \d of \d|Change/, 'No choice on a saved trip')
+    assert.equal((await t.locator('button.leg').first().innerText()).match(/Directions/)?.length, 1)
+    assert.ok(await $t('save').isHidden(), 'Nothing to save again')
+    assert.ok(await $t('check-traffic').isHidden(), 'No traffic request on a saved trip')
+    assert.equal(await $t('traffic-note').textContent(), 'Saved trip. Traffic reports are not stored with it.')
+    assert.equal(await $t('start').textContent(), 'Start')
+    await shot(t, 'routes-saved-stops')
+    await t.locator('button.leg').nth(1).click()
+    assert.equal(await $t('routes-title').textContent(), 'Leg 2 of 3')
+    assert.ok(await $t('step-list').locator('li').count() > 1, 'The leg lists its directions')
+    assert.equal(await $t('start').textContent(), 'Start from this leg')
+    await $t('start').click()
+    await answerConsent(t, 'Follow with your location', 'yes')
+    await $t('guide').waitFor({ state: 'visible' })
+    await t.waitForFunction(() => window.__geo.starts === 1)
+    assert.equal(await $t('turn-text').textContent(), 'Drive south on the bay road.')
+    assert.match(await $t('eta').textContent(), /^Arrive at stop 2 about \d\d:\d\d$/)
+    await emitAlong(t, legPaths[1], 40)
+    await emitEnd(t, legPaths[1])
+    await t.locator('#turn-text', { hasText: /Stop 2 of 2\.$/ }).waitFor()
+    assert.equal(await $t('next-stage').textContent(), 'Next · ' + pinName(pinB))
+    await $t('stop').click()
+    await $t('routes').waitFor({ state: 'visible' })
+    assert.equal(calls.length, sent, 'Reopening and guiding a saved trip sends nothing')
+    unreachable = false
+    // Delete: a confirmation first, then the slot is empty.
+    await $t('back').click()
+    await $t('forget-saved').click()
+    await t.locator('#consent-title', { hasText: 'Delete saved trip' }).waitFor()
+    assert.match(await $t('consent').innerText(), /The trip to Cardiff Castle, with its 2 stops, is removed from this device\./)
+    await shot(t, 'delete-confirm-stops')
+    await t.locator('#consent button[value=no]').click()
+    assert.equal((await slot()).journey.version, 2, 'Cancelling keeps the trip')
+    await $t('forget-saved').click()
+    await answerConsent(t, 'Delete saved trip', 'yes')
+    await $t('saved').waitFor({ state: 'hidden' })
+    assert.equal(await slot(), null, 'Deleting removes the trip')
+    await ctx.close()
+  }
+  {
     // With an on-device voice the note at a stop is spoken once and not announced.
     const [ctx, v] = await tripContext({ width: 390, height: 844 }, { localVoice: true })
     lastPage = v
@@ -1406,6 +1570,9 @@ try {
     assert.deepEqual(await small('#routes'), [], size + ' routes have small targets')
     assert.ok(await inView('start'), size + ' Start is out of view')
     await shot(p, 'routes-stops-' + size)
+    assert.match(await p.locator('button.leg').nth(0).getAttribute('aria-label'), /^Leg 1 of 3, to stop 1, Senedd\. 6 min, 2\.4 km\. Stay 20 min\./, size + ' the leg is named for its stop')
+    assert.equal(await p.locator('button.leg .leg-name').nth(1).textContent(), 'Wales Millennium Centre, Cardiff Bay')
+    assert.ok(await p.evaluate(() => [...document.querySelectorAll('button.leg')].every((b) => b.scrollWidth <= b.clientWidth + 1)), size + ' a long stop name stays inside its row')
     await p.locator('button.leg').nth(1).click()
     assert.ok(await inView('start'), size + ' Start from this leg is out of view')
     assert.deepEqual(await small('#routes'), [], size + ' leg view has small targets')
@@ -1419,6 +1586,8 @@ try {
     await p.evaluate(([pts]) => window.__emit(pts, 4), [[legPaths[0].at(-1), legPaths[0].at(-1), legPaths[0].at(-1)]])
     await p.locator('#turn-text', { hasText: /Stop 1 of 2\. Planned stay 20 minutes\.$/ }).waitFor()
     assert.ok((await inView('next-stage')) && (await inView('stop')), size + ' Next and Stop are in view at a stop')
+    assert.equal(await p.locator('#next-stage').textContent(), 'Next · Wales Millennium Centre, Cardiff Bay', size + ' the long name is shown whole')
+    assert.ok(await p.evaluate(() => { const n = document.getElementById('next-stage'); return n.scrollWidth <= n.clientWidth + 1 && n.getBoundingClientRect().right <= innerWidth }), size + ' the long Next label stays on the screen')
     await shot(p, 'guide-stop-end-' + size)
     await p.click('#next-stage')
     await p.waitForFunction(() => window.__geo.starts === 2)

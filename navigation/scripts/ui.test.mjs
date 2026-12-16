@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from '../web/glyphs.js'
 import { across, fitIsles, nearWords, projection, usableAcross } from '../web/picker.js'
-import { canReverse, describeTrip, moveStop, reverseTrip, sentCount, startLabel, stayLabel, stayOptions, stopProblem, stoppedStatus, timeLinePrefix, tripStatus } from '../web/stops.js'
+import { canReverse, describeTrip, finishIn, moveStop, reverseTrip, sentCount, startLabel, stayLabel, stayOptions, stopProblem, stoppedStatus, timeLinePrefix, tripStatus } from '../web/stops.js'
 import { loadCore } from '../web/core.js'
 import { bayStops } from './fixtures.mjs'
 import { readFileSync } from 'node:fs'
@@ -147,6 +147,40 @@ const prefix = (part, stage) => {
     session.free()
   }
 }
+// The finish line follows the core's own minutes after a stage, and is absent with a ferry ahead.
+assert.equal(finishIn({}, 5), null)
+assert.equal(finishIn({ afterMinutes: 27 }, 5), 32)
+const open = (part, stage) => {
+  const session = core.guidePart(record, part, stage)
+  try {
+    return session.info()
+  } finally {
+    session.free()
+  }
+}
+assert.equal(open(0, 'road').afterMinutes, undefined, 'A ferry ahead gives no minutes after')
+const dry = (leg) => ({ ...leg, response: JSON.parse(JSON.stringify(leg.response, (k, v) => (k === 'ferry' ? undefined : v))) })
+const tripDry = core.trip()
+stops.legs.forEach((leg, k) => tripDry.set(k, core.plan(dry(leg).request, bytes(dry(leg).response)), 0))
+const recordDry = tripDry.record(stops.names, [20, 0], 0)
+const dryInfo = (part) => {
+  const session = core.guidePart(recordDry, part, 'road')
+  try {
+    return session.info()
+  } finally {
+    session.free()
+  }
+}
+const dryTotals = core.savedTripSummary(recordDry)
+// Minutes after the first leg's road: its stay, then legs 2 and 3.
+assert.equal(dryInfo(0).afterMinutes, dryTotals.legs[0].stay + dryTotals.legs[1].minutes + dryTotals.legs[2].minutes)
+assert.equal(dryInfo(2).afterMinutes, 0, 'Nothing follows the last leg')
+assert.ok(Math.abs(dryInfo(0).minutes + dryInfo(0).afterMinutes - dryTotals.durationMinutes) <= 1, 'This stage plus what follows is the whole trip')
+// The saved trip is totalled from its record alone, and says what the live trip said.
+const liveWords = describeTrip(tripCore.summary([20, 0]), { names: stops.names, choices: [2, 2, 1], selected: [0, 0, 0] })
+const savedSummary = core.savedTripSummary(record)
+assert.deepEqual(describeTrip(savedSummary, { names: stops.names, choices: [1, 1, 1], selected: [0, 0, 0] }).legs.map((l) => [l.time, l.detail]), liveWords.legs.map((l) => [l.time, l.detail]))
+assert.equal(describeTrip(savedSummary, { names: stops.names, choices: [1, 1, 1], selected: [0, 0, 0] }).legs[0].choice, 'Directions', 'A saved trip offers no choice')
 assert.equal(prefix(0, 'firstWalk'), 'First walk ends about ')
 assert.equal(prefix(0, 'road'), 'Road route ends about ')
 assert.equal(prefix(0, 'walk'), 'Arrive at stop 1 about ')

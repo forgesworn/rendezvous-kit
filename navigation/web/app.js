@@ -21,6 +21,7 @@ import {
   describeTrip,
   distance,
   duration,
+  finishIn,
   maxStops,
   moveStop,
   reverseTrip,
@@ -64,6 +65,7 @@ const state = {
   // Trips with stops. `stops` are the Plan rows; `trip` holds the legs while Routes is open.
   stops: [],
   trip: null,
+  savedTrip: null,
   leg: null,
   record: null,
   resume: null,
@@ -133,6 +135,11 @@ function element(tag, props = {}, ...children) {
 // A refusal is never remembered as consent; nothing is stored between visits.
 // Structure: title, lede, labelled facts, then a verb. Facts name {host} and
 // say what the server sees.
+/** What the saved slot holds, route or trip: its place, mode and (for a trip) its stops. */
+const savedInfo = (saved) => {
+  const j = saved.journey
+  return j.version === 2 ? { trip: true, name: j.parts.at(-1).name, mode: j.parts[0].mode, stops: j.parts.length - 1 } : { trip: false, name: j.name, mode: j.mode }
+}
 const browserPositioning = 'Your browser decides how, and may use nearby Wi-Fi or mobile networks.'
 const disclosures = {
   postcode: (area) => ({
@@ -232,6 +239,12 @@ const disclosures = {
     ],
     yes: 'Check walk',
   }),
+  forget: (saved) => ({
+    title: 'Delete saved trip',
+    lede: 'The trip to ' + saved.name + ', with its ' + saved.stops + ' stops, is removed from this device.',
+    facts: [],
+    yes: 'Delete',
+  }),
   lists: () => ({
     title: 'Download the full place lists',
     lede: "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
@@ -243,12 +256,14 @@ const disclosures = {
     ],
     yes: 'Download',
   }),
-  save: () => ({
+  // `trip` is the number of stops when a trip with stops is being saved.
+  save: (trip) => ({
     title: 'Save for offline use',
     lede: '',
     facts: [
       ['Kept on', 'This device, until you delete it.'],
-      ...(state.saved ? [['Replaces', 'Your saved route to ' + state.saved.journey.name + '.']] : []),
+      ...(trip === undefined ? [] : [['Includes', 'Your start, ' + trip + (trip === 1 ? ' stop' : ' stops') + ' and destination, the stay times, and the chosen route for each leg.']]),
+      ...(state.saved ? [['Replaces', savedInfo(state.saved).trip ? 'Your saved trip to ' + savedInfo(state.saved).name + ', with its ' + savedInfo(state.saved).stops + ' stops.' : 'Your saved route to ' + savedInfo(state.saved).name + '.']] : []),
       ['Also kept', 'The app’s own files, so it opens without a connection.'],
       ['Not covered', 'A different route still needs a connection.'],
     ],
@@ -275,7 +290,7 @@ function ask(kind, ...args) {
       () => {
         const yes = dialog.returnValue === 'yes'
         // Saving, rerouting, checking a walk and a trip with stops are confirmed every time.
-        if (yes && !['save', 'reroute', 'walk', 'stops'].includes(kind)) state.allowed.add(key)
+        if (yes && !['save', 'reroute', 'walk', 'stops', 'forget'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -851,7 +866,7 @@ function freePlans() {
     state.trip.core.free()
     state.trip = null
   } else state.plan?.free()
-  Object.assign(state, { plan: null, leg: null, record: null, resume: null })
+  Object.assign(state, { plan: null, savedTrip: null, leg: null, record: null, resume: null })
 }
 
 /** The Routes screen as a single route shows it. */
@@ -898,7 +913,7 @@ function renderTrip() {
   $('routes').dataset.mode = 'trip'
   $('leg-line').hidden = true
   $('traffic-section').hidden = true
-  $('save').hidden = true
+  $('save').hidden = false
   const stops = t.places.stops.length
   heading('Trip to ', t.places.to.name)
   $('routes-from').textContent = 'From ' + t.places.from.name + ' · ' + stops + (stops === 1 ? ' stop · ' : ' stops · ') + modeName[t.mode]
@@ -907,6 +922,13 @@ function renderTrip() {
     choices: t.legs.map((l) => l.summary.length),
     selected: t.legs.map((l) => l.selected),
   })
+  fillTripBlock(words, openLeg)
+  $('start').textContent = startLabel(state.resume, t.legs.length)
+  $('start').className = 'primary'
+  drawTripMap()
+}
+/** The totals and one button per leg, from the core's words for them. */
+function fillTripBlock(words, open) {
   $('trip-time').textContent = words.time
   $('trip-km').textContent = words.distance
   $('trip-spoken').textContent = words.spoken
@@ -930,14 +952,12 @@ function renderTrip() {
       )
       button.setAttribute('aria-label', leg.label)
       button.firstChild.setAttribute('aria-hidden', 'true')
-      button.addEventListener('click', () => openLeg(k))
+      button.addEventListener('click', () => open(k))
       return element('li', {}, button)
     }),
   )
-  $('start').textContent = startLabel(state.resume, t.legs.length)
-  $('start').className = 'primary'
-  drawTripMap()
 }
+
 function drawTripMap() {
   const t = state.trip
   drawMap($('canvas'), {
@@ -967,7 +987,8 @@ function openLeg(k) {
 }
 function closeLeg() {
   const k = state.leg
-  renderTrip()
+  if (state.trip) renderTrip()
+  else renderSavedTrip()
   $('routes-status').textContent = ''
   $('leg-list').children[k]?.querySelector('button').focus()
 }
@@ -1190,8 +1211,8 @@ async function checkWalk(key) {
 $('check-first-walk').addEventListener('click', () => checkWalk('firstWalk'))
 $('check-walk').addEventListener('click', () => checkWalk('walk'))
 
-function renderSteps(journey) {
-  const guide = core.guide(journey)
+function renderSteps(journey, session) {
+  const guide = session ?? core.guide(journey)
   try {
     const info = guide.info()
     const between = legs(info.steps)
@@ -1208,7 +1229,7 @@ function renderSteps(journey) {
       }),
     )
   } finally {
-    guide.free()
+    if (!session) guide.free()
   }
 }
 
@@ -1315,14 +1336,14 @@ function currentJourney() {
 }
 
 $('start').addEventListener('click', () => {
-  if (state.trip) return startTrip(state.leg !== null ? { part: state.leg } : (state.resume ?? { part: 0 }))
+  if (state.trip || state.savedTrip) return startTrip(state.leg !== null ? { part: state.leg } : (state.resume ?? { part: 0 }))
   startGuidance(currentJourney())
 })
 /** Follow a trip from `at.part` (and `at.stage`, or its first stage). The record is built now, from the options as chosen. */
 function startTrip(at) {
   let record
   try {
-    record = state.trip.core.record(tripNames(), state.trip.stays, 0)
+    record = state.trip ? state.trip.core.record(tripNames(), state.trip.stays, 0) : state.savedTrip.record
   } catch (e) {
     return ($('routes-status').textContent = 'This trip could not be followed: ' + e.message)
   }
@@ -1410,6 +1431,10 @@ function setTrip(minutes, left, planned = false) {
   document.querySelector('.guide-bar .trip').hidden = false
   $('eta').replaceChildren(endsAbout(), element('b', { textContent: clock(Date.now() + minutes * 60000) }))
   $('left').textContent = planned ? duration(minutes) + ' · ' + distance(left) : duration(minutes) + ' · ' + distance(left) + ' left'
+  // The trip's end, from the core's own figure for what follows this stage; nothing is added up here.
+  const rest = finishIn(state.info, minutes)
+  $('finish').hidden = rest === null
+  $('finish').textContent = rest === null ? '' : 'Finish about ' + clock(Date.now() + rest * 60000) + ', with stays'
 }
 /** The time line names where this stage ends: a walk, the road, a stop or the destination. */
 const endsAbout = () => timeLinePrefix(state.info)
@@ -1578,6 +1603,7 @@ function arrive() {
   $('turn-text').textContent = text
   $('then').replaceChildren()
   document.querySelector('.guide-bar .trip').hidden = true
+  $('finish').hidden = true
   $('arrival').hidden = false
   $('arrival').textContent = 'Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'
   $('reroute').hidden = true
@@ -1624,11 +1650,12 @@ $('stop').addEventListener('click', async () => {
   const arrived = state.arrived
   const { info, nextStep } = state
   stopGuidance()
-  if (state.trip) {
+  if (state.trip || state.savedTrip) {
     // Start resumes at the stage in progress, or at what Next would have opened; held in memory only.
     state.resume = arrived ? null : (nextStep ?? { part: info.part, stage: info.stage })
     show('routes')
-    renderTrip()
+    if (state.trip) renderTrip()
+    else renderSavedTrip()
     $('routes-status').textContent = arrived ? 'You arrived. Location is off.' : stoppedStatus(info, !!nextStep && info.nextPart !== undefined)
     return
   }
@@ -1736,8 +1763,18 @@ function drawGuide(out) {
 
 // ---------- Saved journey ----------
 $('save').addEventListener('click', async () => {
-  const journey = currentJourney()
-  if (!(await ask('save'))) return
+  let journey
+  let kind = []
+  if (state.trip) {
+    // The trip as chosen, as the planner's saved itinerary.
+    try {
+      journey = state.trip.core.record(tripNames(), state.trip.stays, 0)
+    } catch (e) {
+      return ($('routes-status').textContent = 'Not saved: ' + e.message)
+    }
+    kind = [state.trip.places.stops.length]
+  } else journey = currentJourney()
+  if (!(await ask('save', ...kind))) return
   try {
     await installShell()
     await saveJourney(journey)
@@ -1753,10 +1790,13 @@ async function refreshSaved() {
   state.saved = saved
   $('saved').hidden = !saved
   if (saved) {
-    $('saved-name').textContent = saved.journey.name
-    $('saved-detail').textContent = modeName[saved.journey.mode] + ' · saved ' + new Date(saved.savedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-    $('open-saved').setAttribute('aria-label', 'Open saved route to ' + saved.journey.name)
-    $('forget-saved').setAttribute('aria-label', 'Delete saved route')
+    const info = savedInfo(saved)
+    $('saved-title').textContent = info.trip ? 'Saved trip' : 'Saved route'
+    $('saved-name').textContent = info.name
+    $('saved-detail').textContent =
+      modeName[info.mode] + (info.trip ? ' · ' + info.stops + ' stops' : '') + ' · saved ' + new Date(saved.savedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+    $('open-saved').setAttribute('aria-label', 'Open saved ' + (info.trip ? 'trip' : 'route') + ' to ' + info.name)
+    $('forget-saved').setAttribute('aria-label', 'Delete saved ' + (info.trip ? 'trip' : 'route'))
     // Offline at launch with a saved route: it moves to the top.
     if (!navigator.onLine) {
       document.querySelector('.plan-a').prepend($('saved'))
@@ -1769,6 +1809,7 @@ async function refreshSaved() {
 async function openSaved() {
   const saved = await readJourney()
   if (!saved) return refreshSaved()
+  if (saved.journey.version === 2) return openSavedTrip(saved)
   freePlans()
   clearTraffic()
   singleRoutes()
@@ -1813,10 +1854,100 @@ async function openSaved() {
 }
 $('open-saved').addEventListener('click', () => openSaved().catch((e) => status(e.message)))
 $('forget-saved').addEventListener('click', async () => {
+  const info = state.saved ? savedInfo(state.saved) : null
+  // A trip is confirmed first; a single route is deleted at once, as before.
+  if (info?.trip && !(await ask('forget', info))) return $('forget-saved').focus()
   await forgetJourney()
   await refreshSaved()
-  status('Saved route deleted from this device.')
+  status(info?.trip ? 'Saved trip deleted from this device.' : 'Saved route deleted from this device.')
 })
+
+// A saved trip: the record as stored, totalled by the core, one part followed at a time.
+function openSavedTrip(saved) {
+  freePlans()
+  clearTraffic()
+  singleRoutes()
+  let summary
+  try {
+    summary = core.savedTripSummary(saved.journey)
+  } catch (e) {
+    return status(e.message)
+  }
+  state.savedTrip = { record: saved.journey, summary }
+  state.plan = null
+  $('routes-status').textContent = ''
+  show('routes')
+  renderSavedTrip()
+  $('routes-title').tabIndex = -1
+  $('routes-title').focus({ preventScroll: true })
+}
+const savedNames = () => state.savedTrip.record.parts.map((p) => p.name)
+function renderSavedTrip() {
+  const t = state.savedTrip
+  const parts = t.record.parts
+  state.leg = null
+  $('routes').dataset.mode = 'trip'
+  $('leg-line').hidden = true
+  $('traffic-section').hidden = false
+  $('check-traffic').hidden = true
+  $('traffic-note').textContent = 'Saved trip. Traffic reports are not stored with it.'
+  $('save').hidden = true
+  heading('Trip to ', parts.at(-1).name)
+  $('routes-from').textContent = modeName[parts[0].mode] + ' · ' + (parts.length - 1) + (parts.length === 2 ? ' stop' : ' stops') + ' · saved route'
+  fillTripBlock(describeTrip(t.summary, { names: savedNames(), choices: parts.map(() => 1), selected: parts.map(() => 0) }), (k) => openSavedLeg(k))
+  $('start').textContent = startLabel(state.resume, parts.length)
+  $('start').className = 'primary'
+  drawMap($('canvas'), savedMap())
+}
+function savedMap(only) {
+  const parts = state.savedTrip.record.parts
+  const at = (path, i) => ({ lat: path.at(i)[0], lon: path.at(i)[1] })
+  if (only !== undefined)
+    return { routes: [parts[only].path], start: at(parts[only].path, 0), end: at(parts[only].path, -1), startStop: only > 0 ? only : undefined, endStop: only < parts.length - 1 ? only + 1 : undefined }
+  return { legs: parts.map((p) => p.path), stops: parts.slice(0, -1).map((p) => at(p.path, -1)), start: at(parts[0].path, 0), end: at(parts.at(-1).path, -1) }
+}
+/** One saved leg: its single route and directions, with no choice to make. */
+function openSavedLeg(k) {
+  const t = state.savedTrip
+  const parts = t.record.parts
+  const session = core.guidePart(t.record, k, 'road')
+  let info
+  try {
+    info = session.info()
+    renderSteps(null, session)
+  } finally {
+    session.free()
+  }
+  state.leg = k
+  $('routes').dataset.mode = 'leg'
+  heading('Leg ' + (k + 1) + ' of ' + parts.length)
+  $('routes-from').textContent = (k ? parts[k - 1].name + ' to ' : 'To ') + parts[k].name + ' · ' + modeName[parts[0].mode]
+  const mine = t.summary.legs[k]
+  $('leg-line').textContent = 'In this trip: ' + duration(mine.minutes) + ' · ' + distance(mine.km * 1000) + (mine.walks ? ', with walks' : '')
+  $('leg-line').hidden = false
+  $('routes-status').textContent = ''
+  $('walks-section').hidden = true
+  $('traffic-section').hidden = true
+  $('start').textContent = 'Start from this leg'
+  $('start').className = 'secondary'
+  $('route-list').replaceChildren(
+    element(
+      'li',
+      {},
+      element(
+        'div',
+        { className: 'route selected' },
+        element('span'),
+        element('span', { className: 'route-time', textContent: duration(info.minutes) }),
+        element('span', { className: 'route-distance', textContent: distance(info.metres) }),
+        element('span', { className: 'route-extra', textContent: 'Saved on this device' }),
+      ),
+    ),
+  )
+  drawMap($('canvas'), savedMap(k))
+  $('routes-title').tabIndex = -1
+  $('routes-title').focus({ preventScroll: true })
+}
 
 // ---------- Home ----------
 let land = null
@@ -1834,7 +1965,8 @@ addEventListener('resize', () => {
     if (view === 'plan') drawHome()
     else if (view === 'guide' && state.info) drawGuide(state.lastOut)
     else if (view === 'routes' && state.plan) renderRoutes()
-    else if (view === 'routes' && state.trip) drawTripMap()
+    else if (view === 'routes' && state.trip && state.leg === null) drawTripMap()
+    else if (view === 'routes' && state.savedTrip) drawMap($('canvas'), savedMap(state.leg ?? undefined))
   }, 120)
 })
 

@@ -256,6 +256,7 @@ button.arrow:disabled { color: var(--outline); opacity: 1; }
 .trip b { font-size: 28px; color: var(--guide-text); }
 #eta { color: var(--guide-subtle); }
 .arrival { color: var(--guide-text); }
+.finish { color: var(--guide-subtle); }
 .controls { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .action { background: var(--guide-action); color: var(--guide-on-action); min-height: 56px; font-size: 17px; border-radius: 28px; overflow-wrap: anywhere; }
 .stop { background: var(--guide-panel); color: var(--guide-ink); min-height: 56px; min-width: 120px; font-size: 17px; }
@@ -282,7 +283,7 @@ button.leg .badge { margin-top: 0; }
 button.leg .leg-line, button.leg .tags, button.leg .leg-choice { grid-column: 2 / -1; }
 button.leg .leg-line { color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
 .leg-choice { color: var(--accent); font-size: 0.875rem; font-weight: 700; }
-#routes[data-mode='trip'] :is(#route-list, #walks-section, #steps, #traffic-section) { display: none; }
+#routes[data-mode='trip'] :is(#route-list, #walks-section, #steps) { display: none; }
 #routes:not([data-mode='trip']) #trip-block { display: none; }
 #leg-line { margin-bottom: 4px; }
 

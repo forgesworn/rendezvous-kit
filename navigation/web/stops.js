@@ -79,6 +79,9 @@ export function timeLinePrefix(info) {
   return info.next ? 'Road route ends about ' : 'Arrive about '
 }
 
+/** Minutes from now to the trip's end while following a stage, or null when the core gives no figure (a ferry still ahead, or no trip). */
+export const finishIn = (info, minutes) => (typeof info.afterMinutes === 'number' ? minutes + info.afterMinutes : null)
+
 /** "Start" or "Start leg k of n" for where guidance would resume. */
 export const startLabel = (resume, legs) => (resume ? 'Start leg ' + (resume.part + 1) + ' of ' + legs : 'Start')
 
