@@ -796,7 +796,7 @@ final class TripFlowTests: XCTestCase {
         XCTAssertEqual(app.otherElements["trip-totals"].label, "Trip, 40 min, 7.0 km, includes 20 min of stays")
         XCTAssertTrue(legs[0].label.hasPrefix("Leg 1 of 3, to stop 1, \(name(p[1])). 10 min, 2.8 km. Stay 20 min. First walk · 161 m · 2 min · Final walk · 156 m · 2 min. "), legs[0].label)
         XCTAssertEqual(legs[1].label, "Leg 2 of 3, to stop 2, \(name(p[2])). 3 min, 1.1 km. Unrouted · 66 m at start · 42 m at finish. Allow extra time. Route 1 of 2. Change.")
-        XCTAssertEqual(legs[2].label, "Leg 3 of 3, to the destination, \(name(p[3])). 7 min, 3.2 km. Ferry, Toll, Rough surface. Directions.")
+        XCTAssertEqual(legs[2].label, "Leg 3 of 3, to the destination, \(name(p[3])). 7 min, 3.2 km. Ferry, Tolls, Rough surface. Directions.")
         try shot("trip-4-routes")
         pass("the trip shows the core's totals and one button for each leg, with every word in its name")
 

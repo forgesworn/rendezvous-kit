@@ -939,7 +939,7 @@ for (let n = 0; n < 90; n++) {
   const stays = selected.slice(1).map(() => (roll() < 0.7 ? among(stayChoices) : Math.floor(roll() * 121)))
   const expected = plannerSummary(selected, stays)
   assert.deepEqual(t.summary(stays), expected, 'trip ' + n + ' summary')
-  for (const [label, seen] of [['ferry', expected.ferry], ['gap', expected.hasGap], ['toll', expected.warnings.includes('Toll')], ['rough', expected.warnings.includes('Rough surface')], ['clear', !expected.warnings.length]])
+  for (const [label, seen] of [['ferry', expected.ferry], ['gap', expected.hasGap], ['toll', expected.warnings.includes('Tolls')], ['rough', expected.warnings.includes('Rough surface')], ['clear', !expected.warnings.length]])
     if (seen) covered.add(label)
   const index = Math.floor(roll() * count)
   const record = t.record(names, stays, index)

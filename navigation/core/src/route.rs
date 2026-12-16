@@ -215,7 +215,7 @@ pub struct Route {
     /// Lane diagrams along a drive, when the gateway sent them.
     pub lanes: Vec<Junction>,
     /// The planner's warnings for this option (docs/choices.js
-    /// journeyChoices), read from the manoeuvres alone: Ferry, Toll, Rough
+    /// journeyChoices), read from the manoeuvres alone: Ferry, Tolls, Rough
     /// surface, in that order.
     pub warnings: Vec<&'static str>,
 }
@@ -292,7 +292,7 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
     let maneuvers = legs[0].get("maneuvers").and_then(Value::arr).ok_or("Invalid Valhalla trip")?;
     let steps = maneuvers.iter().map(maneuver_step).collect();
     let marked = |key: &str| maneuvers.iter().any(|m| m.get(key).is_some_and(Value::truthy));
-    let warnings = [("ferry", "Ferry"), ("toll", "Toll"), ("rough", "Rough surface")]
+    let warnings = [("ferry", "Ferry"), ("toll", "Tolls"), ("rough", "Rough surface")]
         .into_iter()
         .filter_map(|(key, label)| marked(key).then_some(label))
         .collect();

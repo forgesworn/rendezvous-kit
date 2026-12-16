@@ -91,7 +91,7 @@ let bayTrip: [String: Any] = [
     "legs": [
         ["minutes": 10.0, "km": 2.751455060442428, "stay": 20.0, "warnings": [String](), "walks": "First walk · 161 m · 2 min · Final walk · 156 m · 2 min"],
         ["minutes": 3.0, "km": 1.0908774248876745, "stay": 0.0, "warnings": [String](), "access": "Unrouted · 66 m at start · 42 m at finish. Allow extra time."],
-        ["minutes": 7.0, "km": 3.17602412418864, "warnings": ["Ferry", "Toll", "Rough surface"]],
+        ["minutes": 7.0, "km": 3.17602412418864, "warnings": ["Ferry", "Tolls", "Rough surface"]],
     ],
 ]
 let words = describeTrip(bayTrip, names: ["Senedd", "Harbour Road", "Cardiff Castle"], choices: [1, 2, 1], selected: [0, 0, 0])
@@ -103,7 +103,7 @@ check(words.legs.map(\.detail) == ["2.8 km · Stay 20 min", "1.1 km", "3.2 km"],
 check(words.legs.map(\.choice) == ["Directions", "Route 1 of 2 · Change", "Directions"], "choice lines")
 check(words.legs[0].label == "Leg 1 of 3, to stop 1, Senedd. 10 min, 2.8 km. Stay 20 min. First walk · 161 m · 2 min · Final walk · 156 m · 2 min. Directions.", "leg 1 label: \(words.legs[0].label)")
 check(words.legs[1].label == "Leg 2 of 3, to stop 2, Harbour Road. 3 min, 1.1 km. Unrouted · 66 m at start · 42 m at finish. Allow extra time. Route 1 of 2. Change.", "leg 2 label: \(words.legs[1].label)")
-check(words.legs[2].label == "Leg 3 of 3, to the destination, Cardiff Castle. 7 min, 3.2 km. Ferry, Toll, Rough surface. Directions.", "leg 3 label: \(words.legs[2].label)")
+check(words.legs[2].label == "Leg 3 of 3, to the destination, Cardiff Castle. 7 min, 3.2 km. Ferry, Tolls, Rough surface. Directions.", "leg 3 label: \(words.legs[2].label)")
 // Choosing the second option for leg 2 (1.2 km): the row and the totals follow.
 var chosen = bayTrip
 var rows = chosen["legs"] as! [[String: Any]]

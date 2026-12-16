@@ -105,7 +105,7 @@ fun tripChecks() {
         listOf(
             LegFacts(10.0, 2.751455060442428, 20, emptyList(), "First walk · 161 m · 2 min · Final walk · 156 m · 2 min", null),
             LegFacts(3.0, 1.0908774248876745, 0, emptyList(), null, "Unrouted · 66 m at start · 42 m at finish. Allow extra time."),
-            LegFacts(7.0, 3.17602412418864, 0, listOf("Ferry", "Toll", "Rough surface"), null, null),
+            LegFacts(7.0, 3.17602412418864, 0, listOf("Ferry", "Tolls", "Rough surface"), null, null),
         ),
         listOf("Senedd", "Harbour Road", "Cardiff Castle"), listOf(1, 2, 1), listOf(0, 0, 0),
     )
@@ -115,7 +115,7 @@ fun tripChecks() {
     check(words.legs.map { it.time } == listOf("10 min", "3 min", "7 min"), "leg times")
     check(words.legs.map { it.detail } == listOf("2.8 km · Stay 20 min", "1.1 km", "3.2 km"), "leg details: ${words.legs.map { it.detail }}")
     check(words.legs.map { it.choice } == listOf("Directions", "Route 1 of 2 · Change", "Directions"), "choices")
-    check(words.legs[2].chips == listOf("Ferry", "Toll", "Rough surface"), "warnings are the core's, in its words")
+    check(words.legs[2].chips == listOf("Ferry", "Tolls", "Rough surface"), "warnings are the core's, in its words")
     check(words.legs[0].label.startsWith("Leg 1 of 3, to stop 1, Senedd. 10 min, 2.8 km. Stay 20 min."), "leg label: ${words.legs[0].label}")
     check(words.legs[2].label.startsWith("Leg 3 of 3, to the destination, Cardiff Castle."), "last leg label")
     // Leg rows are single buttons: the label holds every visible word.
