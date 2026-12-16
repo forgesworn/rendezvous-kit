@@ -15,6 +15,7 @@ mod name_fold;
 pub mod places;
 pub mod route;
 pub mod search;
+pub mod stops;
 pub mod walks;
 
 pub use ffi::NavBuffer;

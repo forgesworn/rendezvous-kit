@@ -176,6 +176,36 @@ export function bayWalks() {
   }
 }
 
+/**
+ * A trip with two stops, each leg planned on its own: the bay drive between
+ * set-back pins (with its walks), on from the Senedd's pin to a pin 40 m off
+ * the road (with an alternative), then back to the castle with a toll, a
+ * rough stretch and a ferry crossing marked on the manoeuvres.
+ */
+export function bayStops() {
+  const first = bayWalks()
+  const turns = [
+    { type: 2, text: 'Drive south on the bay road.', street: 'Bay Road' },
+    { type: 15, text: 'Turn left.', street: 'Dock Road' },
+    { type: 10, text: 'Turn right.', street: 'Harbour Road' },
+    { type: 4, text: 'You have arrived at your destination.' },
+  ]
+  const stop = { lat: 51.4545, lon: -3.17 }
+  const on = trip([[51.4637, -3.1636], [51.46, -3.165], [51.456, -3.169], [51.45475, -3.16955]], turns)
+  const other = trip([[51.4637, -3.1636], [51.4615, -3.1675], [51.457, -3.171], [51.45475, -3.16955]], turns, { speed: 7 })
+  const back = trip([[51.4545, -3.17], [51.465, -3.176], [51.476, -3.18], [51.4821, -3.1811]], turns, { toll: true })
+  back.trip.legs[0].maneuvers[1].rough = true
+  back.trip.legs[0].maneuvers[2].ferry = true
+  return {
+    names: ['Senedd', 'Harbour Road', 'Cardiff Castle'],
+    legs: [
+      { request: first.request, response: first.response, firstWalk: first.firstWalk.response, walk: first.walk.response },
+      { request: { from: first.request.to, to: stop, mode: 'drive', alternates: true }, response: { trip: on.trip, alternates: [{ trip: other.trip }] } },
+      { request: { from: stop, to: { lat: castle.lat, lon: castle.lon }, mode: 'drive' }, response: { trip: back.trip } },
+    ],
+  }
+}
+
 /** A Traffic Wales snapshot with one report beside the first drive. */
 export function bulletin(asOf, reports) {
   return {

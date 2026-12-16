@@ -17,6 +17,8 @@ const types = {
   '*mut NavBuffer': 'NavBuffer *',
   '*const Plan': 'const NavPlan *',
   '*mut Plan': 'NavPlan *',
+  '*const Trip': 'const NavTrip *',
+  '*mut Trip': 'NavTrip *',
   '*const Session': 'const NavSession *',
   '*mut Session': 'NavSession *',
   '*const Towns': 'const NavTowns *',

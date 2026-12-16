@@ -7,8 +7,9 @@ use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
 use crate::route::{decode_routes, journey_json, summary, Point, Request, Route};
-use crate::walks::{check_walk, read_trip, replacement, reroute_request, stage_fields, trip_json, walk_fields, walk_request, Stage, Trip};
+use crate::walks::{check_walk, read_trip, replacement, reroute_request, stage_fields, trip_json, walk_fields, walk_request, Stage, Trip as Stages};
 use crate::search::Directory;
+use crate::stops::{read_record, read_stays, Leg, Place, Trip};
 use crate::traffic::{alerts_json, alerts_on};
 use forgesworn_map::track::Track;
 use std::cell::RefCell;
@@ -303,14 +304,97 @@ pub unsafe extern "C" fn nav_plan_free(plan: *mut Plan) {
     }
 }
 
+/// Start a trip with stops. Each leg is planned on its own with
+/// `nav_route_request` and `nav_plan_new`, then copied in with `nav_trip_set`.
+#[no_mangle]
+pub extern "C" fn nav_trip_new() -> *mut Trip {
+    Box::into_raw(Box::default())
+}
+
+/// Copy option `index` of a plan, with its checked walks, into leg `leg`:
+/// the next leg appends, an earlier one is replaced. At most five legs, all
+/// by one mode. Returns the trip's summary with no stays (as
+/// `nav_trip_summary`, which also allows a single leg here), or an error, in
+/// which case the trip is unchanged.
+///
+/// # Safety
+/// `trip` and `plan` must be live; the trip not in use elsewhere.
+#[no_mangle]
+pub unsafe extern "C" fn nav_trip_set(trip: *mut Trip, leg: u32, plan: *const Plan, index: u32) -> *mut NavBuffer {
+    let Some(trip) = trip.as_mut() else { return reply(Err("No trip")) };
+    let Some(plan) = plan.as_ref() else { return reply(Err("No plan")) };
+    reply((|| {
+        let i = index as usize;
+        let route = plan.routes.get(i).ok_or("No such route")?;
+        let walks = plan.walks.get(i).cloned().unwrap_or([None, None]);
+        trip.set(leg as usize, Leg { request: plan.request.clone(), route: route.clone(), walks })?;
+        trip.summary(&vec![0; trip.legs.len() - 1])
+    })())
+}
+
+/// The trip's totals and each leg's times from minute 0, given the stays
+/// between legs (a JSON array of whole minutes, 0 to 120): docs/stops.js
+/// combineParts and legTimes with no clock.
+///
+/// # Safety
+/// `trip` must be live and the input readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_trip_summary(trip: *const Trip, ptr: *const u8, len: usize) -> *mut NavBuffer {
+    let Some(trip) = trip.as_ref() else { return reply(Err("No trip")) };
+    reply((|| {
+        if trip.legs.len() < 2 {
+            return Err("Invalid trip");
+        }
+        let stays = read_stays(&parse(input(ptr, len))?, trip.legs.len())?;
+        trip.summary(&stays)
+    })())
+}
+
+/// The trip as the planner saves it: `{version: 2, index, stays, parts}`.
+/// `names` is a JSON array of each leg's destination name; `stays` as for
+/// `nav_trip_summary`; `index` the part to open first. The record is checked
+/// as `nav_guide_open_part` checks it before it is returned.
+///
+/// # Safety
+/// `trip` must be live and both inputs readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_trip_record(
+    trip: *const Trip,
+    names_ptr: *const u8,
+    names_len: usize,
+    stays_ptr: *const u8,
+    stays_len: usize,
+    index: u32,
+) -> *mut NavBuffer {
+    let Some(trip) = trip.as_ref() else { return reply(Err("No trip")) };
+    reply((|| {
+        let names = parse(input(names_ptr, names_len))?;
+        let stays = parse(input(stays_ptr, stays_len))?;
+        trip.record(&names, stays, index)
+    })())
+}
+
+/// Release a trip and the legs copied into it.
+///
+/// # Safety
+/// `trip` must come from `nav_trip_new` and be released once.
+#[no_mangle]
+pub unsafe extern "C" fn nav_trip_free(trip: *mut Trip) {
+    if !trip.is_null() {
+        drop(Box::from_raw(trip));
+    }
+}
+
 /// One stage of a journey being followed, with its prompt state.
 pub struct Session {
-    trip: Trip,
+    trip: Stages,
     stage: Stage,
     /// Where this stage was planned to end; a new route keeps it.
     end: [f64; 2],
     cues: Cues,
     rerouted: bool,
+    /// The part of a trip with stops this session follows, if any.
+    place: Option<Place>,
 }
 
 impl Session {
@@ -318,12 +402,14 @@ impl Session {
         self.trip.guide(self.stage).unwrap_or(&self.trip.road)
     }
     fn open(value: &Value, stage: Stage) -> Result<Session, &'static str> {
-        let trip = read_trip(value)?;
+        Session::follow(read_trip(value)?, stage, None)
+    }
+    fn follow(trip: Stages, stage: Stage, place: Option<Place>) -> Result<Session, &'static str> {
         let guide = trip.guide(stage).ok_or("No such stage")?;
         let path = &guide.journey.path;
         let end = path[path.len() - 1];
         let cues = Cues::new(guide.journey.mode);
-        Ok(Session { trip, stage, end, cues, rerouted: false })
+        Ok(Session { trip, stage, end, cues, rerouted: false, place })
     }
     fn info(&self) -> Value {
         let g = self.guide();
@@ -357,6 +443,9 @@ impl Session {
             ("path", Some(Value::Arr(path))),
         ];
         fields.extend(stage_fields(&self.trip, self.stage, self.rerouted));
+        if let Some(place) = &self.place {
+            place.fields(&self.trip, self.stage, self.rerouted, &mut fields);
+        }
         obj(fields)
     }
 }
@@ -378,13 +467,44 @@ pub unsafe extern "C" fn nav_guide_new(ptr: *const u8, len: usize) -> *mut Sessi
 }
 
 /// Validate a saved journey and follow one stage of it: 0 the first walk,
-/// 1 the road, 2 the final walk. A stage the journey lacks is refused.
+/// 1 the road, 2 the final walk. A stage the journey lacks is refused, and so
+/// is a trip with stops, which opens one part at a time with
+/// `nav_guide_open_part`.
 ///
 /// # Safety
 /// The input must be a readable byte range.
 #[no_mangle]
 pub unsafe extern "C" fn nav_guide_open(ptr: *const u8, len: usize, stage: u32) -> *mut Session {
-    session(Stage::from_code(stage).ok_or("No such stage").and_then(|stage| parse(input(ptr, len)).and_then(|v| Session::open(&v, stage))))
+    session(Stage::from_code(stage).ok_or("No such stage").and_then(|stage| {
+        parse(input(ptr, len)).and_then(|v| {
+            if v.get("version").and_then(Value::num) == Some(2.) && v.get("parts").and_then(Value::arr).is_some() {
+                return Err("Open a trip with stops one part at a time");
+            }
+            Session::open(&v, stage)
+        })
+    }))
+}
+
+/// Validate a whole saved trip with stops (version 2) as the planner's
+/// openItinerary does, then follow stage `stage` of part `part`. Its info
+/// adds `part` and `parts`, and at the end of a part's last stage, with
+/// another part to follow, `next`, `endNote`, `stop`, `stay`, `nextPart`
+/// and `nextStage` say what comes next.
+///
+/// # Safety
+/// The input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn nav_guide_open_part(ptr: *const u8, len: usize, part: u32, stage: u32) -> *mut Session {
+    session(parse(input(ptr, len)).and_then(|v| {
+        let mut itinerary = read_record(&v)?;
+        let part = part as usize;
+        if part >= itinerary.parts.len() {
+            return Err("No such part");
+        }
+        let stage = Stage::from_code(stage).ok_or("No such stage")?;
+        let place = Place::new(&itinerary, part);
+        Session::follow(itinerary.parts.swap_remove(part), stage, Some(place))
+    }))
 }
 
 /// The stage's shape and directions for display, with its place in the

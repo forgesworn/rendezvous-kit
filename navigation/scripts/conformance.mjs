@@ -1,15 +1,17 @@
 // The Rust core must agree with the planner's JavaScript, which stays the
 // oracle: journeyFor, prepareGuide and GuidanceCues, spokenTurn, the Traffic
-// Wales checks and town search. Run from the repository root.
+// Wales checks, town search and trips with stops. Run from the repository root.
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
 import { ValhallaEngine, GuidanceCues } from '../../docs/lib/index.js'
-import { journeyFor, prepareGuide } from '../../docs/guidance.js'
+import { accessNote, journeyFor, prepareGuide, roadEnd } from '../../docs/guidance.js'
 import { checkedWalk, prepareWalk, remainingGaps, walkingKm, walkingMinutes, walkingNotes, walkingRequest } from '../../docs/approach.js'
 import { matchingDrives } from '../../docs/drive.js'
+import { combineParts, legTimes } from '../../docs/stops.js'
+import { journeyChoices } from '../../docs/choices.js'
 import { alertsNear, loadTraffic, parseBulletin } from '../../docs/traffic-data.js'
 import { towns, postcode, fromPack, centreRadius } from '../../docs/places.js'
 import { openDirectory } from '../../docs/directory.js'
@@ -719,3 +721,368 @@ for (const text of full) {
 assert.ok(fullDoors > 0 && fullStreets > 100, 'The full-list sample must reach entrances and streets')
 complete.free()
 console.log(full.size * 2, 'searches over the full lists agree with the planner:', fullHits, 'local hits,', fullStreets, 'streets,', fullDoors, 'main entrances')
+
+// 7. Trips with stops (docs/stops.js, docs/journey.js openItinerary). Each
+// leg is planned on its own, its chosen option copied into a trip, and the
+// trip timed, saved and reopened. The planner's parts are built the way
+// docs/direct.js builds them: journeyChoices on the same router answers, with
+// each checked walk joined to the selected journey.
+// openItinerary opens its first part with openJourney, which returns at once
+// while a guidance dialog is open: this stub keeps it to its checks.
+globalThis.document.getElementById = () => ({ open: true })
+const { openItinerary } = await import('../../docs/journey.js')
+let stopSeed = 20261216
+const roll = () => ((stopSeed = (Math.imul(stopSeed, 1664525) + 1013904223) >>> 0) / 2 ** 32)
+const among = (list) => list[Math.floor(roll() * list.length)]
+const toward = ([lat, lon], metres, bearing) => [
+  lat + (metres * Math.cos(bearing)) / 111_320,
+  lon + (metres * Math.sin(bearing)) / (111_320 * Math.cos((lat * Math.PI) / 180)),
+]
+const legTurns = [
+  { type: 2, text: 'Head off along the road.', street: 'First Road' },
+  { type: 10, text: 'Turn right.', street: 'Second Road' },
+  { type: 15, text: 'Turn left.', street: 'Third Road' },
+  { type: 4, text: 'You have arrived at your destination.' },
+]
+const speeds = { drive: 12, cycle: 5, walk: 1.4 }
+// One leg's router answer: a road set back from each pin by up to 400 m, with
+// an alternative, a ferry, a toll, a rough stretch or a ferry the summary
+// alone reports, at random.
+function legAnswer(from, to, mode, far = false) {
+  const gapMetres = () => (far ? 650 : among([0, 5, 0, 30, 80, 200, 400]))
+  const start = toward(from, gapMetres(), roll() * 6.283)
+  const end = toward(to, gapMetres(), roll() * 6.283)
+  const road = (bend) => {
+    const a = [start[0] + (end[0] - start[0]) / 3 + bend, start[1] + (end[1] - start[1]) / 3]
+    const b = [start[0] + ((end[0] - start[0]) * 2) / 3, start[1] + ((end[1] - start[1]) * 2) / 3 - bend]
+    const made = trip([start, a, b, end], legTurns, { speed: speeds[mode], toll: roll() < 0.15 }).trip
+    const marks = made.legs[0].maneuvers
+    if (roll() < 0.12) marks[2].ferry = true
+    if (roll() < 0.1) marks[1].rough = true
+    if (roll() < 0.08) made.summary.has_ferry = true
+    return made
+  }
+  const main = road(0.002)
+  return roll() < 0.35 ? { trip: main, alternates: [{ trip: road(-0.004) }] } : { trip: main }
+}
+// A walk between a pin and the road's end, with a dog-leg.
+function walkAnswer(journey, pin, key) {
+  const end = key === 'firstWalk' ? journey.path[0] : journey.path.at(-1)
+  const p = [pin.lat, pin.lon]
+  const mid = toward([(p[0] + end[0]) / 2, (p[1] + end[1]) / 2], 12, roll() * 6.283)
+  return { trip: trip(key === 'firstWalk' ? [p, mid, end] : [end, mid, p], walkTurns, { speed: 1.4 }).trip }
+}
+const plannerOpenTrip = (record) => {
+  try {
+    openItinerary(record, undefined, {})
+    return 'ok'
+  } catch (e) {
+    // Only the planner's own refusals count, never a fault of this harness.
+    assert.ok(!(e instanceof TypeError || e instanceof ReferenceError), 'openItinerary faulted: ' + e)
+    return e.message
+  }
+}
+const coreOpenTrip = (record) => {
+  try {
+    core.guidePart(record, 0, 'road').free()
+    return 'ok'
+  } catch (e) {
+    return e.message
+  }
+}
+const stopNames = ['Bay Quay', 'Market Hall', 'Park Gate', 'Old Bridge', 'Station Square', 'Harbour Steps']
+const legKm = (p) => p.distanceKm + walkingKm(p.journey)
+// combineParts and legTimes with no clock, in the core's reply shape.
+function plannerSummary(selected, stays) {
+  const trip = combineParts(selected.map((s) => ({ selected: s, choices: [s] })), stays)
+  const { legs } = legTimes(trip, stays, NaN)
+  return plain({
+    durationMinutes: trip.durationMinutes,
+    distanceKm: trip.distanceKm,
+    waiting: trip.waiting,
+    ferry: trip.ferry,
+    hasGap: trip.hasGap,
+    warnings: trip.warnings,
+    legs: selected.map((p, i) => ({
+      depart: legs[i][0],
+      arrive: legs[i][1],
+      minutes: legs[i][1] - legs[i][0],
+      km: legKm(p),
+      stay: stays[i],
+      warnings: p.warnings,
+      detour: !!p.journey.detours,
+      walks: walkingNotes(p.journey) || undefined,
+      access: accessNote(remainingGaps(p.journey, p.gaps)) || undefined,
+    })),
+  })
+}
+const stayChoices = [0, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+const built = []
+const covered = new Set()
+const byMode = { drive: [], cycle: [], walk: [] }
+let stopLegs = 0,
+  stopWalks = 0,
+  replaced = 0
+for (let n = 0; n < 90; n++) {
+  const mode = among(['drive', 'drive', 'cycle', 'walk'])
+  const count = 2 + Math.floor(roll() * 4)
+  const points = [[51.45 + roll() * 0.07, -3.25 + roll() * 0.13]]
+  for (let i = 0; i < count; i++) points.push(toward(points.at(-1), (mode === 'walk' ? 600 : 1500) + roll() * 2500, roll() * 6.283))
+  const names = points.slice(1).map((_, i) => stopNames[(n + i) % stopNames.length])
+  const t = core.trip()
+  const selected = []
+  const plans = []
+  const indices = []
+  const offered = []
+  for (let i = 0; i < count; i++) {
+    const from = { lat: points[i][0], lon: points[i][1] }
+    const to = { lat: points[i + 1][0], lon: points[i + 1][1] }
+    const request = { from, to, mode, alternates: true }
+    const body = legAnswer(points[i], points[i + 1], mode)
+    const choices = journeyChoices(await jsRoutes(body, from, to, mode), names[i], mode)
+    const plan = core.plan(request, JSON.stringify(body))
+    plans.push(plan)
+    assert.equal(plan.summary().length, choices.length, 'leg options')
+    const index = Math.floor(roll() * choices.length)
+    indices.push(index)
+    offered.push(choices)
+    let choice = choices[index]
+    for (const key of ['firstWalk', 'walk']) {
+      const pin = key === 'firstWalk' ? from : to
+      if (!walkingRequest(choice.journey, pin, key) || roll() < 0.4) continue
+      const answer = walkAnswer(choice.journey, pin, key)
+      let walk
+      try {
+        walk = checkedWalk(choice.journey, pin, await walkRoute(answer, walkingRequest(choice.journey, pin, key)), key)
+      } catch {
+        walk = undefined
+      }
+      let accepted = true
+      try {
+        plan.walk(index, key, JSON.stringify(answer))
+      } catch {
+        accepted = false
+      }
+      assert.equal(accepted, !!walk, 'walk ' + key + ' accepted by one only')
+      if (walk) {
+        choice = { ...choice, journey: { ...choice.journey, [key]: walk } }
+        stopWalks++
+      }
+    }
+    selected.push(choice)
+    // Every leg is set as it is planned; the reply times the legs so far with no stays.
+    const sofar = t.set(i, plan, index)
+    assert.deepEqual(sofar, plannerSummary(selected, selected.slice(1).map(() => 0)), 'summary after leg ' + i)
+    stopLegs++
+  }
+  // Replacing a leg: its next option, or its own again when it has one.
+  if (n % 4 === 0) {
+    const k = Math.floor(roll() * count)
+    const j = (indices[k] + 1) % offered[k].length
+    if (j !== indices[k]) selected[k] = offered[k][j]
+    t.set(k, plans[k], j)
+    replaced++
+  }
+  const stays = selected.slice(1).map(() => (roll() < 0.7 ? among(stayChoices) : Math.floor(roll() * 121)))
+  const expected = plannerSummary(selected, stays)
+  assert.deepEqual(t.summary(stays), expected, 'trip ' + n + ' summary')
+  for (const [label, seen] of [['ferry', expected.ferry], ['gap', expected.hasGap], ['toll', expected.warnings.includes('Toll')], ['rough', expected.warnings.includes('Rough surface')], ['clear', !expected.warnings.length]])
+    if (seen) covered.add(label)
+  const index = Math.floor(roll() * count)
+  const record = t.record(names, stays, index)
+  assert.deepEqual(record, plain({ version: 2, index, stays, parts: selected.map((s) => s.journey) }), 'trip ' + n + ' record')
+  assert.equal(plannerOpenTrip(structuredClone(record)), 'ok', 'trip ' + n + ' opens in the planner')
+  built.push({ record, names, stays, mode })
+  for (const part of record.parts) byMode[mode].push(part)
+  t.free()
+  for (const plan of plans) plan.free()
+}
+assert.ok(built.some((b) => b.record.parts.length === 5) && built.some((b) => b.record.parts.length === 2), 'Trips of two and five legs')
+assert.ok(stopWalks > 10 && replaced > 5, 'Trips with checked walks and replaced legs')
+for (const label of ['ferry', 'gap', 'toll', 'rough', 'clear']) assert.ok(covered.has(label), 'Trips reach ' + label + ': ' + [...covered])
+
+// What a trip refuses, and leaves unchanged when it does.
+{
+  const legs = []
+  let at = [51.48, -3.18]
+  for (let i = 0; i < 6; i++) {
+    const next = toward(at, 2000, 1 + i)
+    legs.push({ request: { from: { lat: at[0], lon: at[1] }, to: { lat: next[0], lon: next[1] }, mode: 'drive' }, body: legAnswer(at, next, 'drive') })
+    at = next
+  }
+  const plans = legs.map(({ request, body }) => core.plan(request, JSON.stringify(body)))
+  const t = core.trip()
+  assert.throws(() => t.set(1, plans[0], 0), /^Error: No such leg$/)
+  assert.throws(() => t.set(0, plans[0], 7), /^Error: No such route$/)
+  const one = t.set(0, plans[0], 0)
+  assert.equal(one.legs.length, 1, 'One leg so far')
+  assert.throws(() => t.summary([]), /^Error: Invalid trip$/)
+  assert.throws(() => t.record(['A'], [], 0), /^Error: Invalid trip$/)
+  for (let i = 1; i < 5; i++) t.set(i, plans[i], 0)
+  assert.throws(() => t.set(5, plans[5], 0), /^Error: Too many legs$/)
+  const cycle = core.plan({ ...legs[0].request, mode: 'cycle' }, JSON.stringify(legs[0].body))
+  assert.throws(() => t.set(2, cycle, 0), /^Error: Invalid trip mode$/)
+  // A road more than 500 m from a pin is an option journeyChoices never offers.
+  const far = legAnswer([51.48, -3.18], [51.49, -3.16], 'drive', true)
+  const farRequest = { from: { lat: 51.48, lon: -3.18 }, to: { lat: 51.49, lon: -3.16 }, mode: 'drive' }
+  assert.deepEqual(journeyChoices(await jsRoutes(far, farRequest.from, farRequest.to, 'drive'), 'Far', 'drive'), [])
+  let farPlan
+  try {
+    farPlan = core.plan(farRequest, JSON.stringify(far))
+  } catch (e) {
+    assert.match(e.message, /more than 500 m/)
+  }
+  if (farPlan) {
+    assert.throws(() => t.set(1, farPlan, 0), /^Error: No usable route$/)
+    farPlan.free()
+  }
+  for (const stays of [[0, 0, 0], [0, 0, 0, 121], [0, 0, 0, -1], [0, 0, 0, 1.5], [0, 0, 0, '5'], [0, 0, 0, null], {}, '"x"'])
+    assert.throws(() => t.summary(stays), /^Error: Invalid stays$/, JSON.stringify(stays))
+  assert.throws(() => t.summary('['), /^Error: Unexpected end of JSON$/)
+  const names = ['A', 'B', 'C', 'D', 'E']
+  assert.throws(() => t.record(names.slice(1), [0, 0, 0, 0], 0), /^Error: Invalid names$/)
+  assert.throws(() => t.record([1, 2, 3, 4, 5], [0, 0, 0, 0], 0), /^Error: Invalid names$/)
+  assert.throws(() => t.record(names, [0, 0, 0, 0], 5), /^Error: Invalid trip$/)
+  assert.throws(() => t.record(names, [0, 0, 0, 121], 0), /^Error: Invalid trip$/)
+  assert.throws(() => t.record(['A', 'B', ' ', 'D', 'E'], [0, 0, 0, 0], 0), /^Error: Incomplete journey$/)
+  // Nothing refused changed the trip.
+  assert.equal(t.summary([0, 0, 0, 0]).legs.length, 5)
+  cycle.free()
+  t.free()
+  for (const plan of plans) plan.free()
+}
+
+// Saved trips, damaged in each way openItinerary checks, refused with the
+// planner's words. A damaged part comes before a mixed mode in a later part.
+const omit = (value, key) => {
+  const copy = { ...value }
+  delete copy[key]
+  return copy
+}
+const damagedTrips = []
+for (const [n, { record, mode }] of built.slice(0, 24).entries()) {
+  const { parts, stays } = record
+  const k = n % parts.length
+  const others = byMode[mode === 'walk' ? 'drive' : 'walk']
+  const other = others[n % others.length]
+  const at = (i, part) => parts.map((p, j) => (j === i ? part : p))
+  const part = parts[k]
+  // The far end of a walk moved 60 m, so it no longer spans the saved gap.
+  const walked = parts.findIndex((p) => p.firstWalk || p.walk)
+  const movedWalk = (p) => (p.firstWalk ? { ...p, firstWalk: { ...p.firstWalk, path: moved(p.firstWalk.path, 0, 60) } } : { ...p, walk: { ...p.walk, path: moved(p.walk.path, -1, 60) } })
+  for (const [label, value] of [
+    ['as saved', record],
+    ['version 1', { ...record, version: 1 }],
+    ['version "2"', { ...record, version: '2' }],
+    ['no version', omit(record, 'version')],
+    ['one part', { ...record, parts: parts.slice(0, 1), stays: [], index: 0 }],
+    ['six parts', { ...record, parts: [...parts, ...parts, ...parts].slice(0, 6), stays: [0, 0, 0, 0, 0], index: 0 }],
+    ['parts an object', { ...record, parts: { ...parts } }],
+    ['no parts', omit(record, 'parts')],
+    ['a stay short', { ...record, stays: stays.slice(1) }],
+    ['a stay over', { ...record, stays: [...stays, 0] }],
+    ['stay -1', { ...record, stays: [-1, ...stays.slice(1)] }],
+    ['stay 121', { ...record, stays: [121, ...stays.slice(1)] }],
+    ['stay 1.5', { ...record, stays: [1.5, ...stays.slice(1)] }],
+    ['stay "5"', { ...record, stays: ['5', ...stays.slice(1)] }],
+    ['stay null', { ...record, stays: [null, ...stays.slice(1)] }],
+    ['stays null', { ...record, stays: null }],
+    ['index -1', { ...record, index: -1 }],
+    ['index past the end', { ...record, index: parts.length }],
+    ['index 0.5', { ...record, index: 0.5 }],
+    ['index "0"', { ...record, index: '0' }],
+    ['no index', omit(record, 'index')],
+    ['mixed modes', { ...record, parts: at(parts.length - 1, other) }],
+    ['a part without steps', { ...record, parts: at(k, { ...part, steps: [] }) }],
+    ['a part of version 2', { ...record, parts: at(k, { ...part, version: 2 }) }],
+    ['a part with no name', { ...record, parts: at(k, { ...part, name: ' ' }) }],
+    ['a part with a bad mode', { ...record, parts: at(k, { ...part, mode: 'boat' }) }],
+    ['a part with an empty walk', { ...record, parts: at(k, { ...part, walk: {} }) }],
+    ['a part with a walk of another name', { ...record, parts: at(k, part.walk ? { ...part, walk: { ...part.walk, name: 'Elsewhere' } } : { ...part, firstWalk: null }) }],
+    ['a part with a moved walk', { ...record, parts: walked < 0 ? at(k, { ...part, startGap: 3 }) : at(walked, movedWalk(parts[walked])) }],
+    ['a part with a gap of 600 m', { ...record, parts: at(k, { ...part, endGap: 600 }) }],
+    ['a damaged part, then a mixed mode', { ...record, parts: parts.length > 2 ? at(1, { ...parts[1], steps: [] }).map((p, j) => (j === 2 ? other : p)) : at(1, { ...parts[1], steps: [] }) }],
+    ['a part that is a number', { ...record, parts: at(k, 5) }],
+    ['a part that is text', { ...record, parts: at(k, 'part') }],
+    ['a part that is a list', { ...record, parts: at(k, []) }],
+    ['a list', [record]],
+  ])
+    damagedTrips.push(['trip ' + n + ' ' + label, plain(value)])
+}
+const tripRefusals = new Map()
+for (const [label, record] of damagedTrips) {
+  const expected = plannerOpenTrip(structuredClone(record))
+  assert.equal(coreOpenTrip(record), expected, label)
+  tripRefusals.set(expected, (tripRefusals.get(expected) ?? 0) + 1)
+}
+for (const outcome of ['ok', 'Invalid trip', 'Invalid trip mode', 'Incomplete journey', 'Invalid walking stage', 'Disconnected walking stage'])
+  assert.ok(tripRefusals.get(outcome), 'Damaged trips reach ' + outcome + ': ' + [...tripRefusals.keys()])
+// A null part faults the planner (it destructures it); the core refuses it as incomplete.
+assert.equal(coreOpenTrip({ ...built[0].record, parts: [null, ...built[0].record.parts.slice(1)] }), 'Incomplete journey')
+
+// Following a part: each stage as it opens on its own, with the part's
+// place added, and at the end of a part's last stage the planner's words for
+// the stop (docs/journey.js atStop and endNote).
+const stageKeys = (journey) => [journey.firstWalk && 'firstWalk', 'road', journey.walk && 'walk'].filter(Boolean)
+const stagePath = (journey, stage) => (stage === 'road' ? journey : journey[stage]).path
+let partStages = 0,
+  stops = 0,
+  stopReroutes = 0
+for (const { record, names, stays } of built) {
+  const count = record.parts.length
+  record.parts.forEach((journey, i) => {
+    const keys = stageKeys(journey)
+    for (const stage of keys) {
+      const single = core.guide(journey, stage)
+      const g = core.guidePart(record, i, stage)
+      const info = g.info()
+      const expected = { ...single.info(), part: i, parts: count }
+      single.free()
+      if (stage === keys.at(-1) && i + 1 < count) {
+        const stop = 'Stop ' + (i + 1) + ' of ' + (count - 1)
+        const words = stop + '.' + (stays[i] ? ' Planned stay ' + stays[i] + ' minutes.' : '')
+        const short = stage === 'road' && journey.endGap
+        Object.assign(expected, {
+          next: 'Next · ' + names[i + 1],
+          endNote: short ? roadEnd(journey.endGap) + ' ' + words : words,
+          stop,
+          stay: stays[i] || undefined,
+          nextPart: i + 1,
+          nextStage: record.parts[i + 1].firstWalk ? 'firstWalk' : 'road',
+        })
+        stops++
+        // A new route for the stage keeps its end; a road that ends short of
+        // the stop is then described as recovery describes it.
+        if (stopReroutes < 40) {
+          const path = stagePath(journey, stage)
+          const end = path.at(-1)
+          const mid = path[Math.floor(path.length / 2)]
+          const here = { lat: mid[0] + 40 / 111_320, lon: mid[1] }
+          const ask = g.reroute(here.lat, here.lon)
+          assert.deepEqual(ask.to, { lat: end[0], lon: end[1] }, 'part reroute to the stage end')
+          const turns = [{ type: 1, text: 'Head south.' }, { type: 10, text: 'Turn right.' }, { type: 4, text: 'You have arrived.' }]
+          const answer = { trip: trip([[here.lat, here.lon], mid, end], turns, { speed: speeds[ask.mode] }).trip }
+          const after = g.replace(ask, answer)
+          assert.equal(after.rerouted, true)
+          assert.equal(after.part, i)
+          const rerouted = stage === 'road' && (journey.endGap || after.endGap)
+          assert.equal(after.endNote, rerouted ? 'Road route ends near the original stop. Check access to the pin. ' + words : words, 'endNote after a new route')
+          assert.deepEqual(g.reroute(here.lat, here.lon).to, { lat: end[0], lon: end[1] }, 'the part keeps its stage end')
+          stopReroutes++
+        }
+      }
+      assert.deepEqual(info, plain(expected), 'part ' + i + ' ' + stage)
+      g.free()
+      partStages++
+    }
+  })
+  assert.throws(() => core.guidePart(record, count, 'road'), /^Error: No such part$/)
+  assert.throws(() => core.guide(record), /^Error: Open a trip with stops one part at a time$/)
+  if (!record.parts[0].firstWalk) assert.throws(() => core.guidePart(record, 0, 'firstWalk'), /^Error: No such stage$/)
+}
+assert.ok(stopReroutes >= 20, 'New routes at stops')
+console.log(
+  built.length, 'trips with stops (' + stopLegs + ' legs, ' + stopWalks + ' checked walks, ' + replaced + ' replaced legs) agree with combineParts and legTimes;',
+  damagedTrips.length, 'saved trips agree with openItinerary (' + [...tripRefusals].map(([k, v]) => v + ' ' + k).join(', ') + ');',
+  partStages, 'part stages open with', stops, 'stops in the planner\'s words and', stopReroutes, 'new routes keep their stop',
+)

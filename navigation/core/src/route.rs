@@ -214,6 +214,10 @@ pub struct Route {
     pub end_gap: u32,
     /// Lane diagrams along a drive, when the gateway sent them.
     pub lanes: Vec<Junction>,
+    /// The planner's warnings for this option (docs/choices.js
+    /// journeyChoices), read from the manoeuvres alone: Ferry, Toll, Rough
+    /// surface, in that order.
+    pub warnings: Vec<&'static str>,
 }
 
 const ROUNDABOUT_ENTER: u32 = 26;
@@ -285,7 +289,13 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
     }
     let shape = legs[0].get("shape").and_then(Value::str).filter(|s| !s.is_empty()).ok_or("Missing route shape")?;
     let path = decode_polyline(shape, 1e6)?;
-    let steps = legs[0].get("maneuvers").and_then(Value::arr).ok_or("Invalid Valhalla trip")?.iter().map(maneuver_step).collect();
+    let maneuvers = legs[0].get("maneuvers").and_then(Value::arr).ok_or("Invalid Valhalla trip")?;
+    let steps = maneuvers.iter().map(maneuver_step).collect();
+    let marked = |key: &str| maneuvers.iter().any(|m| m.get(key).is_some_and(Value::truthy));
+    let warnings = [("ferry", "Ferry"), ("toll", "Toll"), ("rough", "Rough surface")]
+        .into_iter()
+        .filter_map(|(key, label)| marked(key).then_some(label))
+        .collect();
     let lanes = if request.mode == Mode::Drive { lanes::decode(legs[0].get("lane_guidance"), &path) } else { Vec::new() };
     Ok(Route {
         seconds: time,
@@ -299,6 +309,7 @@ fn decode_trip(trip: &Value, request: &Request) -> Result<Route, &'static str> {
         ferry: has(trip, "ferry"),
         motorway: has(trip, "highway"),
         lanes,
+        warnings,
     })
 }
 
