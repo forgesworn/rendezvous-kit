@@ -243,7 +243,7 @@ test('no file the planner ships names a service of the makers', () => {
   for (const f of plannerFiles(join(here, '..', '..', 'docs'))) {
     if (!/\.(js|html|css|txt|json)$/.test(f) || f === 'offline.js') continue
     const text = readFileSync(join(here, '..', '..', 'docs', f), 'utf8')
-    assert.ok(!/dl\.forgesworn\.dev|Hetzner/.test(text), f)
+    assert.ok(!/\bdl\.[a-z]+\.dev\b|Hetzner/.test(text), f)
   }
 })
 
