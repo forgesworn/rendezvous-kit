@@ -1,7 +1,7 @@
 // Pure helpers for the own-service bundle. No dependencies, no network, no
 // file access except the small readers at the end, which take a directory.
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/
@@ -63,13 +63,50 @@ function plain(text, max) {
 export const CREDITS = {
   base: [
     'Map data © OpenStreetMap contributors, ODbL 1.0: https://www.openstreetmap.org/copyright',
+    'The routing graph is derived from OpenStreetMap. The method is server/own/build-graph.sh at https://github.com/forgesworn/rendezvous-kit, offered to anyone served.',
   ],
   postcodes: [
-    'Postcodes from GeoNames, CC BY 4.0: https://download.geonames.org/export/zip/',
+    'Postcodes from GeoNames, CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ . Modified: split into area packs. Source https://download.geonames.org/export/zip/',
     'Contains Royal Mail data Royal Mail copyright and database right 2022.',
   ],
-  trafficWales: ['Traffic Wales reports © Crown copyright, Open Government Licence v3.0: https://traffic.wales/'],
-  trafficScotland: ['Scottish Road Works Register open data, Open Government Licence v3.0: https://roadworks.scot/'],
+  tiles: ['Street and venue tiles from the Protomaps basemap, © OpenStreetMap contributors, ODbL 1.0: https://protomaps.com/'],
+  timetable: [
+    'Contains Transport for Greater Manchester data and OS data © Crown copyright and database right 2025, under the Open Government Licence v3.0. © OpenStreetMap contributors.',
+    'The timetable and walking network are databases under ODbL 1.0: https://opendatacommons.org/licenses/odbl/1-0/',
+  ],
+  trafficWales: ['Traffic Wales © Crown copyright. The licence of this feed is unconfirmed and access to it may be revoked: https://traffic.wales/'],
+  trafficScotland: [
+    'Contains public sector information licensed under the Open Government Licence v3.0. Source: Scottish Road Works Register, https://roadworks.scot/',
+  ],
+}
+
+/** A timetable pack is good for 72 hours; after that the planner treats it as expired. */
+export const TIMETABLE_LIFE = 72 * 3600_000
+
+/**
+ * The files of the planner that the service serves without the key, as paths
+ * under /planner/: every file under docs/ except the maintainers' own tools.
+ * The Caddyfile carries this list and a test keeps it in step.
+ */
+export function plannerFiles(docsDir) {
+  const out = []
+  const skip = new Set(['regenerate-scenarios.js', 'live.html'])
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(join(dir), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (entry.name.startsWith('.') || entry.name.endsWith('.md') || (!prefix && skip.has(entry.name))) continue
+      if (entry.isDirectory()) walk(join(dir, entry.name), prefix + entry.name + '/')
+      else out.push(prefix + entry.name)
+    }
+  }
+  walk(docsDir, '')
+  return out
+}
+
+/** The planner's page as this service serves it: it names its service, so it is allowed to use it. */
+export function plannerHtml(html, path = DEFAULT_PATH) {
+  const tag = `<meta name="rendezvous-service" content="${checkServicePath(path)}" />`
+  if (!/<meta charset="utf-8" \/>/.test(html)) throw Error('The planner page has no charset line to follow')
+  return html.replace(/<meta charset="utf-8" \/>/, (m) => m + '\n    ' + tag)
 }
 
 function iso(value) {
@@ -88,7 +125,7 @@ function day(value) {
  * refreshers have stamped. A feature with no data yet is left out, so the
  * apps hide it. Plain text only; refuses to exceed 16 KB.
  *
- * stamps: { graph, postcodes, fullLists } as dates, { trafficWales, trafficScotland } as
+ * stamps: { graph, postcodes, fullLists, tiles, walks, searchPacks } as dates, { timetable } as a time, { trafficWales, trafficScotland } as
  * the time of the last good snapshot.
  */
 export function buildInfo({ name, version, features = {}, stamps = {} }) {
@@ -107,6 +144,23 @@ export function buildInfo({ name, version, features = {}, stamps = {} }) {
   }
   const lists = features.fullLists && day(stamps.fullLists)
   if (lists) features_.fullLists = { date: lists }
+  // The planner: its shell is always served. What it needs beyond routes is offered only when it is here.
+  if (features_.routes) features_.planner = true
+  const tiles = features.tiles && day(stamps.tiles)
+  if (tiles) {
+    features_.tiles = { date: tiles }
+    credits.push(...CREDITS.tiles)
+  }
+  const when = features.timetable && iso(stamps.timetable)
+  const fresh = when && Date.now() - new Date(when).getTime() <= TIMETABLE_LIFE
+  if (fresh) {
+    features_.timetable = { updated: when }
+    credits.push(...CREDITS.timetable)
+  }
+  const walks = fresh && day(stamps.walks)
+  if (walks) features_.walks = { date: walks }
+  const packs = day(stamps.searchPacks)
+  if (packs) features_.searchPacks = { date: packs }
   const wales = features.trafficWales && iso(stamps.trafficWales)
   if (wales) {
     features_.trafficWales = { updated: wales }
@@ -118,7 +172,10 @@ export function buildInfo({ name, version, features = {}, stamps = {} }) {
     credits.push(...CREDITS.trafficScotland)
   }
   out.features = features_
-  out.credits = [...new Set(credits)].slice(0, 12).map((line) => plain(line, 200))
+  // The apps read at most 12 lines of 200 characters, so a longer set is a bug here, never a silent cut.
+  const unique = [...new Set(credits)].map((line) => plain(line, 1000))
+  if (unique.length > 12 || unique.some((line) => line.length > 200)) throw Error('The credits do not fit the 12 lines of 200 characters the apps read')
+  out.credits = unique
   const text = JSON.stringify(out)
   if (Buffer.byteLength(text) > INFO_LIMIT) throw Error('info.json would exceed 16 KB')
   return out
@@ -145,6 +202,10 @@ export function readStamps(dataDir) {
     graph: stamp('graph'),
     postcodes: stamp('postcodes'),
     fullLists: stamp('fullLists'),
+    tiles: stamp('tiles'),
+    timetable: stamp('timetable'),
+    walks: stamp('walks'),
+    searchPacks: stamp('searchPacks'),
     trafficWales: snapshot('wales-v1.json'),
     trafficScotland: snapshot('scotland-v1.json'),
   }

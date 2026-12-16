@@ -68,6 +68,8 @@ const server = createServer(async (req, res) => {
     return fail(404)
   const batch = req.url === '/tiles'
   const area = req.url === '/extract'
+  // Extracting a map area needs the go-pmtiles tool and an archive; without them there is none to offer.
+  if (area && !archive) return fail(404)
   const ip = req.headers['x-real-ip'] || 'local'
   // Map downloads have their own allowance. Leave capacity for directions.
   if (active >= 6 || (area && extracting) || (batch && batches >= 2)) return fail(429)

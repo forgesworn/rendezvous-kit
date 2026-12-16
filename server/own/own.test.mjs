@@ -4,14 +4,14 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { decodePolyline6, leftShare, runChecks } from './check-graph.mjs'
-import { copyWeb, main, resources, writeSetup } from './evenway.mjs'
-import { buildInfo, checkDomain, generateKey, infoForDir, INFO_LIMIT, isKey, pairingLink, parseEnv } from './lib.mjs'
+import { copyPlanner, copyWeb, main, resources, usePacks, useTiles, writeSetup } from './evenway.mjs'
+import { buildInfo, checkDomain, CREDITS, generateKey, infoForDir, INFO_LIMIT, isKey, pairingLink, parseEnv, plannerFiles, plannerHtml } from './lib.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const caddyfile = readFileSync(join(here, 'Caddyfile'), 'utf8')
@@ -80,7 +80,7 @@ test('info.json has the contract fields only for what is present', () => {
   assert.ok(full.credits.some((l) => /OpenStreetMap/.test(l)) && full.credits.some((l) => /GeoNames/.test(l)) && full.credits.some((l) => /Traffic Wales/.test(l)) && full.credits.some((l) => /Road Works/.test(l)))
   // Chosen but not yet fetched, or not chosen: not offered.
   const bare = buildInfo({ name: 'x', version: '1', features: { postcodes: true, trafficWales: false }, stamps: { graph: '2026-12-01', trafficWales: Date.now() } })
-  assert.deepEqual(Object.keys(bare.features), ['routes'])
+  assert.deepEqual(Object.keys(bare.features), ['routes', 'planner'])
   assert.ok(!bare.credits.some((l) => /GeoNames|Traffic Wales/.test(l)))
   // No graph yet: routes is not claimed.
   assert.equal(buildInfo({ name: 'x', version: '1' }).features.routes, undefined)
@@ -127,7 +127,7 @@ test('setup writes a private env file with a valid key, and refuses http domains
   assert.equal(env.FEED_SCOTLAND, '0')
   assert.match(env.VALHALLA_TAG, /^\d+\.\d+\.\d+$/)
   const config = JSON.parse(readFileSync(join(dir, 'data', 'config.json'), 'utf8'))
-  assert.deepEqual(config.features, { postcodes: true, fullLists: false, trafficWales: true, trafficScotland: false })
+  assert.deepEqual(config.features, { postcodes: true, fullLists: false, trafficWales: true, trafficScotland: false, tiles: false, timetable: false })
   assert.ok(!readFileSync(join(dir, 'data', 'config.json'), 'utf8').includes(key))
   assert.throws(() => writeSetup(tmp(), { domain: 'http://nav.example.org', features: {} }), /https/)
   assert.throws(() => writeSetup(tmp(), { domain: 'nav.example.org', features: {}, servicePath: '/other/' }))
@@ -186,20 +186,32 @@ test('the Caddyfile serves only the fixed shell without the key and checks the k
   for (const word of ['handle_path', 'reverse_proxy', 'respond 404', 'request_body']) {
     for (const m of caddyfile.matchAll(new RegExp('\\b' + word + '\\b', 'g'))) assert.ok(m.index > check, word + ' before the key check')
   }
-  assert.equal([...caddyfile.slice(0, check).matchAll(/file_server/g)].length, 1)
+  // The Evenway shell and the planner shell: two static roots, nothing else.
+  assert.equal([...caddyfile.slice(0, check).matchAll(/file_server/g)].length, 2)
   assert.equal(caddyfile.match(/^\{\$EVENWAY_DOMAIN\} \{/m)?.length, 1)
   assert.ok(!/^\s*log\b/m.test(caddyfile), 'no log directive')
   assert.ok(!/Access-Control/.test(caddyfile))
   assert.ok(!/http:\/\//.test(caddyfile))
-  assert.equal([...caddyfile.matchAll(/reverse_proxy/g)].length, 2)
-  assert.equal([...caddyfile.matchAll(/header_up -Authorization/g)].length, 2)
+  assert.equal([...caddyfile.matchAll(/reverse_proxy/g)].length, 3)
+  assert.equal([...caddyfile.matchAll(/header_up -Authorization/g)].length, 3)
   assert.match(caddyfile, /max_size 8KB/)
-  assert.match(caddyfile, /method POST\s+path \/api\/route/)
+  assert.match(caddyfile, /method POST\s+path \/api\/route \/api\/isochrone \/api\/sources_to_targets \/api\/extract \/api\/tiles/)
+  // Every planner data path is behind the key: they all sit after the check, under /rendezvous/.
+  for (const word of ['@api', '@tiles', '@postal', '@packs', '@timetable', 'handle /map.json', 'handle /traffic/wales-v1.json', 'handle /traffic/scotland-v1.json']) {
+    assert.ok(caddyfile.indexOf(word) > check, word + ' must come after the key check')
+  }
   // The shell's headers.
   assert.match(shellBlock, /Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'/)
   assert.match(shellBlock, /Referrer-Policy no-referrer/)
   assert.match(shellBlock, /X-Content-Type-Options nosniff/)
   assert.match(shellBlock, /Cache-Control no-cache/)
+  // The planner: its own policy, a different root, the same strictness otherwise.
+  const plannerBlock = caddyfile.slice(caddyfile.indexOf('handle @planner'), check)
+  assert.match(plannerBlock, /uri strip_prefix \/planner\n\s+root \* \/data\/planner\n\s+file_server/)
+  assert.ok(!/reverse_proxy|respond|rewrite|php|exec/.test(plannerBlock))
+  assert.match(plannerBlock, /connect-src 'self' https: blob:/)
+  assert.match(plannerBlock, /frame-ancestors 'none'/)
+  assert.match(plannerBlock, /Referrer-Policy no-referrer/)
   assert.ok(!/no-store/.test(shellBlock), 'a stored-never rule would break the service worker update check')
 })
 
@@ -214,12 +226,101 @@ test('the public shell list is exactly the app\'s offline files plus its service
   assert.ok(caddyfile.includes(meta), 'the header carries the page\'s own policy')
 })
 
+test('the planner shell list is exactly the files under docs/, behind /planner/', () => {
+  const listed = caddyfile.match(/@planner \{[\s\S]*?\n\t\t\tpath (\/planner\/ [^\n]*)/)[1].split(' ')
+  const files = plannerFiles(join(here, '..', '..', 'docs'))
+  assert.deepEqual(['/planner/', ...files.map((f) => '/planner/' + f)].sort(), [...listed].sort())
+  assert.ok(files.includes('index.html') && files.includes('credits.txt') && files.includes('data.html') && files.includes('own.js') && files.includes('service-ui.js'))
+  assert.ok(!files.some((f) => /\.md$|^regenerate-scenarios|^live\.html$/.test(f)), 'maintainers\' tools and notes are not served')
+  // The page names its service only in the copy a service serves.
+  const html = readFileSync(join(here, '..', '..', 'docs', 'index.html'), 'utf8')
+  assert.ok(!/rendezvous-service/.test(html), 'the published page has no service')
+  assert.match(plannerHtml(html), /<meta name="rendezvous-service" content="\/rendezvous\/" \/>/)
+  assert.throws(() => plannerHtml('<html></html>'))
+})
+
+test('no file the planner ships names a service of the makers', () => {
+  for (const f of plannerFiles(join(here, '..', '..', 'docs'))) {
+    if (!/\.(js|html|css|txt|json)$/.test(f) || f === 'offline.js') continue
+    const text = readFileSync(join(here, '..', '..', 'docs', f), 'utf8')
+    assert.ok(!/dl\.forgesworn\.dev|Hetzner/.test(text), f)
+  }
+})
+
+test('info.json adds planner features and attribution without breaking the Evenway contract', () => {
+  const now = Date.now()
+  const everything = buildInfo({
+    name: 'Home',
+    version: '1',
+    features: { postcodes: true, fullLists: true, trafficWales: true, trafficScotland: true, tiles: true, timetable: true },
+    stamps: { graph: '2026-12-01', postcodes: '2026-12-02', fullLists: '2026-12-11', trafficWales: now, trafficScotland: now, tiles: '2026-12-10', timetable: new Date(now - 3600_000).toISOString(), walks: '2026-12-12', searchPacks: '2026-12-12' },
+  })
+  // Evenway fields are unchanged; the planner's are additions.
+  for (const k of ['routes', 'postcodes', 'fullLists', 'trafficWales', 'trafficScotland']) assert.ok(k in everything.features, k)
+  assert.deepEqual(Object.keys(everything).sort(), ['api', 'credits', 'features', 'graph', 'name', 'software'])
+  assert.equal(everything.api, 1)
+  assert.equal(everything.features.planner, true)
+  assert.deepEqual(everything.features.tiles, { date: '2026-12-10' })
+  assert.deepEqual(everything.features.walks, { date: '2026-12-12' })
+  assert.deepEqual(everything.features.searchPacks, { date: '2026-12-12' })
+  assert.ok(everything.features.timetable.updated)
+  // The full set fits the 12 lines of 200 characters the apps read, with nothing cut.
+  assert.ok(everything.credits.length <= 12 && everything.credits.every((l) => l.length <= 200))
+  const all = Object.values(CREDITS).flat()
+  assert.ok(all.every((l) => l.length <= 200), 'every credit line fits')
+  assert.equal(everything.credits.length, new Set(all).size, 'no line was dropped')
+  const text = everything.credits.join('\n')
+  assert.match(text, /ODbL 1\.0/)
+  assert.match(text, /build-graph\.sh/, 'the offer of the method')
+  assert.match(text, /CC BY 4\.0: https:\/\/creativecommons\.org\/licenses\/by\/4\.0\//)
+  assert.match(text, /Modified/)
+  assert.match(text, /Contains public sector information licensed under the Open Government Licence v3\.0\. Source: Scottish Road Works Register/)
+  assert.match(text, /Traffic Wales[^\n]*unconfirmed[^\n]*revoked/)
+  // A stale timetable is withdrawn, and so is its walking network.
+  const stale = buildInfo({ name: 'x', version: '1', features: { timetable: true }, stamps: { graph: '2026-12-01', timetable: new Date(now - 4 * 86400_000).toISOString(), walks: '2026-12-12' } })
+  assert.equal(stale.features.timetable, undefined)
+  assert.equal(stale.features.walks, undefined)
+  // Not chosen, or no data yet: not offered. Its credit goes too.
+  const none = buildInfo({ name: 'x', version: '1', features: { tiles: true }, stamps: { graph: '2026-12-01' } })
+  assert.equal(none.features.tiles, undefined)
+  assert.ok(!none.credits.some((l) => /Protomaps/.test(l)))
+})
+
+test('the packs and tiles commands copy fixed files and date them', async () => {
+  const dir = tmp()
+  writeSetup(dir, { domain: 'nav.example.org', name: 'Home', features: { tiles: true }, graph: 'later', uid: 1, gid: 1 })
+  const env = parseEnv(readFileSync(join(dir, '.env'), 'utf8'))
+  assert.equal(env.COMPOSE_PROFILES, 'tiles')
+  const source = tmp()
+  mkdirSync(join(source, 'search', '20261212', 'areas'), { recursive: true })
+  writeFileSync(join(source, 'search', '20261212', 'numbers.bin.gz'), 'n')
+  writeFileSync(join(source, 'search', '20261212', 'areas', '07.bin.gz'), 'a')
+  writeFileSync(join(source, 'search', '20261212', 'other.txt'), 'no')
+  assert.equal(usePacks(dir, source), 2)
+  assert.equal(readFileSync(join(dir, 'data', 'site', 'search', '20261212', 'numbers.bin.gz'), 'utf8'), 'n')
+  assert.equal(existsSync(join(dir, 'data', 'site', 'search', '20261212', 'other.txt')), false)
+  assert.throws(() => usePacks(dir, tmp()), /No search packs/)
+  const archive = join(tmp(), 'islands.pmtiles')
+  writeFileSync(archive, 'tiles')
+  useTiles(dir, archive)
+  const map = JSON.parse(readFileSync(join(dir, 'data', 'site', 'map.json'), 'utf8'))
+  assert.deepEqual(map.tiles, ['https://nav.example.org/rendezvous/tiles/islands/{z}/{x}/{y}.mvt'])
+  assert.throws(() => useTiles(dir, join(dir, 'missing.pmtiles')))
+  const info = infoForDir(join(dir, 'data'), '1')
+  assert.deepEqual(info.features.searchPacks && Object.keys(info.features.searchPacks), ['date'])
+  assert.ok(info.features.tiles)
+  // The planner is copied with its page naming the service.
+  copyPlanner(dir)
+  assert.match(readFileSync(join(dir, 'data', 'planner', 'index.html'), 'utf8'), /rendezvous-service/)
+  assert.ok(existsSync(join(dir, 'data', 'planner', 'map', 'tiles.wasm')))
+})
+
 test('compose pins images, keeps the services private and logs nothing', () => {
   for (const m of compose.matchAll(/^\s+image: (\S+)/gm)) {
     assert.match(m[1], /:\$\{[A-Z_]+_TAG:\?/, m[1] + ' must come from a pinned tag')
   }
   const pins = parseEnv(readFileSync(join(here, 'versions.env'), 'utf8'))
-  for (const k of ['VALHALLA_TAG', 'CADDY_TAG', 'NODE_TAG', 'PYTHON_TAG']) assert.match(pins[k], /^\d+\.\d+(\.\d+)?/, k)
+  for (const k of ['VALHALLA_TAG', 'CADDY_TAG', 'NODE_TAG', 'PYTHON_TAG', 'PMTILES_TAG']) assert.match(pins[k], /^v?\d+\.\d+(\.\d+)?/, k)
   assert.ok(!Object.values(pins).some((v) => /latest/.test(v)))
   assert.match(compose, /graph must be rebuilt with the same Valhalla version on every\s+# upgrade/)
   assert.deepEqual([...compose.matchAll(/^\s+- "(\d+:\d+(?:\/udp)?)"/gm)].map((m) => m[1]), ['80:80', '443:443', '443:443/udp'])
@@ -230,11 +331,20 @@ test('compose pins images, keeps the services private and logs nothing', () => {
   assert.match(block('feeds'), /networks: \[egress\]/)
   assert.ok(!/analytics|telemetry|sentry/i.test(compose.replace(/No telemetry/g, '')))
   assert.match(compose, /EVENWAY_KEY: \$\{EVENWAY_KEY:\?/)
+  // Caddy's own messages go to Docker's logs, so Docker's log files are bounded.
+  assert.match(block('caddy'), /driver: json-file\n\s+options:\n\s+max-size: "1m"\n\s+max-file: "3"/)
+  assert.match(compose, /Caddy's own start-up, certificate and error messages go to Docker's\s+# logs/)
+  // The tiles service runs only when chosen, and only on the internal network.
+  assert.match(block('tiles'), /profiles: \[tiles\]/)
+  assert.match(block('tiles'), /networks: \[internal\]/)
+  assert.match(block('tiles'), /driver: none/)
+  // Every outbound contact is listed.
+  for (const who of ['certificate authority', 'image registries', 'GitHub', 'Geofabrik', 'GeoNames', 'Traffic Wales', 'Scottish Road Works Register', 'Transport for Greater Manchester']) assert.ok(compose.includes(who), who)
 })
 
 test('docker compose accepts the file', { skip: !have('docker') }, () => {
   const dir = tmp()
-  writeFileSync(join(dir, 'env'), `CADDY_TAG=1\nNODE_TAG=1\nPYTHON_TAG=1\nVALHALLA_TAG=1\nEVENWAY_DOMAIN=nav.example.org\nEVENWAY_KEY=${KEY}\n`)
+  writeFileSync(join(dir, 'env'), `CADDY_TAG=1\nNODE_TAG=1\nPYTHON_TAG=1\nVALHALLA_TAG=1\nPMTILES_TAG=1\nEVENWAY_DOMAIN=nav.example.org\nEVENWAY_KEY=${KEY}\n`)
   const r = spawnSync('docker', ['compose', '-f', join(here, 'compose.yaml'), '--env-file', join(dir, 'env'), 'config', '-q'], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
 })
@@ -255,6 +365,15 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
   writeFileSync(join(dir, 'site', 'postal', 'AB.json.gz'), 'postal')
   writeFileSync(join(dir, 'site', 'map', 'venues.json.gz'), 'venues')
   writeFileSync(join(dir, 'site', 'traffic', 'wales-v1.json'), '{}')
+  mkdirSync(join(dir, 'site', 'timetable'), { recursive: true })
+  mkdirSync(join(dir, 'site', 'search', '20261212'), { recursive: true })
+  writeFileSync(join(dir, 'site', 'timetable', 'greater-manchester-v1.json.gz'), 'timetable')
+  writeFileSync(join(dir, 'site', 'search', '20261212', 'numbers.bin.gz'), 'numbers')
+  writeFileSync(join(dir, 'site', 'map.json'), '{"tilejson":"3.0.0"}')
+  mkdirSync(join(dir, 'planner', 'map'), { recursive: true })
+  writeFileSync(join(dir, 'planner', 'index.html'), '<!doctype html>PLANNER-INDEX')
+  writeFileSync(join(dir, 'planner', 'planner.js'), 'planner:js')
+  writeFileSync(join(dir, 'planner', 'not-listed.js'), 'PLANNER-EXTRA')
   writeFileSync(join(dir, 'site', 'secret.txt'), 'nope')
   mkdirSync(join(dir, 'web', 'shared'), { recursive: true })
   writeFileSync(join(dir, 'web', 'index.html'), '<!doctype html>SHELL-INDEX')
@@ -274,13 +393,13 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
       })
     })
   const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)))
-  const gateway = stub('gateway'), info = stub('info')
-  const gp = await listen(gateway), ip = await listen(info)
+  const gateway = stub('gateway'), info = stub('info'), tiles = stub('tiles')
+  const gp = await listen(gateway), ip = await listen(info), tp = await listen(tiles)
   const spare = createServer()
   const port = await listen(spare)
   await new Promise((r) => spare.close(r))
   const file = join(dir, 'Caddyfile')
-  writeFileSync(file, caddyfile.replace('info:18573', '127.0.0.1:' + ip).replace('gateway:18571', '127.0.0.1:' + gp).replaceAll('/data/site', join(dir, 'site')).replaceAll('/data/web', join(dir, 'web')).replace('import /etc/caddy/tls/*.caddy', '').replace('admin off', 'admin off\n\tauto_https off'))
+  writeFileSync(file, caddyfile.replace('info:18573', '127.0.0.1:' + ip).replace('gateway:18571', '127.0.0.1:' + gp).replace('tiles:18570', '127.0.0.1:' + tp).replaceAll('/data/planner', join(dir, 'planner')).replaceAll('/data/site', join(dir, 'site')).replaceAll('/data/web', join(dir, 'web')).replace('import /etc/caddy/tls/*.caddy', '').replace('admin off', 'admin off\n\tauto_https off'))
   const proc = spawn('caddy', ['run', '--config', file, '--adapter', 'caddyfile'], {
     env: { ...process.env, EVENWAY_DOMAIN: 'http://127.0.0.1:' + port, EVENWAY_KEY: KEY, XDG_DATA_HOME: join(dir, 'd'), XDG_CONFIG_HOME: join(dir, 'c') },
     stdio: 'ignore',
@@ -292,7 +411,7 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
       await new Promise((r) => setTimeout(r, 100))
     }
     const get = (path, key, init = {}) => fetch(base + path, { ...init, headers: { ...(key ? { authorization: 'Bearer ' + key } : {}), ...(init.headers || {}) } })
-    const paths = ['/rendezvous/', '/rendezvous/info.json', '/rendezvous/api/route', '/rendezvous/postal/AB.json.gz', '/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz', '/rendezvous/traffic/wales-v1.json', '/rendezvous/traffic/scotland-v1.json', '/secret.txt', '/rendezvous/secret.txt', '/anything/else']
+    const paths = ['/rendezvous/', '/rendezvous/info.json', '/rendezvous/api/route', '/rendezvous/postal/AB.json.gz', '/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz', '/rendezvous/traffic/wales-v1.json', '/rendezvous/traffic/scotland-v1.json', '/rendezvous/tiles/islands/15/16000/10000.mvt', '/rendezvous/search/20261212/numbers.bin.gz', '/rendezvous/timetable/greater-manchester-v1.json.gz', '/rendezvous/map.json', '/rendezvous/api/isochrone', '/rendezvous/api/extract', '/rendezvous/api/tiles', '/rendezvous/api/sources_to_targets', '/secret.txt', '/rendezvous/secret.txt', '/anything/else']
     for (const p of paths) {
       for (const method of ['GET', 'POST']) {
         assert.equal((await get(p, undefined, { method })).status, 401, method + ' ' + p + ' without a key')
@@ -317,6 +436,22 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
         }
       }
       for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) assert.equal((await get(p, undefined, { method, body: '{}' })).status, 401, method + ' ' + p)
+    }
+    // The planner shell: public, GET and HEAD only, its own policy, and only the listed files.
+    for (const p of ['/planner/', '/planner/index.html', '/planner/planner.js']) {
+      for (const method of ['GET', 'HEAD']) {
+        const r = await get(p, undefined, { method })
+        assert.equal(r.status, 200, method + ' ' + p)
+        assert.match(r.headers.get('content-security-policy'), /connect-src 'self' https: blob:/)
+        assert.equal(r.headers.get('cache-control'), 'no-cache')
+      }
+      assert.equal((await get(p, undefined, { method: 'POST', body: '{}' })).status, 401)
+    }
+    assert.match(await (await get('/planner/', undefined)).text(), /PLANNER-INDEX/)
+    assert.equal(await (await get('/planner/planner.js', undefined)).text(), 'planner:js')
+    for (const p of ['/planner/not-listed.js', '/planner/../.env', '/planner/%2e%2e/.env', '/planner', '/planner/map/']) {
+      const r = await get(p, undefined)
+      assert.ok([401, 404].includes(r.status), p + ' answered ' + r.status)
     }
     assert.match(await (await get('/', undefined)).text(), /SHELL-INDEX/)
     assert.equal(await (await get('/sw.js', undefined)).text(), 'shell:sw.js')
@@ -345,7 +480,14 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
     assert.equal(hit.cookie, undefined)
     assert.equal(hit.ip, '127.0.0.1')
     assert.equal((await get('/rendezvous/api/route', KEY)).status, 404, 'GET is not a route')
-    assert.equal((await get('/rendezvous/api/isochrone', KEY, { method: 'POST', body: '{}' })).status, 404, 'other gateway actions are not exposed')
+    for (const action of ['isochrone', 'sources_to_targets', 'extract', 'tiles']) {
+      seen.length = 0
+      assert.equal((await get('/rendezvous/api/' + action, KEY, { method: 'POST', body: '{}' })).status, 200, action)
+      assert.equal(seen[0].url, '/' + action)
+      assert.equal(seen[0].auth, undefined)
+      assert.equal((await get('/rendezvous/api/' + action, undefined, { method: 'POST', body: '{}' })).status, 401, action + ' needs the key')
+    }
+    assert.equal((await get('/rendezvous/api/other', KEY, { method: 'POST', body: '{}' })).status, 404, 'other gateway actions are not exposed')
     assert.equal((await get('/rendezvous/api/route', KEY, { method: 'POST', body: 'x'.repeat(9000) })).status, 413)
     assert.equal(await (await get('/rendezvous/postal/AB.json.gz', KEY)).text(), 'postal')
     assert.equal((await get('/rendezvous/postal/ab.json.gz', KEY)).status, 404)
@@ -355,10 +497,18 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
     assert.equal((await get('/secret.txt', KEY)).status, 404)
     assert.equal((await get('/rendezvous/map/venues.json.gz', KEY)).headers.get('cache-control'), 'no-store')
     assert.equal(await (await get('/rendezvous/map/venues.json.gz', KEY)).text(), 'venues')
+    assert.equal(await (await get('/rendezvous/timetable/greater-manchester-v1.json.gz', KEY)).text(), 'timetable')
+    assert.equal(await (await get('/rendezvous/search/20261212/numbers.bin.gz', KEY)).text(), 'numbers')
+    assert.match(await (await get('/rendezvous/map.json', KEY)).text(), /tilejson/)
+    seen.length = 0
+    assert.equal((await get('/rendezvous/tiles/islands/15/16000/10000.mvt', KEY)).status, 200)
+    assert.deepEqual([seen[0].label, seen[0].url, seen[0].auth], ['tiles', '/islands/15/16000/10000.mvt', undefined])
+    assert.equal((await get('/rendezvous/tiles/islands/16/1/1.mvt', KEY)).status, 404)
   } finally {
     proc.kill('SIGTERM')
     gateway.close()
     info.close()
+    tiles.close()
   }
 })
 

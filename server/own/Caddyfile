@@ -1,10 +1,14 @@
-# One site, one key. The only paths served without the key are the web app's
-# own fixed static files (the list in @shell below, GET and HEAD only). Every
-# other request, on every other path, must carry "Authorization: Bearer <key>"
-# or it is refused before anything else runs. The static files are a copy of
-# navigation/dist made by `node evenway.mjs web`; keep the list in step with
-# the shell list in navigation/web/sw.js (a test compares them).
-# There is no access log and no request body is written anywhere.
+# One site, one key. The only paths served without the key are the fixed static
+# files of the two web apps, GET and HEAD only: the Evenway web app (@shell, a
+# copy of navigation/dist made by `node evenway.mjs web`) and the route planner
+# (@planner, under /planner/, a copy of docs/ made by `node evenway.mjs planner`).
+# Every other request, on every other path, must carry
+# "Authorization: Bearer <key>" or it is refused before anything else runs.
+# Keep the @shell list in step with navigation/web/sw.js and the @planner list
+# with the files under docs/ (a test compares both).
+# There is no access log directive and no request body is written anywhere.
+# Caddy's own start-up, certificate and error messages still go to the container's
+# output, which Docker keeps; compose.yaml bounds how much.
 {
 	admin off
 }
@@ -34,6 +38,26 @@
 			file_server
 		}
 
+		@planner {
+			method GET HEAD
+			# Never serve a request that needed path cleaning to match.
+			not expression {http.request.orig_uri.path}.contains('..') || {http.request.orig_uri.path}.contains('%') || {http.request.orig_uri.path}.contains('//') || {http.request.orig_uri.path}.contains('\\')
+			path /planner/ /planner/index.html /planner/along-search.js /planner/along.css /planner/along.js /planner/approach.js /planner/arrival.js /planner/cartography.js /planner/choices.js /planner/controls.js /planner/credits.txt /planner/data.html /planner/detours.js /planner/direct.css /planner/direct.js /planner/directory-worker.js /planner/directory.js /planner/drive-options.js /planner/drive.js /planner/entrances.js /planner/follow-map.js /planner/fonts/Fraunces-OFL.txt /planner/fonts/Inter-OFL.txt /planner/fonts/fraunces-italic-latin.woff2 /planner/fonts/fraunces-latin.woff2 /planner/fonts/inter-latin.woff2 /planner/guidance.js /planner/guide-view.js /planner/international.js /planner/journey.css /planner/journey.js /planner/labels.js /planner/lanes.js /planner/leaflet/LICENSE /planner/leaflet/images/layers-2x.png /planner/leaflet/images/layers.png /planner/leaflet/images/marker-icon-2x.png /planner/leaflet/images/marker-icon.png /planner/leaflet/images/marker-shadow.png /planner/leaflet/leaflet.css /planner/leaflet/leaflet.js /planner/lib/engines/cached.js /planner/lib/engines/graphhopper.js /planner/lib/engines/offline.js /planner/lib/engines/openrouteservice.js /planner/lib/engines/osrm.js /planner/lib/engines/polyline.js /planner/lib/engines/timetable.js /planner/lib/engines/valhalla.js /planner/lib/footpath-kit.js /planner/lib/geo.js /planner/lib/geohash/LICENSE /planner/lib/geohash/base32.js /planner/lib/geohash/core.js /planner/lib/geohash/coverage.js /planner/lib/geohash/geodesy.js /planner/lib/geohash/geometry.js /planner/lib/geohash/nostr.js /planner/lib/geohash/planar.js /planner/lib/geohash/radius.js /planner/lib/geohash/regions.js /planner/lib/geohash/sets.js /planner/lib/geohash/subdivision.js /planner/lib/guidance.js /planner/lib/hull.js /planner/lib/index.js /planner/lib/itinerary-kit.js /planner/lib/lanes.js /planner/lib/planner.js /planner/lib/qr/LICENSE /planner/lib/qr/encode.js /planner/lib/qr/errors.js /planner/lib/qr/svg.js /planner/lib/qr/tables.js /planner/lib/rendezvous.js /planner/lib/speeds.js /planner/lib/transit-kit.js /planner/lib/types.js /planner/lib/validate.js /planner/lib/venues.js /planner/lookup.js /planner/map/FLOCK-LICENSE /planner/map/LICENSE /planner/map/archive.js /planner/map/areas-20261212.js /planner/map/areas-20261213.js /planner/map/areas.js /planner/map/centres.bin.gz /planner/map/cities.json.gz /planner/map/corridor.js /planner/map/glyphs/0-255.pbf /planner/map/glyphs/1024-1279.pbf /planner/map/glyphs/1280-1535.pbf /planner/map/glyphs/1536-1791.pbf /planner/map/glyphs/1792-2047.pbf /planner/map/glyphs/256-511.pbf /planner/map/glyphs/512-767.pbf /planner/map/glyphs/768-1023.pbf /planner/map/glyphs/8192-8447.pbf /planner/map/glyphs/8448-8703.pbf /planner/map/glyphs/Noto-OFL.txt /planner/map/harrogate.pmtiles /planner/map/index.js /planner/map/labels.js /planner/map/land.json /planner/map/landmarks.json.gz /planner/map/maplibre-LICENSE.txt /planner/map/maplibre.js /planner/map/names.js /planner/map/overview.json.gz /planner/map/streets.bin.gz /planner/map/streets.js /planner/map/tiles.wasm /planner/map/vector-LICENSE.txt /planner/map/vector.js /planner/map/venues.json.gz /planner/maps.js /planner/mark.svg /planner/meet.css /planner/metro-worker.js /planner/metro.js /planner/offline.js /planner/overview.js /planner/own.js /planner/places.js /planner/planner.js /planner/preview.jpg /planner/qr.js /planner/recovery.js /planner/regions.js /planner/room.js /planner/route-map.js /planner/saved.js /planner/scenarios/bristol.json /planner/scenarios/east-midlands.json /planner/scenarios/edinburgh.json /planner/scenarios/lake-district.json /planner/scenarios/london.json /planner/scenarios/manchester.json /planner/scenarios/severn-estuary.json /planner/scenarios/thames-estuary.json /planner/search-area.js /planner/service-ui.js /planner/services.js /planner/session.js /planner/shortlist.js /planner/stops.js /planner/style.css /planner/together.js /planner/traffic-data.js /planner/traffic-fairness.js /planner/traffic-kit/LICENSE /planner/traffic-kit/index.js /planner/traffic-kit/traffic.wasm /planner/traffic.css /planner/traffic.js /planner/transit.js /planner/trips.js /planner/turn-list.js /planner/turns.js /planner/voice.js
+		}
+		handle @planner {
+			header {
+				# The planner reaches its service at this origin; other https addresses are only the ones a person types in under Maps and offline.
+				Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https: blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+				Referrer-Policy no-referrer
+				X-Content-Type-Options nosniff
+				Cache-Control no-cache
+				-Server
+			}
+			uri strip_prefix /planner
+			root * /data/planner
+			file_server
+		}
+
 		@nokey not header Authorization "Bearer {$EVENWAY_KEY}"
 		header @nokey WWW-Authenticate Bearer
 		header @nokey Cache-Control no-store
@@ -53,17 +77,28 @@
 					header_up -Authorization
 				}
 			}
-			@route {
+			@api {
 				method POST
-				path /api/route
+				path /api/route /api/isochrone /api/sources_to_targets /api/extract /api/tiles
 			}
-			handle @route {
+			handle @api {
 				request_body {
 					max_size 8KB
 				}
-				rewrite * /route
+				uri strip_prefix /api
 				reverse_proxy gateway:18571 {
 					header_up X-Real-IP {remote_host}
+					header_up -Cookie
+					header_up -Authorization
+				}
+			}
+			@tiles {
+				method GET
+				path_regexp ^/tiles/islands/([0-9]|1[0-5])/[0-9]{1,5}/[0-9]{1,5}\.mvt$
+			}
+			handle @tiles {
+				uri strip_prefix /tiles
+				reverse_proxy tiles:18570 {
 					header_up -Cookie
 					header_up -Authorization
 				}
@@ -75,6 +110,20 @@
 			}
 			@lists path /map/venues.json.gz /map/streets.bin.gz
 			handle @lists {
+				root * /data/site
+				file_server
+			}
+			@packs path_regexp ^/search/[0-9]{8}/(numbers|areas/[0-9]{2})\.bin\.gz$
+			handle @packs {
+				root * /data/site
+				file_server
+			}
+			@timetable path /timetable/greater-manchester-v1.json.gz /timetable/greater-manchester-walks-v1.bin.gz
+			handle @timetable {
+				root * /data/site
+				file_server
+			}
+			handle /map.json {
 				root * /data/site
 				file_server
 			}

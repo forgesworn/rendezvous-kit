@@ -7,15 +7,19 @@
 //   node evenway.mjs lists         copy the full place lists from this checkout
 //   node evenway.mjs sync-versions  copy versions.env into .env after updating the bundle
 //   node evenway.mjs web           copy the built web app (navigation/dist) into the bundle
+//   node evenway.mjs planner       copy the route planner (docs/) into the bundle, for /planner/
+//   node evenway.mjs tiles FILE    use a Protomaps archive of the islands for the map tiles
+//   node evenway.mjs packs DIR     copy search packs and the walking network built elsewhere
 //   node evenway.mjs postcodes     download and split the GeoNames postcodes (uses Docker)
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
 import { totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   asciiQr, checkDomain, checkServicePath, DEFAULT_PATH, formatEnv, generateKey, infoForDir, isKey, pairingLink, parseEnv,
+  plannerFiles, plannerHtml,
 } from './lib.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -24,6 +28,8 @@ export const FEATURES = {
   fullLists: 'Full place lists (venues and streets)',
   trafficWales: 'Welsh traffic reports (polls Traffic Wales every 5 minutes)',
   trafficScotland: 'Scottish road works (twice a day)',
+  tiles: 'Map tiles for the planner (you supply a Protomaps archive; see the guide)',
+  timetable: 'Greater Manchester timetable for the planner (fetched daily from Transport for Greater Manchester)',
 }
 
 const today = () => new Date().toISOString().slice(0, 10)
@@ -50,7 +56,7 @@ export function writeSetup(dir, { domain, name, features, graph, servicePath = D
   if (path !== DEFAULT_PATH) throw Error('This version serves the apps at ' + DEFAULT_PATH + ' only.')
   const chosen = Object.fromEntries(Object.keys(FEATURES).map((k) => [k, Boolean(features?.[k])]))
   const data = join(dir, 'data')
-  for (const sub of ['web', 'site/postal', 'site/map', 'site/traffic', 'stamps', 'graph', 'tls', 'caddy']) mkdirSync(join(data, sub), { recursive: true })
+  for (const sub of ['web', 'planner', 'tiles', 'site/postal', 'site/map', 'site/traffic', 'site/timetable', 'site/search', 'stamps', 'graph', 'tls', 'caddy']) mkdirSync(join(data, sub), { recursive: true })
   const config = { name: String(name || '').slice(0, 40), domain: host, path, graph: graph || 'later', features: chosen }
   write(join(data, 'config.json'), JSON.stringify(config, null, 2) + '\n')
   const versions = parseEnv(readFileSync(join(here, 'versions.env'), 'utf8'))
@@ -60,6 +66,8 @@ export function writeSetup(dir, { domain, name, features, graph, servicePath = D
     EVENWAY_KEY: key,
     FEED_WALES: chosen.trafficWales ? '1' : '0',
     FEED_SCOTLAND: chosen.trafficScotland ? '1' : '0',
+    FEED_TIMETABLE: chosen.timetable ? '1' : '0',
+    COMPOSE_PROFILES: chosen.tiles ? 'tiles' : '',
     EVENWAY_UID: String(uid ?? process.getuid?.() ?? 1000),
     EVENWAY_GID: String(gid ?? process.getgid?.() ?? 1000),
   }
@@ -109,6 +117,62 @@ export function copyWeb(dir, from, build = true) {
   return source
 }
 
+/** Copy the planner (docs/) into data/planner, naming the service in its page. Only the listed files are served. */
+export function copyPlanner(dir, from) {
+  const source = resolve(from || join(here, '..', '..', 'docs'))
+  if (!existsSync(join(source, 'index.html'))) throw Error('No planner at ' + source)
+  const target = join(dir, 'data', 'planner')
+  mkdirSync(target, { recursive: true })
+  for (const file of plannerFiles(source)) {
+    mkdirSync(dirname(join(target, file)), { recursive: true })
+    if (file === 'index.html') write(join(target, file), plannerHtml(readFileSync(join(source, file), 'utf8'), DEFAULT_PATH))
+    else copyFileSync(join(source, file), join(target, file))
+  }
+  return source
+}
+
+/** Use a Protomaps archive for the tiles: copy it in, and write the tile description the planner reads. */
+export function useTiles(dir, file) {
+  const from = resolve(file || '')
+  if (!file || !existsSync(from) || !/\.pmtiles$/.test(from)) throw Error('Give the path of a .pmtiles archive of the islands.')
+  const env = loadEnv(dir)
+  copyFileSync(from, join(dir, 'data', 'tiles', 'islands.pmtiles'))
+  const tilejson = {
+    tilejson: '3.0.0',
+    name: 'Streets',
+    attribution: '© OpenStreetMap contributors · Protomaps',
+    bounds: [-10.8, 49.5, 2.1, 61.1],
+    minzoom: 0,
+    maxzoom: 15,
+    tiles: ['https://' + env.EVENWAY_DOMAIN + DEFAULT_PATH + 'tiles/islands/{z}/{x}/{y}.mvt'],
+  }
+  write(join(dir, 'data', 'site', 'map.json'), JSON.stringify(tilejson, null, 2) + '\n')
+  write(join(dir, 'data', 'stamps', 'tiles.json'), JSON.stringify({ date: today() }))
+}
+
+/** Copy search packs and the walking network that were built elsewhere, and date them. */
+export function usePacks(dir, from) {
+  const source = resolve(from || '')
+  const site = join(dir, 'data', 'site')
+  let copied = 0
+  const take = (relative) => {
+    const file = join(source, relative)
+    if (!existsSync(file)) return false
+    mkdirSync(dirname(join(site, relative)), { recursive: true })
+    copyFileSync(file, join(site, relative))
+    copied++
+    return true
+  }
+  const searchDir = join(source, 'search')
+  if (existsSync(searchDir)) {
+    for (const entry of readdirSync(searchDir, { recursive: true })) if (/^[0-9]{8}\/(numbers|areas\/[0-9]{2})\.bin\.gz$/.test(String(entry))) take('search/' + entry)
+    write(join(dir, 'data', 'stamps', 'searchPacks.json'), JSON.stringify({ date: today() }))
+  }
+  if (take('timetable/greater-manchester-walks-v1.bin.gz')) write(join(dir, 'data', 'stamps', 'walks.json'), JSON.stringify({ date: today() }))
+  if (!copied) throw Error('No search packs or walking network found in ' + source)
+  return copied
+}
+
 async function printPairing(dir) {
   const env = loadEnv(dir)
   if (!isKey(env.EVENWAY_KEY)) throw Error('The key in .env is not complete.')
@@ -118,6 +182,10 @@ async function printPairing(dir) {
   console.log('  ' + link + '\n')
   if (qr) console.log(qr + '\n')
   console.log('Open it on the phone, check the address shown is yours, then choose Connect.')
+  const planner = new URL(link)
+  planner.pathname = '/planner/'
+  console.log('\nThe route planner is at the same address under /planner/. Open it with this link, or paste the one above into its Your service setting:\n')
+  console.log('  ' + planner.href + '\n')
 }
 
 function parseArgs(argv) {
@@ -141,7 +209,7 @@ async function setup(dir, args) {
     const chosen = {}
     const list = args.features === undefined ? undefined : args.features.split(',').map((s) => s.trim())
     for (const [key, label] of Object.entries(FEATURES)) {
-      const on = list ? list.includes(key) : /^y/i.test(await ask(`Include ${label}? (y/n)`, key === 'trafficWales' || key === 'trafficScotland' ? 'n' : 'y'))
+      const on = list ? list.includes(key) : /^y/i.test(await ask(`Include ${label}? (y/n)`, ['trafficWales', 'trafficScotland', 'tiles', 'timetable'].includes(key) ? 'n' : 'y'))
       chosen[key] = on
     }
     const unknown = (list || []).filter((k) => k && !(k in FEATURES))
@@ -153,6 +221,8 @@ async function setup(dir, args) {
     writeSetup(dir, { domain, name, features: chosen, graph })
     copyWeb(dir)
     console.log('Copied the web app, served without the key so the pairing link can open.')
+    copyPlanner(dir)
+    console.log('Copied the route planner, served without the key at /planner/.')
     if (chosen.fullLists) console.log('Copied the full place lists, dated ' + copyLists(dir))
     console.log('\nWritten: .env (holds your key; keep it private) and data/config.json.')
     await printPairing(dir)
@@ -161,6 +231,7 @@ async function setup(dir, args) {
     if (graph === 'import') console.log('  1. sh build-graph.sh import DIR   (DIR is a graph built on another machine with: sh build-graph.sh build)')
     if (graph === 'later') console.log('  1. Build or import the graph with build-graph.sh when ready.')
     if (chosen.postcodes) console.log('  2. node evenway.mjs postcodes     (downloads the GeoNames postcodes)')
+    if (chosen.tiles) console.log('  2b. node evenway.mjs tiles FILE   (FILE is a Protomaps .pmtiles archive of the islands; see the guide)')
     console.log('  3. docker compose up -d')
     console.log('Ports 80 and 443 must reach this machine, and the domain must point at it.')
   } finally {
@@ -194,12 +265,15 @@ export async function main(argv, dir = here) {
     return console.log('Versions updated. Rebuild the graph if VALHALLA_TAG changed (sh build-graph.sh build), then: docker compose up -d')
   }
   if (cmd === 'web') return console.log('Copied the web app from ' + copyWeb(dir, args.from))
+  if (cmd === 'planner') return console.log('Copied the planner from ' + copyPlanner(dir, args.from))
+  if (cmd === 'tiles') return (useTiles(dir, args._[1]), console.log('Tiles ready. Run: docker compose up -d'))
+  if (cmd === 'packs') return console.log('Copied ' + usePacks(dir, args._[1]) + ' file(s).')
   if (cmd === 'lists') return console.log('Copied the full place lists, dated ' + copyLists(dir, args.from))
   if (cmd === 'postcodes') {
     execFileSync('docker', ['compose', 'run', '--rm', '--no-deps', 'feeds', 'python3', '-B', '/app/own/fetch-postcodes.py', '/data'], { cwd: dir, stdio: 'inherit' })
     return console.log('Postcodes updated.')
   }
-  console.log('Usage: node evenway.mjs setup | pair | rotate-key | info | lists | web | postcodes | sync-versions')
+  console.log('Usage: node evenway.mjs setup | pair | rotate-key | info | lists | web | planner | tiles | packs | postcodes | sync-versions')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
