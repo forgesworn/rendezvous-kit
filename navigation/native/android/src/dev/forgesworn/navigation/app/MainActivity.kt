@@ -1641,13 +1641,13 @@ class MainActivity : Activity() {
                 addView(ScrollView(context).apply {
                     isFillViewport = true
                     addView(panel.also { it.setPadding(insets[0], insets[1], 0, 0) }, FrameLayout.LayoutParams(MATCH, MATCH))
-                }, LinearLayout.LayoutParams(0, MATCH, 55f))
+                }, LinearLayout.LayoutParams(0, MATCH, 45f))
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(0, insets[1], 0, insets[3])
                     addView(mapBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
                     addView(bar)
-                }, LinearLayout.LayoutParams(0, MATCH, 45f))
+                }, LinearLayout.LayoutParams(0, MATCH, 55f))
             }
             else -> LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2208,6 +2208,7 @@ class MainActivity : Activity() {
 
     private fun forget() {
         Service.clear()
+        Street.turnOff(this)
         v.dropServiceData()
         v.svcChange = false
         v.svcStatus = v.saved?.let { "Service forgotten. Your saved ${if (it.trip) "trip" else "route"} stays on this device." } ?: "Service forgotten."

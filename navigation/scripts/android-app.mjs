@@ -270,6 +270,9 @@ async function waitFor(test, what, timeout = 20000) {
     nodes = await screen()
     const hit = nodes.find(test)
     if (hit) return hit
+    // An emulator on a busy host can stall the system UI; the dialog is the host's, not the app's, so wait on.
+    const stalled = nodes.find((n) => n.text === "System UI isn't responding") && nodes.find((n) => n.text === 'Wait')
+    if (stalled) await tap(stalled)
   }
   throw Error('Timed out waiting for ' + what + '. On screen: ' + nodes.map((n) => n.text).filter(Boolean).join(' | '))
 }
@@ -401,8 +404,16 @@ async function runGallery() {
   }
   const open = async (state) => {
     await adb('shell', 'am', 'force-stop', PACKAGE)
+    await adb('logcat', '-c')
     await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity', '--es', 'gallery', state)
     await sleep(1800)
+    // A street map state is shot once its roads have been drawn; the fallback states are shot as they stand.
+    if (/street-map|map-heading-up|map-north-up/.test(state)) {
+      let drawn = false
+      for (const end = Date.now() + 25000; !drawn && Date.now() < end; await sleep(500)) drawn = /"seen":true/.test(await adb('logcat', '-d', '-s', 'NavMap:I'))
+      if (!drawn) throw Error('The street map was not drawn in ' + state)
+      await sleep(600)
+    }
     // A cold start opens the place lists before the first search shows.
     if (state === 'plan-places') await waitFor(withText('Cardiff Castle'), 'the place matches')
     // The picker reads the town names before it opens.
