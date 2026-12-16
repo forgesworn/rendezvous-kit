@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
 import { readFileSync } from 'node:fs'
-import { bayLanes, bayStops, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayLanes, bayStops, bayWalks, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { routerErrors } from './gallery-fixtures.mjs'
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
@@ -26,6 +26,7 @@ const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scot
 // A trip with two stops, each leg planned on its own. `fail` answers one leg with a router error
 // and `hold` keeps one leg's answer back until `release` is called, so a request can be pending.
 const stopsFix = bayStops()
+const walkFix = bayWalks() // leg 1's two walks, whose roads and answers are the same fixture
 const stopPins = [stopsFix.legs[0].request.from, stopsFix.legs[0].request.to, stopsFix.legs[1].request.to, { lat: castle.lat, lon: castle.lon }]
 const nodeCore = await loadCore(readFileSync(new URL('../web/core.wasm', import.meta.url)))
 // Each leg's chosen road, as the page decodes it, to drive guidance along.
@@ -63,6 +64,10 @@ async function answer(req, res, path) {
     // or, when told to refuse, one that stops 45 m short.
     if (sent.costing === 'pedestrian' && !sent.alternates) {
       const to = sent.locations[1]
+      // Leg 1's own walks while the trip is on: from the start pin to the road, and from the road to the first stop.
+      const near = (a, b) => metres([a.lat, a.lon], [b.lat, b.lon]) < 5
+      if (mock.stops.active && near(from, stopsFix.legs[0].request.from)) return json(stopsFix.legs[0].firstWalk)
+      if (mock.stops.active && near(to, stopsFix.legs[0].request.to)) return json(stopsFix.legs[0].walk)
       const corners = mock.refuseWalk
         ? [[from.lat, from.lon], [to.lat + 45 / 111_320, to.lon]]
         : [[from.lat, from.lon], [(from.lat + to.lat) / 2, from.lon + 0.0004], [to.lat, to.lon]]
@@ -74,7 +79,10 @@ async function answer(req, res, path) {
     const here = (a, b) => metres([a.lat, a.lon], [b.lat, b.lon]) < 5
     const leg = stopsFix.legs.findIndex((l) => here(l.request.from, sent.locations[0]) && here(l.request.to, sent.locations[1]))
     if (leg >= 0 && mock.stops.active) {
-      if (mock.stops.hold?.leg === leg) await mock.stops.hold.gate
+      if (mock.stops.hold?.leg === leg) {
+        await mock.stops.hold.gate
+        mock.stops.hold.passed = true
+      }
       const fail = mock.stops.fail?.leg === leg ? mock.stops.fail.answer : null
       if (fail) return res.writeHead(fail.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(fail.body))
       return json(stopsFix.legs[leg].response)
@@ -890,10 +898,10 @@ try {
   const pinText = (p) => p.lat + ', ' + p.lon
   const pinName = (p) => p.lat.toFixed(5) + ', ' + p.lon.toFixed(5)
   const [pinA, pinS1, pinS2, pinB] = stopPins
-  const tripContext = async (viewport) => {
+  const tripContext = async (viewport, { localVoice = false } = {}) => {
     const ctx = await browser.newContext({ viewport, timezoneId: 'Europe/London', reducedMotion: 'reduce', colorScheme: scheme })
     watch(ctx)
-    await ctx.addInitScript(devices)
+    await ctx.addInitScript(devices, { localVoice })
     const p = await ctx.newPage()
     p.setDefaultTimeout(15000)
     await p.goto(server.site)
@@ -1060,6 +1068,15 @@ try {
     await shot(t, 'plan-stops-failed')
     mock.stops.fail = null
 
+    // A leg whose answer is a route far from its pins is not usable: the core says so, and the count is told.
+    mock.stops.fail = { leg: 1, answer: { status: 200, body: { trip: edinburgh.trip } } }
+    await $t('find').click()
+    await answerConsent(t, 'Find routes with stops', 'yes')
+    await t.locator('#status', { hasText: 'No usable route for leg 2 of 3.' }).waitFor()
+    assert.equal(await $t('status').textContent(), 'No usable route for leg 2 of 3. One of its points is too far from a road. 2 of 3 requests were sent.')
+    assert.equal(legCalls().length, before + 4, 'No third request after an unusable leg')
+    mock.stops.fail = null
+
     // Cancelling while leg 2 is pending: the request in flight counts as sent, the rest never start.
     let release
     mock.stops.hold = { leg: 1, gate: new Promise((r) => (release = r)) }
@@ -1067,8 +1084,8 @@ try {
     await answerConsent(t, 'Find routes with stops', 'yes')
     await t.locator('#status', { hasText: 'Finding leg 2 of 3…' }).waitFor()
     assert.ok((await $t('cancel-find').isVisible()) && (await $t('find').isHidden()), 'Cancel replaces Find routes while finding')
-    await until(() => legCalls().length === before + 4, 'leg 2 to be requested')
-    assert.equal(legCalls().length, before + 4, 'Leg 1 was answered and leg 2 is pending')
+    await until(() => legCalls().length === before + 6, 'leg 2 to be requested')
+    assert.equal(legCalls().length, before + 6, 'Leg 1 was answered and leg 2 is pending')
     await $t('status').scrollIntoViewIfNeeded()
     await shot(t, 'plan-stops-finding')
     await $t('cancel-find').click()
@@ -1077,8 +1094,9 @@ try {
     await $t('status').scrollIntoViewIfNeeded()
     await shot(t, 'plan-stops-cancelled')
     release()
-    await t.waitForTimeout(500)
-    assert.equal(legCalls().length, before + 4, 'Still two requests after the pending answer arrives')
+    await until(() => mock.stops.hold.passed, 'the pending answer to be sent')
+    await t.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())))
+    assert.equal(legCalls().length, before + 6, 'Still two requests after the pending answer arrives')
     mock.stops.hold = null
 
     // The trip, found: exactly three requests, in travel order, one at a time.
@@ -1104,6 +1122,22 @@ try {
     assert.equal(await t.evaluate(() => document.activeElement?.id), 'routes-title', 'Focus goes to the heading')
     assert.equal(await $t('route-list').isVisible(), false, 'No option cards on the trip screen')
     assert.equal(await t.locator('button.leg').count(), 3, 'One button for each leg')
+    // Leg 1: both walks are offered, and the trip takes them in.
+    await t.locator('button.leg').nth(0).click()
+    assert.ok((await $t('check-first-walk').isVisible()) && (await $t('check-walk').isVisible()), 'The first leg offers both walks')
+    await $t('check-first-walk').click()
+    await t.locator('#consent-title', { hasText: 'Check the first walk' }).waitFor()
+    assert.match(await $t('consent').innerText(), /added to this leg\./)
+    await t.locator('#consent button[value=yes]').click()
+    await $t('routes-status').filter({ hasText: /^First walk added\.$/ }).waitFor()
+    await $t('check-walk').click()
+    await t.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
+    assert.match(await $t('consent').innerText(), /from stop 1, in a straight line\./)
+    await t.locator('#consent button[value=yes]').click()
+    await $t('routes-status').filter({ hasText: /^Final walk added\.$/ }).waitFor()
+    assert.match(await $t('leg-line').textContent(), /, with walks$/)
+    await $t('back').click()
+    assert.match(await t.locator('button.leg').nth(0).innerText(), /First walk · 161 m · 2 min · Final walk · 156 m · 2 min/)
     const tripWords = async () => ({
       time: await $t('trip-time').textContent(),
       km: await $t('trip-km').textContent(),
@@ -1111,13 +1145,15 @@ try {
       ferry: await $t('trip-ferry').textContent(),
       spoken: await $t('trip-spoken').textContent(),
     })
-    // The totals are the core's: legs of 6, 3 and 7 minutes and 20 minutes of stay.
-    assert.deepEqual(await tripWords(), { time: '36 min', km: '6.7 km', stays: 'Includes 20 min of stays', ferry: 'Includes a ferry. Check its times before you go.', spoken: 'Trip, 36 min, 6.7 km, includes 20 min of stays' })
+    // The totals are the core's, for the fixture's walks on leg 1 (re-derived from bayStops: 10, 3 and 7 minutes and 20 of stay).
+    assert.deepEqual(await tripWords(), { time: '40 min', km: '7.0 km', stays: 'Includes 20 min of stays', ferry: 'Includes a ferry. Check its times before you go.', spoken: 'Trip, 40 min, 7.0 km, includes 20 min of stays' })
     const labels = await t.locator('button.leg').evaluateAll((bs) => bs.map((b) => [b.getAttribute('aria-label'), [...b.children].filter((c) => !c.hasAttribute('aria-hidden')).map((c) => (c.classList.contains('tags') ? [...c.children].map((t) => t.textContent).join(' ') : c.innerText)).join(' ')]))
-    assert.match(labels[0][0], new RegExp('^Leg 1 of 3, to stop 1, ' + pinName(pinS1) + '\\. 6 min, 2\\.4 km\\. Stay 20 min\\. '))
+    assert.match(labels[0][0], new RegExp('^Leg 1 of 3, to stop 1, ' + pinName(pinS1) + '\\. 10 min, 2\\.8 km\\. Stay 20 min\\. First walk · 161 m · 2 min · Final walk · 156 m · 2 min\\. '))
     assert.match(labels[1][0], new RegExp('^Leg 2 of 3, to stop 2, ' + pinName(pinS2) + '\\. 3 min, 1\\.1 km\\. Unrouted · 66 m at start · 42 m at finish\\. Allow extra time\\. Route 1 of 2\\. Change\\.$'))
     assert.match(labels[2][0], new RegExp('^Leg 3 of 3, to the destination, ' + pinName(pinB) + '\\. 7 min, 3\\.2 km\\. Ferry, Toll, Rough surface\\. Directions\\.$'))
     for (const [label, text] of labels) for (const word of text.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w))) assert.ok(label.includes(word.replace(/[,.]$/, '')), 'The name has the visible word ' + word + ': ' + label)
+    assert.deepEqual(await t.locator('button.leg .leg-time').allTextContents(), ['10 min', '3 min', '7 min'])
+    assert.deepEqual(await t.locator('button.leg .leg-line').allTextContents().then((x) => x.filter((l) => / km/.test(l))), ['2.8 km · Stay 20 min', '1.1 km', '3.2 km'])
     assert.equal(await $t('save').isHidden(), true, 'Saving a trip waits for the core')
     assert.equal(await t.locator('#canvas polyline.route-main').count(), 3, 'Three legs on the map')
     assert.equal(await t.locator('#canvas .stop-num').allTextContents().then((x) => x.join()), '1,2', 'Numbered stop markers')
@@ -1158,23 +1194,13 @@ try {
     const row2 = await t.locator('button.leg').nth(1).innerText()
     assert.match(row2, /1\.2 km/)
     assert.match(row2, /Route 2 of 2 · Change/)
-    assert.deepEqual(await tripWords().then((w) => [w.time, w.km]), ['36 min', '6.8 km'], 'The totals follow the choice')
-    // Leg 1: both walks are offered, and the trip takes them in.
-    await t.locator('button.leg').nth(0).click()
-    assert.ok((await $t('check-first-walk').isVisible()) && (await $t('check-walk').isVisible()), 'The first leg offers both walks')
-    await $t('check-first-walk').click()
-    await t.locator('#consent-title', { hasText: 'Check the first walk' }).waitFor()
-    assert.match(await $t('consent').innerText(), /added to this leg\./)
-    await t.locator('#consent button[value=yes]').click()
-    await $t('routes-status').filter({ hasText: /^First walk added\.$/ }).waitFor()
-    await $t('check-walk').click()
-    await t.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
-    assert.match(await $t('consent').innerText(), /from stop 1, in a straight line\./)
-    await t.locator('#consent button[value=yes]').click()
-    await $t('routes-status').filter({ hasText: /^Final walk added\.$/ }).waitFor()
-    assert.match(await $t('leg-line').textContent(), /, with walks$/)
+    assert.deepEqual(await tripWords().then((w) => [w.time, w.km]), ['40 min', '7.1 km'], 'The totals follow the choice')
+    // The first option again: the trip goes back to what it was.
+    await t.locator('button.leg').nth(1).click()
+    await t.locator('#route-list .route').nth(0).click()
+    assert.equal(await $t('leg-line').textContent(), 'In this trip: 3 min · 1.1 km')
     await $t('back').click()
-    assert.match(await t.locator('button.leg').nth(0).innerText(), /First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min/)
+    assert.deepEqual(await tripWords().then((w) => [w.time, w.km]), ['40 min', '7.0 km'])
     // A last leg with no gap offers no walk.
     await t.locator('button.leg').nth(2).click()
     assert.ok(await $t('walks-section').isHidden(), 'No gap, no walk offer')
@@ -1183,7 +1209,7 @@ try {
 
     // Guidance across the legs. Leg 1: first walk, road, final walk to the first stop.
     const watchesBefore = calls.length
-    const [firstWalk, lastWalk] = mock.walks.slice(-2)
+    const [firstWalk, lastWalk] = [walkFix.firstWalk.path, walkFix.walk.path]
     await $t('start').click()
     await t.locator('#consent-title', { hasText: 'Follow with your location' }).waitFor()
     await shot(t, 'consent-follow-trip')
@@ -1213,6 +1239,9 @@ try {
     assert.equal(await $t('next-stage').textContent(), 'Next · ' + pinName(pinS2))
     assert.equal(await watches(t), 0, 'Location is off at the stop')
     assert.equal(await t.evaluate(() => window.__geo.starts), 3)
+    // With no voice, the core's own note is announced once; nothing is spoken.
+    await t.waitForFunction(() => document.getElementById('guide-announce').textContent === 'Stop 1 of 2. Planned stay 20 minutes.')
+    assert.deepEqual(await t.evaluate(() => window.__spoken), [], 'Nothing is spoken without an on-device voice')
     assert.ok(await $t('eta').isHidden(), 'No ETA at a stop')
     assert.doesNotMatch(await $t('guide').innerText(), /\bleft\b|Arrive (at stop \d )?about/)
     assert.equal(await $t('next-desc').textContent(), 'Starts leg 2 of 3 and turns location on.')
@@ -1286,6 +1315,29 @@ try {
     await $t('routes').waitFor({ state: 'visible' })
     assert.equal(legCalls().length, twoPoint + 1, 'A two-point route after a trip is one request')
     assert.equal(await $t('consent').isHidden(), true, 'Only the route consent, already given, covers it')
+    await ctx.close()
+  }
+  {
+    // With an on-device voice the note at a stop is spoken once and not announced.
+    const [ctx, v] = await tripContext({ width: 390, height: 844 }, { localVoice: true })
+    lastPage = v
+    await planTrip(v)
+    await v.click('#find')
+    await answerConsent(v, 'Find routes with stops', 'yes')
+    await v.locator('#routes').waitFor({ state: 'visible' })
+    await v.click('#start')
+    await answerConsent(v, 'Follow with your location', 'yes')
+    await v.waitForFunction(() => window.__geo.starts === 1)
+    await v.click('#voice')
+    assert.equal(await v.getAttribute('#voice', 'aria-checked'), 'true')
+    await emitAlong(v, legPaths[0], 40)
+    await emitEnd(v, legPaths[0])
+    await v.locator('#turn-text', { hasText: /Stop 1 of 2\. Planned stay 20 minutes\.$/ }).waitFor()
+    const note = await v.locator('#turn-text').textContent()
+    assert.deepEqual((await v.evaluate(() => window.__spoken)).filter((s) => s === 'Device voice: ' + note), ['Device voice: ' + note], 'The core note is spoken exactly once')
+    assert.equal(await v.locator('#guide-announce').textContent(), '', 'Spoken, so not announced as well')
+    await v.evaluate(([pts]) => window.__emit(pts, 4), [[legPaths[0].at(-1)]])
+    assert.equal((await v.evaluate(() => window.__spoken)).filter((s) => s === 'Device voice: ' + note).length, 1, 'Not repeated on later fixes')
     await ctx.close()
   }
   {
@@ -1370,6 +1422,8 @@ try {
     await shot(p, 'guide-stop-end-' + size)
     await p.click('#next-stage')
     await p.waitForFunction(() => window.__geo.starts === 2)
+    assert.equal(await p.locator('#turn-text').textContent(), 'Drive south on the bay road.', size + ' Next opens the next leg')
+    assert.ok(await p.locator('#consent').isHidden(), size + ' with no question on the tap')
     await p.evaluate(([pts]) => window.__emit(pts), [along(legPaths[1], 0, Infinity, 40)])
     await p.evaluate(([pts]) => window.__emit(pts, 4), [[legPaths[1].at(-1), legPaths[1].at(-1), legPaths[1].at(-1)]])
     await p.locator('#turn-text', { hasText: /Stop 2 of 2\.$/ }).waitFor()

@@ -786,6 +786,8 @@ async function findTrip() {
   $('cancel-find').focus()
   const reqs = []
   const plans = []
+  const tripCore = core.trip()
+  let adopted = false
   let message = ''
   const failure = (kind, leg, reason) => tripStatus(kind, { leg, legs: n, sent: find.sent, host: service.host, reason })
   try {
@@ -808,12 +810,17 @@ async function findTrip() {
         break
       }
       if (find.cancelled) break
+      // The core decides whether a leg has a usable option: an answer that does not fit, or a pin too far from a road.
+      let plan
       try {
-        plans.push(core.plan(req, bytes))
-      } catch {
-        message = failure('unusable', k + 1)
+        plan = core.plan(req, bytes)
+        tripCore.set(k, plan, 0)
+      } catch (e) {
+        plan?.free()
+        message = /more than 500 m from a road|^No usable route/.test(e.message) ? failure('unusable', k + 1) : failure('noRoute', k + 1, e.message)
         break
       }
+      plans.push(plan)
       reqs.push(req)
     }
     if (find.cancelled) message = failure('cancelled')
@@ -821,9 +828,11 @@ async function findTrip() {
       for (const plan of plans) plan.free()
       return status(message)
     }
-    openTrip(plans, reqs, places, how)
+    openTrip(tripCore, plans, reqs, places, how)
+    adopted = true
     status('')
   } finally {
+    if (!adopted) tripCore.free()
     state.finding = null
     $('cancel-find').hidden = true
     $('find').hidden = false
@@ -846,6 +855,12 @@ function freePlans() {
 }
 
 /** The Routes screen as a single route shows it. */
+/** The Routes heading: its words, then the place they lead to. */
+function heading(words, place = '') {
+  $('routes-words').textContent = words
+  $('routes-to').textContent = place
+}
+
 function singleRoutes() {
   $('routes').dataset.mode = 'single'
   $('leg-line').hidden = true
@@ -854,10 +869,9 @@ function singleRoutes() {
   $('save').hidden = false
 }
 
-function openTrip(plans, reqs, places, how) {
+function openTrip(tripCore, plans, reqs, places, how) {
   freePlans()
   clearTraffic()
-  const core_ = core.trip()
   const legs = plans.map((plan, k) => ({
     plan,
     req: reqs[k],
@@ -866,8 +880,8 @@ function openTrip(plans, reqs, places, how) {
     from: k === 0 ? places.from : places.stops[k - 1],
     to: k === plans.length - 1 ? places.to : places.stops[k],
   }))
-  legs.forEach((leg, k) => core_.set(k, leg.plan, 0))
-  state.trip = { core: core_, legs, places, mode: how.mode, stays: places.stays }
+  state.trip = { core: tripCore, legs, places, mode: how.mode, stays: places.stays }
+  $('routes-status').textContent = ''
   show('routes')
   renderTrip()
   $('routes-title').tabIndex = -1
@@ -886,7 +900,7 @@ function renderTrip() {
   $('traffic-section').hidden = true
   $('save').hidden = true
   const stops = t.places.stops.length
-  $('routes-title').textContent = 'Trip to ' + t.places.to.name
+  heading('Trip to ', t.places.to.name)
   $('routes-from').textContent = 'From ' + t.places.from.name + ' · ' + stops + (stops === 1 ? ' stop · ' : ' stops · ') + modeName[t.mode]
   const words = describeTrip(t.core.summary(t.stays), {
     names: tripNames(),
@@ -940,7 +954,7 @@ function openLeg(k) {
   const leg = t.legs[k]
   Object.assign(state, { leg: k, plan: leg.plan, summary: leg.summary, selected: leg.selected, request: leg.req, planTo: leg.to })
   $('routes').dataset.mode = 'leg'
-  $('routes-title').textContent = 'Leg ' + (k + 1) + ' of ' + t.legs.length
+  heading('Leg ' + (k + 1) + ' of ' + t.legs.length)
   $('routes-from').textContent = leg.from.name + ' to ' + leg.to.name + ' · ' + modeName[t.mode]
   $('routes-status').textContent = ''
   $('traffic-section').hidden = true
@@ -964,6 +978,8 @@ function syncLeg() {
   leg.summary = state.summary
   leg.selected = state.selected
   state.trip.core.set(state.leg, leg.plan, leg.selected)
+  // A change to this leg's option or walks can remove the stage a stopped trip would resume at.
+  if (state.resume?.part === state.leg) state.resume = { part: state.leg }
 }
 /** Where a leg's straight-line gaps are measured from and to. */
 function legEnds() {
@@ -982,7 +998,7 @@ function openPlan(req, plan, places) {
   state.summary = plan.summary()
   state.selected = 0
   state.journey = null
-  $('routes-title').textContent = 'Routes to ' + places.to.name
+  heading('Routes to ', places.to.name)
   $('routes-from').textContent = 'From ' + places.from.name + ' · ' + modeName[req.mode]
   $('routes-status').textContent = ''
   $('traffic-section').hidden = req.mode !== 'drive'
@@ -1763,7 +1779,7 @@ async function openSaved() {
   const info = guide.info()
   guide.free()
   state.to = { name: info.name, lat: info.path.at(-1)[0], lon: info.path.at(-1)[1] }
-  $('routes-title').textContent = 'Routes to ' + info.name
+  heading('Routes to ', info.name)
   $('routes-from').textContent = modeName[saved.journey.mode] + ' · saved route'
   $('routes-status').textContent = ''
   $('traffic-section').hidden = false
