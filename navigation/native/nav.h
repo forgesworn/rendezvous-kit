@@ -108,6 +108,10 @@ void nav_directory_free(NavDirectory *directory);
 
 /* ptr: plain UTF-8 query text. */
 NavBuffer *nav_postcode_area(const uint8_t *ptr, size_t len);
+/* ptr: a route as [[lat,lon],...]. Returns the map squares to fetch, [[z,x,y],...], coarse levels first. */
+NavBuffer *nav_map_corridor(const uint8_t *ptr, size_t len);
+/* ptr: one step of the follow camera as JSON (speed, course, route, mode, ahead, now, reduced, state); returns {bearing, zoom, state}. */
+NavBuffer *nav_map_follow(const uint8_t *ptr, size_t len);
 NavBuffer *nav_pairing(const uint8_t *ptr, size_t len, bool loopback);
 NavBuffer *nav_postcode_match(const uint8_t *pack_ptr, size_t pack_len, const uint8_t *ptr, size_t len);
 

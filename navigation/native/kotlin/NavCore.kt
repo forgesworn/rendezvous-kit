@@ -59,6 +59,12 @@ object NavCore {
 
     fun postcodeArea(query: String): String = text(nPostcodeArea(query.utf8()))
 
+    /** The map squares to fetch along a route given as `[[lat,lon],...]`: `[[z,x,y],...]`, coarse levels first. */
+    fun mapCorridor(route: String): String = text(nMapCorridor(route.utf8()))
+
+    /** One step of the follow camera, as JSON: see the core's `map::follow`. */
+    fun mapFollow(step: String): String = text(nMapFollow(step.utf8()))
+
     /** Read a pairing link, hand-off link or bare key into `{"service","key"}`; [loopback] lets plain http through for 127.0.0.1 and localhost. */
     fun pairing(text: String, loopback: Boolean = false): String = text(nPairing(text.utf8(), loopback))
 
@@ -178,6 +184,8 @@ object NavCore {
     @JvmStatic private external fun nDirectorySearch(directory: Long, query: ByteArray): ByteArray
     @JvmStatic private external fun nDirectoryFree(directory: Long)
     @JvmStatic private external fun nPostcodeArea(query: ByteArray): ByteArray
+    @JvmStatic private external fun nMapCorridor(route: ByteArray): ByteArray
+    @JvmStatic private external fun nMapFollow(step: ByteArray): ByteArray
     @JvmStatic private external fun nPostcodeMatch(pack: ByteArray, query: ByteArray): ByteArray
     @JvmStatic private external fun nPairing(text: ByteArray, loopback: Boolean): ByteArray
 }

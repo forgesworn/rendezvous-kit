@@ -92,6 +92,16 @@ const townsNew = (name, rows) => record('towns_new', name, rows, made(name, call
 const townsSearch = (name, query) => record('towns_search', name, query, take(call((p, l) => x.nav_towns_search(handles.get(name), p, l), [query])))
 const pairing = (text, loopback) => record('pairing', loopback ? 1 : 0, text, take(call((p, l) => x.nav_pairing(p, l, loopback ? 1 : 0), [text])))
 const postcodeArea = (query) => record('postcode_area', query, take(call(x.nav_postcode_area, [query])))
+const mapCorridor = (route) => {
+  const out = take(call(x.nav_map_corridor, [field(route)]))
+  record('map_corridor', route, out)
+  return JSON.parse(out)
+}
+const mapFollow = (step) => {
+  const out = take(call(x.nav_map_follow, [field(step)]))
+  record('map_follow', step, out)
+  return JSON.parse(out)
+}
 const postcodeMatch = (pack, query) => record('postcode_match', pack, query, take(call(x.nav_postcode_match, [field(pack), query])))
 
 // Seeded noisy fixes along a path, with reversals, a wrong turn and a
@@ -288,6 +298,58 @@ const pack = [['CF10 3NP', 'Cardiff', 51.4816, -3.1791], ['CF10 1AA', 'Cardiff',
 for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'CF10', 'Cardiff', ' ec1a 1bb ', 'AB1C 1AA', '']) {
   postcodeArea(q)
   postcodeMatch(pack, q)
+}
+// The street map's corridor: the squares along the fixture drive, coarse levels first.
+{
+  const squares = mapCorridor(bayDrives().paths[0])
+  assert.deepEqual([...new Set(squares.map((q) => q[0]))], [10, 12, 14, 15], 'the corridor holds the four levels, coarse first')
+  assert.ok(squares.every((q) => q.length === 3 && Number.isInteger(q[1]) && Number.isInteger(q[2])))
+  assert.deepEqual(squares, mapCorridor(bayDrives().paths[0]), 'a route always gives the same squares')
+  mapCorridor([[51.48, -3.18]])
+  mapCorridor([])
+  mapCorridor([[91, 0]])
+  mapCorridor('nonsense')
+}
+// The follow camera: bearing from course or route, small turns ignored, zoom by speed with a 4 s hold, the
+// manoeuvre's zoom, and the fixed zooms for a bike and on foot.
+{
+  const run = (steps) => {
+    let state
+    return steps.map((s) => {
+      const out = mapFollow(state ? { ...s, state } : s)
+      state = out.state
+      return out
+    })
+  }
+  const kmh = (n) => n / 3.6
+  const bearings = run([
+    { now: 1000, speed: 10, course: 90, route: 10 },
+    { now: 2000, speed: 10, course: 92, route: 10 },
+    { now: 3000, speed: 1, course: 200, route: 90 },
+    { now: 4000, speed: 1, course: 200, route: 135 },
+    { now: 5000, speed: 1, course: 200, route: 135 },
+    { now: 6000, speed: 1, course: 200 },
+  ])
+  assert.deepEqual(bearings.map((b) => b.bearing), [90, 90, 90, 135, 135, 135])
+  for (const [speed, zoom] of [[20, 17], [45, 16.5], [70, 16], [100, 15.25], [120, 14.75]])
+    assert.equal(run([{ now: 1000, speed: kmh(speed), course: 0 }])[0].zoom, zoom, speed + ' km/h')
+  const held = run([
+    { now: 1000, speed: kmh(20), course: 0 },
+    { now: 2000, speed: kmh(120), course: 0 },
+    { now: 5000, speed: kmh(120), course: 0 },
+    { now: 6100, speed: kmh(120), course: 0 },
+  ])
+  assert.deepEqual(held.map((h) => h.zoom), [17, 17, 17, 14.75], 'a new band applies after four seconds')
+  const near = run([
+    { now: 1000, speed: 25, course: 0, ahead: 240 },
+    { now: 2000, speed: 25, course: 0, ahead: 300 },
+    { now: 7000, speed: 25, course: 0, ahead: 300 },
+  ])
+  assert.deepEqual(near.map((n) => n.zoom), [16.5, 16.5, 15.25], 'near the manoeuvre, then back to the speed zoom')
+  assert.equal(run([{ now: 1000, speed: 8, course: 0, mode: 'bike' }])[0].zoom, 17)
+  assert.equal(run([{ now: 1000, speed: 1.4, course: 0, mode: 'foot' }])[0].zoom, 17.5)
+  mapFollow({ speed: 3 })
+  mapFollow('nonsense')
 }
 // Pairing links: the spec's vectors, with example.org hosts and a fixture key.
 {

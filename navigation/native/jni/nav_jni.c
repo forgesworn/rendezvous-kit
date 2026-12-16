@@ -278,6 +278,22 @@ JNIEXPORT void JNICALL FN(nDirectoryFree)(JNIEnv *env, jclass cls, jlong directo
   nav_directory_free(HANDLE(NavDirectory, directory));
 }
 
+JNIEXPORT jbyteArray JNICALL FN(nMapCorridor)(JNIEnv *env, jclass cls, jbyteArray route) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, route, &a) ? take(env, nav_map_corridor(IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nMapFollow)(JNIEnv *env, jclass cls, jbyteArray step) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, step, &a) ? take(env, nav_map_follow(IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
 JNIEXPORT jbyteArray JNICALL FN(nPostcodeArea)(JNIEnv *env, jclass cls, jbyteArray query) {
   (void)cls;
   Borrowed a = {0};

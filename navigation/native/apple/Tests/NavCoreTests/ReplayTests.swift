@@ -74,6 +74,8 @@ final class ReplayTests: XCTestCase {
             case "directory_search": expect(line, try (open[String(f[1])] as! NavCore.Directory).search(String(f[2])), f[3])
             case "plan_free", "trip_free", "guide_free", "towns_free", "directory_free": open.removeValue(forKey: String(f[1]))!.close()
             case "postcode_area": expect(line, NavCore.postcodeArea(String(f[1])), f[2])
+            case "map_corridor": expect(line, NavCore.mapCorridor(String(f[1])), f[2])
+            case "map_follow": expect(line, NavCore.mapFollow(String(f[1])), f[2])
             case "pairing": expect(line, NavCore.pairing(String(f[2]), loopback: f[1] == "1"), f[3])
             case "postcode_match": expect(line, NavCore.postcodeMatch(pack: String(f[1]), query: String(f[2])), f[3])
             default: return XCTFail("line \(line): unknown operation \(f[0])")

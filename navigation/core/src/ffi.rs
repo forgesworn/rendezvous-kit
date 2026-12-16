@@ -3,6 +3,7 @@
 //! `nav_buffer_free`. A failed call returns `{"error":"..."}` or, for
 //! constructors, a null handle with the reason in `nav_error`.
 
+use crate::map::{corridor_json, follow};
 use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
 use crate::pairing::pairing;
@@ -730,6 +731,24 @@ pub unsafe extern "C" fn nav_directory_free(directory: *mut Directory) {
 #[no_mangle]
 pub unsafe extern "C" fn nav_postcode_area(ptr: *const u8, len: usize) -> *mut NavBuffer {
     reply(text(ptr, len).map(|q| postcode_area(q).map_or(Value::Null, Value::Str)))
+}
+
+/// The map squares to fetch along a route given as `[[lat, lon], ...]`, as `[[z, x, y], ...]`.
+///
+/// # Safety
+/// The route must be readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_map_corridor(ptr: *const u8, len: usize) -> *mut NavBuffer {
+    reply(parse(input(ptr, len)).and_then(|route| corridor_json(&route)))
+}
+
+/// One step of the follow camera: see `map::follow`.
+///
+/// # Safety
+/// The input must be readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_map_follow(ptr: *const u8, len: usize) -> *mut NavBuffer {
+    reply(parse(input(ptr, len)).and_then(|q| follow(&q)))
 }
 
 /// Read a pairing link, hand-off link or bare key into `{"service","key"}`.

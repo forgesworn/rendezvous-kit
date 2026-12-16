@@ -155,6 +155,10 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
         free: h.free,
       }
     },
+    /** The map squares to fetch along a route given as [[lat, lon], ...]: [[z, x, y], ...], coarse levels first. */
+    mapCorridor: (route) => take(call(x.nav_map_corridor, [route])),
+    /** One step of the follow camera, as JSON: see the core's map module. */
+    mapFollow: (step) => take(call(x.nav_map_follow, [step])),
     postcodeArea: (query) => take(call(x.nav_postcode_area, [query])),
     /** Read a pairing link, hand-off link or bare key into { service, key }; `loopback` lets http through for 127.0.0.1 and localhost (check builds). */
     pairing: (text, loopback = false) => take(call((p, l) => x.nav_pairing(p, l, loopback ? 1 : 0), [text])),

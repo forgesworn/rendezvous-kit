@@ -73,6 +73,14 @@ public enum NavCore {
         return Directory(try made(handle), release: { nav_directory_free($0) })
     }
 
+    public static func mapCorridor(_ route: String) -> String {
+        bytes(route) { take(nav_map_corridor($0, $1)) }
+    }
+
+    public static func mapFollow(_ step: String) -> String {
+        bytes(step) { take(nav_map_follow($0, $1)) }
+    }
+
     public static func postcodeArea(_ query: String) -> String {
         bytes(query) { take(nav_postcode_area($0, $1)) }
     }
