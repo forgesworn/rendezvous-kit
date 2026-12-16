@@ -48,5 +48,81 @@ fun main() {
     check(listOf(Lane(emptyList(), true, "left"), Lane(emptyList(), false, "left"), Lane(emptyList(), false, null)).map(::laneKind) == listOf("preferred", "possible", "other"), "lane kinds")
     for (d in listOf("sharp left", "left", "slight left", "straight", "slight right", "right", "sharp right", "uturn"))
         check(LANE_ARROWS.containsKey(d.replace("left", "right")), "an arrow for $d")
-    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes")
+    tripChecks()
+    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes, trips with stops")
+}
+
+/** Trips with stops (Stops.kt): the planner's rules and the words, as web/stops.js and its tests have them. */
+fun tripChecks() {
+    check(listOf(0, 5, 20, 60, 90, 120).map(::stayLabel) == listOf("No stay", "5 min", "20 min", "1 h", "1 h 30 min", "2 h"), "stay labels")
+    check(STAY_OPTIONS.size == 11, "eleven stays on offer")
+
+    // reverseTripKeepsStays: [A, s1(20), s2(0), B] becomes [B, s2(0), s1(20), A].
+    val (from, to, via) = reverseTrip("A", "B", listOf("s1" to 20, "s2" to 0))
+    check(from == "B" && to == "A" && via == listOf("s2" to 0, "s1" to 20), "reversing swaps the ends and takes the stops back with their stays: $via")
+    check(canReverse(true, true, false), "reverse with a searched start")
+    check(!canReverse(true, true, true), "never from a position")
+    check(!canReverse(false, true, false) && !canReverse(true, false, false), "both ends first")
+
+    // moveStopKeepsStay: moving stop 2 earlier takes its stay with it; the ends do not move.
+    val stops = listOf("one" to 20, "two" to 0, "three" to 5)
+    check(moveStop(stops, 1, -1) == listOf("two" to 0, "one" to 20, "three" to 5), "move earlier")
+    check(moveStop(stops, 1, 1) == listOf("one" to 20, "three" to 5, "two" to 0), "move later")
+    check(moveStop(stops, 0, -1) == stops && moveStop(stops, 2, 1) == stops, "no move past the ends")
+
+    check(stopProblem(1.0 to 1.0, listOf(2.0 to 2.0, null)) == 1 to "Choose stop 2 from the list, or remove it.", "an empty stop")
+    check(stopProblem(1.0 to 1.0, listOf(1.0 to 1.0)) == 0 to "This is the same place as the one before it. Choose another, or remove it.", "the same place twice")
+    check(stopProblem(1.0 to 1.0, listOf(2.0 to 2.0, 3.0 to 3.0)) == null, "a good trip")
+
+    // The counts that end a failure or a cancel.
+    check(sentCount(1, 3) == "1 of 3 requests was sent" && sentCount(2, 3) == "2 of 3 requests were sent", "request counts")
+    check(tripStatus("noRoute", 2, 3, 2, "h", "Service unavailable (400)") == "No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.", "no route")
+    check(tripStatus("unusable", 2, 3, 2, "h") == "No usable route for leg 2 of 3. One of its points is too far from a road. 2 of 3 requests were sent.", "unusable")
+    check(tripStatus("lost", 2, 3, 2, "dl.example") == "Leg 2 of 3 could not reach dl.example. 2 of 3 requests were sent.", "lost")
+    check(tripStatus("cancelled", 0, 3, 2, "h") == "Cancelled. 2 of 3 requests were sent; the rest were not.", "cancelled")
+    check(unusableLeg("A pin is more than 500 m from a road") && unusableLeg("No usable route") && !unusableLeg("Bad Request"), "unusable legs")
+
+    // timeLinePrefixForTrips, over the fields the core reports for bayStops.
+    check(timeLinePrefix("firstWalk", false, 0, true) == "First walk ends about ", "part 0 first walk")
+    check(timeLinePrefix("road", false, 0, true) == "Road route ends about ", "part 0 road, a final walk to follow")
+    check(timeLinePrefix("walk", true, 0, true) == "Arrive at stop 1 about ", "part 0 final walk ends at stop 1")
+    check(timeLinePrefix("road", true, 1, true) == "Arrive at stop 2 about ", "part 1 road ends at stop 2")
+    check(timeLinePrefix("road", false, 2, false) == "Arrive about ", "the last part")
+    check(timeLinePrefix("road", false, 0, false) == "Arrive about ", "a two-point journey")
+    check(timeLinePrefix("road", false, 0, true) == "Road route ends about ", "a journey's road before its walk")
+
+    check(startLabel(null, 3) == "Start" && startLabel(1, 3) == "Start leg 2 of 3", "start labels")
+    check(stoppedStatus(1, 3, false) == "Guidance stopped on leg 2 of 3. Location is off.", "stopped on a leg")
+    check(stoppedStatus(0, 3, true) == "Guidance stopped at stop 1 of 2. Location is off.", "stopped at a stop")
+    check(absenceStatus(1, 3) == "Guidance ended after a long time away. Start leg 2 of 3 when you are ready.", "long absence")
+    check(finishLine("16:10") == "Finish about 16:10, with stays" && finishLine(null) == null, "the finish line, only from the core's minutes")
+
+    // tripTotalsFromTheCore: the rendered strings for bayStops with stays [20, 0].
+    val words = describeTrip(
+        40.0, 7.018356609518742, 20.0, true,
+        listOf(
+            LegFacts(10.0, 2.751455060442428, 20, emptyList(), "First walk · 161 m · 2 min · Final walk · 156 m · 2 min", null),
+            LegFacts(3.0, 1.0908774248876745, 0, emptyList(), null, "Unrouted · 66 m at start · 42 m at finish. Allow extra time."),
+            LegFacts(7.0, 3.17602412418864, 0, listOf("Ferry", "Toll", "Rough surface"), null, null),
+        ),
+        listOf("Senedd", "Harbour Road", "Cardiff Castle"), listOf(1, 2, 1), listOf(0, 0, 0),
+    )
+    check(words.time == "40 min" && words.distance == "7.0 km", "totals: ${words.time} ${words.distance}")
+    check(words.stays == "Includes 20 min of stays" && words.ferry == "Includes a ferry. Check its times before you go.", "notes")
+    check(words.spoken == "Trip, 40 min, 7.0 km, includes 20 min of stays", "spoken totals: ${words.spoken}")
+    check(words.legs.map { it.time } == listOf("10 min", "3 min", "7 min"), "leg times")
+    check(words.legs.map { it.detail } == listOf("2.8 km · Stay 20 min", "1.1 km", "3.2 km"), "leg details: ${words.legs.map { it.detail }}")
+    check(words.legs.map { it.choice } == listOf("Directions", "Route 1 of 2 · Change", "Directions"), "choices")
+    check(words.legs[2].chips == listOf("Ferry", "Toll", "Rough surface"), "warnings are the core's, in its words")
+    check(words.legs[0].label.startsWith("Leg 1 of 3, to stop 1, Senedd. 10 min, 2.8 km. Stay 20 min."), "leg label: ${words.legs[0].label}")
+    check(words.legs[2].label.startsWith("Leg 3 of 3, to the destination, Cardiff Castle."), "last leg label")
+    // Leg rows are single buttons: the label holds every visible word.
+    for (leg in words.legs) {
+        check(leg.label.contains(leg.name) && leg.label.contains(leg.time), "the label names the row")
+        for (line in leg.lines + leg.chips) check(leg.label.contains(line.trimEnd('.')), "the label holds $line")
+    }
+    // Another option for leg 2: 1.2 km, the same minutes.
+    val chosen = describeTrip(40.0, 7.1, 20.0, true, listOf(LegFacts(3.0, 1.2, 0, emptyList(), null, null)), listOf("Harbour Road"), listOf(2), listOf(1))
+    check(chosen.legs[0].detail == "1.2 km" && chosen.legs[0].choice == "Route 2 of 2 · Change", "a changed option: ${chosen.legs[0].detail}")
+    check(legFigure(3.0, 1.1, false) == "In this trip: 3 min · 1.1 km" && legFigure(10.0, 2.75, true) == "In this trip: 10 min · 2.8 km, with walks", "the leg figure")
 }

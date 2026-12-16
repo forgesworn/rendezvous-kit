@@ -59,8 +59,9 @@ object Service {
      * A bounded response from the service, within [timeout] in all. No
      * cookies, no redirects, no cache, and a User-Agent that names no device.
      */
-    fun request(path: String, body: String? = null, limit: Int = 4 shl 20, timeout: Int = 20_000): ByteArray {
+    fun request(path: String, body: String? = null, limit: Int = 4 shl 20, timeout: Int = 20_000, abort: Abort? = null): ByteArray {
         val connection = URL(base, path).openConnection() as HttpURLConnection
+        abort?.attach { connection.disconnect() }
         val expired = AtomicBoolean(false)
         val deadline = deadlines.schedule({
             expired.set(true)
@@ -96,6 +97,31 @@ object Service {
             connection.disconnect()
         }
     }
+}
+
+/**
+ * A request the person can cancel: [cancel] disconnects the call in flight, and
+ * [await] lets a stand-in for the network wait for it, as the gallery's does.
+ */
+class Abort {
+    @Volatile var cancelled = false
+        private set
+    private var onCancel: (() -> Unit)? = null
+    private val done = java.util.concurrent.CountDownLatch(1)
+
+    @Synchronized fun attach(action: () -> Unit) {
+        onCancel = action
+        if (cancelled) action()
+    }
+
+    @Synchronized fun cancel() {
+        cancelled = true
+        onCancel?.invoke()
+        done.countDown()
+    }
+
+    /** Blocks until cancelled. */
+    fun await() = done.await()
 }
 
 /** Undo gzip when a static host serves the stored file as-is, within `limit` bytes. */

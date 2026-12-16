@@ -210,8 +210,14 @@ class LaneRowView(context: Context) : View(context) {
 /** A traffic report's pin: where it meets the route, and its kind (works, or an event). */
 class Pin(val lat: Double, val lon: Double, val kind: String)
 
+/** A stop's marker: where it is, and its number from 1 in travel order. */
+class StopMark(val lat: Double, val lon: Double, val number: Int)
+
 class MapData(
     val routes: List<DoubleArray> = emptyList(),
+    /** A trip draws every leg in the route colour, with no alternatives. */
+    val all: Boolean = false,
+    val stops: List<StopMark> = emptyList(),
     val selected: Int = 0,
     val start: DoubleArray? = null,
     val end: DoubleArray? = null,
@@ -290,6 +296,7 @@ class RouteMapView(context: Context, private val guidance: Boolean = false) : Vi
             for (r in d.routes) for (i in r.indices step 2) extend(r[i], r[i + 1])
             d.start?.let { extend(it[0], it[1]) }
             d.end?.let { extend(it[0], it[1]) }
+            for (m in d.stops) extend(m.lat, m.lon)
             if (any && north - south < 0.01 && east - west < 0.01) {
                 extend(south - 0.005, west - 0.008)
                 extend(north + 0.005, east + 0.008)
@@ -332,13 +339,20 @@ class RouteMapView(context: Context, private val guidance: Boolean = false) : Vi
             }
             return p
         }
-        d.routes.forEachIndexed { i, r ->
+        if (d.all) for (r in d.routes) {
+            val p = route(r)
+            line.color = background; line.strokeWidth = 11 * density
+            canvas.drawPath(p, line)
+            line.color = c("map_route"); line.strokeWidth = 7 * density
+            canvas.drawPath(p, line)
+        }
+        else d.routes.forEachIndexed { i, r ->
             if (i == d.selected) return@forEachIndexed
             line.color = c("map_route_alt"); line.alpha = 204; line.strokeWidth = 5 * density
             canvas.drawPath(route(r), line)
             line.alpha = 255
         }
-        d.routes.getOrNull(d.selected)?.let { r ->
+        if (!d.all) d.routes.getOrNull(d.selected)?.let { r ->
             val p = route(r)
             line.color = background; line.strokeWidth = 11 * density
             canvas.drawPath(p, line)
@@ -365,6 +379,16 @@ class RouteMapView(context: Context, private val guidance: Boolean = false) : Vi
             canvas.drawCircle(x(it[1]), y(it[0]), 9 * density, fill)
             line.color = background; line.strokeWidth = 3 * density
             canvas.drawCircle(x(it[1]), y(it[0]), 9 * density, line)
+        }
+        // Stops: an accent disc with its number, ringed in the map's own colour.
+        val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c("on_accent"); textSize = 12 * density; typeface = android.graphics.Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
+        for (m in d.stops) {
+            val px = x(m.lon); val py = y(m.lat)
+            fill.color = c("accent")
+            canvas.drawCircle(px, py, 11 * density, fill)
+            line.color = background; line.strokeWidth = 3 * density
+            canvas.drawCircle(px, py, 11 * density, line)
+            canvas.drawText(m.number.toString(), px, py - (label.ascent() + label.descent()) / 2, label)
         }
         if (position != null) {
             val px = x(position[1]); val py = y(position[0])
@@ -439,4 +463,55 @@ fun withFocus(context: Context, base: android.graphics.drawable.Drawable, radius
         addState(intArrayOf(android.R.attr.state_focused), ring)
         addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
     }))
+}
+
+/** The move-up and move-down arrows on a 24 grid, stroke 2.5, round: `M12 19L12 5M6 11L12 5L18 11` and its twin. */
+class ArrowDrawable(private val up: Boolean, private val colour: Int, private val size: Int) : android.graphics.drawable.Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    override fun getIntrinsicWidth() = size
+    override fun getIntrinsicHeight() = size
+    override fun draw(canvas: Canvas) {
+        val k = size / 24f
+        paint.color = colour
+        paint.strokeWidth = 2.5f * k
+        val p = Path()
+        if (up) {
+            p.moveTo(12 * k, 19 * k); p.lineTo(12 * k, 5 * k)
+            p.moveTo(6 * k, 11 * k); p.lineTo(12 * k, 5 * k); p.lineTo(18 * k, 11 * k)
+        } else {
+            p.moveTo(12 * k, 5 * k); p.lineTo(12 * k, 19 * k)
+            p.moveTo(6 * k, 13 * k); p.lineTo(12 * k, 19 * k); p.lineTo(18 * k, 13 * k)
+        }
+        canvas.drawPath(p, paint)
+    }
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Required by Drawable") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}
+
+/** A stop's numbered badge, or the destination dot when [number] is 0: 28 across, the app's accent. */
+class BadgeView(context: Context, private val number: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val cx = width / 2f
+        val cy = height / 2f
+        if (number == 0) {
+            paint.color = Pal.of(context, "map_route")
+            canvas.drawCircle(cx, cy, 9 * d, paint)
+            return
+        }
+        paint.color = Pal.of(context, "accent")
+        canvas.drawCircle(cx, cy, 14 * d, paint)
+        paint.color = Pal.of(context, "on_accent")
+        paint.textSize = 14 * d
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText(number.toString(), cx, cy - (paint.ascent() + paint.descent()) / 2, paint)
+    }
 }

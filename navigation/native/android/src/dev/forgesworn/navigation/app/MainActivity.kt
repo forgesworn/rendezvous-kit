@@ -56,6 +56,16 @@ class MainActivity : Activity() {
     private val v = Visit
 
     // Plan
+    /** One stop's row: its field, matches, inline error and controls. */
+    private class StopView(val row: LinearLayout, val field: EditText, val error: TextView, val results: LinearLayout, val up: ImageButton, val down: ImageButton, val remove: Button, val stay: Button)
+    private val stopViews = HashMap<String, StopView>()
+    private var shownStops: List<String>? = null
+    private lateinit var stopsHead: TextView
+    private lateinit var stopRows: LinearLayout
+    private lateinit var addStopButton: Button
+    private lateinit var stopsFull: TextView
+    private lateinit var reverseButton: Button
+    private lateinit var cancelButton: Button
     private lateinit var toField: EditText
     private lateinit var fromField: EditText
     private lateinit var toResults: LinearLayout
@@ -89,6 +99,20 @@ class MainActivity : Activity() {
     private lateinit var trafficButton: Button
     private lateinit var trafficNote: TextView
     private lateinit var alertList: LinearLayout
+    /** Routes, trip mode: the totals and one row for each leg. */
+    private lateinit var tripScreen: LinearLayout
+    private lateinit var tripTime: TextView
+    private lateinit var tripKm: TextView
+    private lateinit var tripStays: TextView
+    private lateinit var tripFerry: TextView
+    private lateinit var legList: LinearLayout
+    private lateinit var legLine: TextView
+    private lateinit var directionsHead: TextView
+    private lateinit var startButton: Button
+    private var startSecondary = false
+    private var shownTrip: List<Any?>? = null
+    /** The leg row to give focus back to when its view closes. */
+    private var returnTo: Int? = null
 
     // Guidance
     private lateinit var panel: LinearLayout
@@ -115,6 +139,7 @@ class MainActivity : Activity() {
     private lateinit var nextButton: Button
     private lateinit var guideMap: RouteMapView
     private lateinit var tripBox: View
+    private lateinit var finishLine: TextView
 
     private lateinit var planView: View
     private lateinit var routesView: View
@@ -138,6 +163,7 @@ class MainActivity : Activity() {
         // Matches are not kept; look again for a field still being typed.
         if (v.to == null && v.toText.trim().length >= 2) search("to")
         if (v.from == null && v.fromText.trim().length >= 2) search("from")
+        for (stop in v.stops) if (stop.place == null && stop.text.trim().length >= 2) search(stop.key)
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { if (!handleBack()) finish() }
         }
@@ -183,6 +209,7 @@ class MainActivity : Activity() {
         buildAll()
         if (v.to == null && v.toText.trim().length >= 2) search("to")
         if (v.from == null && v.fromText.trim().length >= 2) search("from")
+        for (stop in v.stops) if (stop.place == null && stop.text.trim().length >= 2) search(stop.key)
     }
 
     /** The keyboard lifts the plan's bottom edge; the other screens ignore it. */
@@ -275,6 +302,9 @@ class MainActivity : Activity() {
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
     }
 
+    /** A text button whose text sits on the field's edge, not 20 dp inside it. */
+    private fun flush(b: Button) = b.apply { setPadding(0, dp(8), dp(20), dp(8)) }
+
     private fun column(pad: Int = margin) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(pad), dp(16), dp(pad), dp(24))
@@ -318,10 +348,18 @@ class MainActivity : Activity() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         setPadding(dp(16), dp(14), dp(16), dp(14))
         decorate(this, false)
-        setOnFocusChangeListener { _, _ -> decorate(this, (if (which == "to") v.toError else v.fromError).isNotEmpty()) }
+        setOnFocusChangeListener { _, _ -> decorate(this, v.errorOf(which).isNotEmpty()) }
         setOnEditorActionListener { _, _, _ ->
-            // Return in the destination moves to the start; in the start it runs Find routes.
-            if (which == "to") fromField.requestFocus() else findRoutes()
+            // Return in the destination moves to the start; in the start it runs Find routes; in a stop it moves on to the next.
+            when (which) {
+                "to" -> fromField.requestFocus()
+                "from" -> findRoutes()
+                else -> {
+                    val at = v.stops.indexOfFirst { it.key == which }
+                    val next = v.stops.getOrNull(at + 1)?.let { stopViews[it.key]?.field }
+                    if (next != null) next.requestFocus() else findRoutes()
+                }
+            }
             true
         }
         val pending = Runnable { search(which) }
@@ -330,15 +368,7 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (quiet) return
-                if (which == "to") {
-                    v.toText = s.toString()
-                    v.to = null
-                    v.toError = ""
-                } else {
-                    v.fromText = s.toString()
-                    v.from = null
-                    v.fromError = ""
-                }
+                v.typed(which, s.toString())
                 decorate(this@apply, false)
                 v.main.removeCallbacks(pending)
                 v.main.postDelayed(pending, 120)
@@ -370,6 +400,189 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
+    // ---------- Stops on the way ----------
+    private fun iconButton(up: Boolean, name: String, onClick: () -> Unit) = ImageButton(this).apply {
+        contentDescription = name
+        background = withFocus(this@MainActivity, shape(this@MainActivity, null, radiusDp = 12), 12)
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        tag = up
+        setOnClickListener { onClick() }
+    }
+
+    private fun paintArrow(b: ImageButton) {
+        b.setImageDrawable(ArrowDrawable(b.tag as Boolean, col(if (b.isEnabled) "accent" else "outline"), dp(24)))
+    }
+
+    /** One stop's row: badge in a 40-wide gutter, then field, matches, Choose on the map and the controls on the field's edge. */
+    private fun buildStop(stop: Stop, number: Int): StopView {
+        val which = stop.key
+        val badge = BadgeView(this, number)
+        val field = field("Place, street or postcode", which)
+        val error = label("", 14f, colour = "danger")
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val up = iconButton(true, "Move stop earlier") { moveStopRow(which, -1) }
+        val down = iconButton(false, "Move stop later") { moveStopRow(which, 1) }
+        val remove = plain("Remove") { removeStop(which) }.apply { setPadding(dp(8), dp(8), dp(12), dp(8)) }
+        val stay = styled(Button(this).also { it.text = "" }, "surface", "outline", "accent", 48).apply {
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            setOnClickListener { chooseStay(which) }
+        }
+        val stayName = label("Stay", 16f, colour = "ink").apply { setPadding(0, 0, dp(8), 0); gravity = Gravity.CENTER_VERTICAL }
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        // At large text, or on a narrow screen, the controls split: the stay control, then the arrows and Remove.
+        val split = bigText || widthDp < 380
+        val stayRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(stayName, LinearLayout.LayoutParams(wrap, dp(48)))
+            addView(stay, LinearLayout.LayoutParams(if (split) 0 else wrap, dp(48), if (split) 1f else 0f))
+        }
+        val moveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(up, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(down, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(remove, LinearLayout.LayoutParams(wrap, dp(48)))
+        }
+        val controls = LinearLayout(this).apply {
+            if (split) {
+                orientation = LinearLayout.VERTICAL
+                addView(stayRow, LinearLayout.LayoutParams(MATCH, wrap))
+                addView(moveRow, LinearLayout.LayoutParams(wrap, wrap))
+            } else {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(stayRow)
+                addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+                addView(moveRow)
+            }
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(field)
+            addView(error)
+            addView(results)
+            addView(flush(plain("Choose on the map") { pickOnMap(which) }), LinearLayout.LayoutParams(wrap, wrap))
+            addView(controls, LinearLayout.LayoutParams(MATCH, wrap))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(badge, LinearLayout.LayoutParams(dp(40), dp(52)).apply { gravity = Gravity.TOP })
+            addView(column, LinearLayout.LayoutParams(0, wrap, 1f))
+        }
+        return StopView(row, field, error, results, up, down, remove, stay)
+    }
+
+    /** Draw the stops: rows are made again only when the stops themselves change. */
+    private fun renderStops() {
+        val keys = v.stops.map { it.key }
+        if (keys != shownStops) {
+            shownStops = keys
+            stopRows.removeAllViews()
+            stopViews.clear()
+            for ((i, stop) in v.stops.withIndex()) {
+                val view = buildStop(stop, i + 1)
+                stopViews[stop.key] = view
+                stopRows.addView(view.row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) })
+            }
+        }
+        val n = v.stops.size
+        stopsHead.visibility = if (n > 0) View.VISIBLE else View.GONE
+        v.stops.forEachIndexed { i, stop ->
+            val view = stopViews[stop.key] ?: return@forEachIndexed
+            val number = i + 1
+            view.field.contentDescription = "Stop $number"
+            setQuietly(view.field, stop.text)
+            if (stop.place != null) view.results.removeAllViews()
+            showError(view.field, view.error, stop.error)
+            view.stay.update(stayLabel(stop.stay) + " \u25BE")
+            view.stay.contentDescription = "Stay at stop $number, ${stayLabel(stop.stay)}"
+            view.up.contentDescription = "Move stop $number earlier"
+            view.down.contentDescription = "Move stop $number later"
+            view.remove.contentDescription = "Remove stop $number"
+            // Disabled at the ends, not hidden, so the row never shifts; both go with one stop.
+            view.up.visibility = if (n > 1) View.VISIBLE else View.GONE
+            view.down.visibility = if (n > 1) View.VISIBLE else View.GONE
+            view.up.isEnabled = i > 0
+            view.down.isEnabled = i < n - 1
+            paintArrow(view.up)
+            paintArrow(view.down)
+        }
+        addStopButton.visibility = if (n < MAX_STOPS) View.VISIBLE else View.GONE
+        stopsFull.visibility = if (n >= MAX_STOPS) View.VISIBLE else View.GONE
+        reverseButton.visibility = if (canReverse(v.from != null, v.to != null, (v.from?.at ?: 0) > 0)) View.VISIBLE else View.GONE
+    }
+
+    private fun announce(text: String) {
+        root?.announceForAccessibility(text)
+    }
+
+    private fun addStop() {
+        val stop = v.addStop() ?: return
+        render()
+        stopViews[stop.key]?.field?.let { f ->
+            f.requestFocus()
+            f.post { getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(f, 0) }
+        }
+    }
+
+    private fun removeStop(which: String) {
+        val i = v.stops.indexOfFirst { it.key == which }
+        if (i < 0) return
+        v.stops.removeAt(i)
+        render()
+        announce("Stop ${i + 1} removed.")
+        // Focus goes to the next stop's field, else the previous one's, else Add a stop.
+        (v.stops.getOrNull(i) ?: v.stops.getOrNull(i - 1))?.let { stopViews[it.key]?.field?.requestFocus() } ?: addStopButton.requestFocus()
+    }
+
+    private fun moveStopRow(which: String, by: Int) {
+        val i = v.stops.indexOfFirst { it.key == which }
+        if (i < 0) return
+        val moved = moveStop(v.stops.toList(), i, by)
+        if (moved == v.stops.toList()) return
+        v.stops.clear()
+        v.stops.addAll(moved)
+        buzz(Buzz.SELECT)
+        render()
+        announce("Stop moved. It is now stop ${i + by + 1}.")
+        // Focus stays on the same arrow in the moved row's new place, or on the other when that end is now disabled.
+        val view = stopViews[which] ?: return
+        val same = if (by < 0) view.up else view.down
+        (if (same.isEnabled) same else if (by < 0) view.down else view.up).requestFocus()
+    }
+
+    private fun reverse() {
+        if (!canReverse(v.from != null, v.to != null, (v.from?.at ?: 0) > 0)) return
+        val (start, end, via) = reverseTrip(v.from, v.to, v.stops.toList())
+        v.from = start
+        v.to = end
+        v.fromText = start?.name ?: ""
+        v.toText = end?.name ?: ""
+        v.stops.clear()
+        v.stops.addAll(via)
+        render()
+        announce("Trip reversed.")
+    }
+
+    /** The stay control opens a single-choice dialog, never on top of another. */
+    private fun chooseStay(which: String) {
+        val stop = v.stop(which) ?: return
+        val i = v.stops.indexOf(stop) + 1
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Stay at stop $i")
+            .setSingleChoiceItems(STAY_OPTIONS.map { stayLabel(it) }.toTypedArray(), STAY_OPTIONS.indexOf(stop.stay).coerceAtLeast(0)) { d, at ->
+                stop.stay = STAY_OPTIONS[at]
+                buzz(Buzz.SELECT)
+                d.dismiss()
+                render()
+            }
+            .show()
+    }
+
     // ---------- Plan ----------
     private fun buildPlan(): View {
         val a = column()
@@ -386,7 +599,7 @@ class MainActivity : Activity() {
         a.addView(toError)
         toResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(toResults)
-        a.addView(plain("Choose on the map") { pickOnMap("to") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        a.addView(flush(plain("Choose on the map") { pickOnMap("to") }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val fromLabel = label("From", bold = true).apply { setPadding(0, dp(20), 0, dp(4)) }
         a.addView(fromLabel)
         fromField = field("Place, street or postcode", "from")
@@ -397,7 +610,24 @@ class MainActivity : Activity() {
         fromResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(fromResults)
         a.addView(secondary("Use my location") { useLocation() }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        a.addView(plain("Choose on the map") { pickOnMap("from") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        a.addView(flush(plain("Choose on the map") { pickOnMap("from") }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        // Stops on the way, in travel order under From; the label and rows appear with the first stop.
+        stopViews.clear()
+        shownStops = null
+        stopsHead = section("Stops on the way").apply { visibility = View.GONE }
+        stopRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        a.addView(stopsHead)
+        a.addView(stopRows)
+        addStopButton = flush(plain("Add a stop") { addStop() })
+        stopsFull = label("Up to four stops.", 14f, colour = "muted").apply { visibility = View.GONE; setPadding(0, dp(12), dp(16), dp(12)) }
+        reverseButton = flush(plain("Reverse trip") { reverse() })
+        a.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(addStopButton)
+            addView(stopsFull)
+            addView(reverseButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(16) })
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
 
         val modes = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
@@ -461,6 +691,9 @@ class MainActivity : Activity() {
         b.addView(avoid)
         find = primary("Find routes") { findRoutes() }
         b.addView(find, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) })
+        // While a trip is found Cancel takes Find routes' place, at its size.
+        cancelButton = styled(Button(this).also { it.text = "Cancel" }, "surface", "outline", "accent", 56).apply { visibility = View.GONE; setOnClickListener { v.cancelFinding(); render() } }
+        b.addView(cancelButton, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) })
         status = live(label("", 16f, colour = "muted"))
         b.addView(status)
         b.addView(savedBox)
@@ -469,7 +702,7 @@ class MainActivity : Activity() {
                 "No account, ads, analytics or tracking.",
             14f, colour = "muted",
         ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
-        b.addView(plain("Privacy and data") { openPrivacy() })
+        b.addView(flush(plain("Privacy and data") { openPrivacy() }))
 
         planMap = RouteMapView(this).apply { data = MapData(land = true) }
         return when {
@@ -529,14 +762,38 @@ class MainActivity : Activity() {
             addView(trafficNote)
             addView(alertList)
         }
+        // Trip mode: totals, then one row for each leg. Each leg opens its own view of the routes screen.
+        tripTime = label("", 24f, bold = true)
+        tripKm = label("", 16f, colour = "muted")
+        tripStays = label("", 14f, colour = "muted")
+        tripFerry = label("", 14f, colour = "muted")
+        legList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tripScreen = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(LinearLayout(context).apply {
+                orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                addView(tripTime, LinearLayout.LayoutParams(if (bigText) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, if (bigText) 0f else 1f))
+                addView(tripKm)
+                // One node: "Trip, 40 min, 7.0 km, includes 20 min of stays".
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            })
+            addView(tripStays)
+            addView(tripFerry)
+            addView(legList)
+        }
+        legLine = label("", 14f, colour = "muted").apply { visibility = View.GONE }
+        directionsHead = section("Directions")
         val content = column().apply {
             addView(routesTo)
             addView(routesFrom)
+            addView(legLine)
             addView(routesStatus)
+            addView(tripScreen)
             addView(routeList)
             addView(walksBox)
             addView(trafficBox)
-            addView(section("Directions"))
+            addView(directionsHead)
             addView(stepList)
             addView(label("Routes © OpenStreetMap contributors", 12f, colour = "muted").apply { setPadding(0, dp(12), 0, dp(12)) })
         }
@@ -549,6 +806,8 @@ class MainActivity : Activity() {
             // Save for offline beside Start; side by side, or stacked at large text.
             saveButton = secondary("Save for offline") { save() }
             val start = primary("Start") { start() }
+            startButton = start
+            startSecondary = false
             addView(LinearLayout(context).apply {
                 orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                 // Aligned by box, not by text baseline, so a button never drops below the bar.
@@ -622,29 +881,239 @@ class MainActivity : Activity() {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    /** Which of the routes screen's shapes is showing: single, trip, leg, saved, savedtrip or savedleg. */
+    private fun setMode(mode: String) {
+        val trip = mode == "trip" || mode == "savedtrip"
+        val leg = mode == "leg" || mode == "savedleg"
+        tripScreen.visibility = if (trip) View.VISIBLE else View.GONE
+        routeList.visibility = if (trip) View.GONE else View.VISIBLE
+        if (trip) walksBox.visibility = View.GONE
+        directionsHead.visibility = if (trip) View.GONE else View.VISIBLE
+        stepList.visibility = if (trip) View.GONE else View.VISIBLE
+        legLine.visibility = if (leg) View.VISIBLE else View.GONE
+        saveButton.visibility = if (mode == "single" || mode == "trip") View.VISIBLE else View.GONE
+        if (leg != startSecondary) {
+            startSecondary = leg
+            if (leg) styled(startButton, "surface", "outline", "accent", 56) else styled(startButton, "accent", null, "on_accent", 56)
+        }
+        startButton.update(
+            when {
+                leg -> "Start from this leg"
+                trip -> startLabel(v.resume?.first, if (mode == "trip") v.trip?.legs?.size ?: 1 else (v.opened?.stops ?: 0) + 1)
+                else -> "Start"
+            },
+        )
+    }
+
+    /** Words for the trip screen, from the core's totals for the trip. */
+    private fun tripWords(sum: JSONObject, names: List<String>, choices: List<Int>, selected: List<Int>): TripWords {
+        val rows = sum.getJSONArray("legs")
+        val facts = (0 until rows.length()).map { i ->
+            val r = rows.getJSONObject(i)
+            val warnings = r.optJSONArray("warnings")?.let { w -> (0 until w.length()).map { w.getString(it) } } ?: emptyList()
+            LegFacts(r.getDouble("minutes"), r.getDouble("km"), r.optInt("stay", 0), warnings, r.optString("walks").takeIf { it.isNotEmpty() }, r.optString("access").takeIf { it.isNotEmpty() })
+        }
+        return describeTrip(sum.getDouble("durationMinutes"), sum.getDouble("distanceKm"), sum.optDouble("waiting", 0.0), sum.optBoolean("ferry"), facts, names, choices, selected)
+    }
+
+    /** The totals and one row for each leg; each row is one button that opens its leg. */
+    private fun drawTripRows(words: TripWords, key: List<Any?>) {
+        tripTime.update(words.time)
+        tripKm.update(words.distance)
+        (tripTime.parent as View).contentDescription = words.spoken
+        tripStays.update(words.stays ?: "")
+        tripStays.visibility = if (words.stays == null) View.GONE else View.VISIBLE
+        tripFerry.update(words.ferry ?: "")
+        tripFerry.visibility = if (words.ferry == null) View.GONE else View.VISIBLE
+        if (shownTrip == key && legList.childCount > 0) return
+        shownTrip = key
+        legList.removeAllViews()
+        val last = words.legs.size - 1
+        words.legs.forEachIndexed { k, leg ->
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val top = LinearLayout(this).apply { orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL }
+            top.addView(label(leg.name, 16f, bold = true), LinearLayout.LayoutParams(if (bigText) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, if (bigText) 0f else 1f))
+            top.addView(label(leg.time, 16f, bold = true))
+            body.addView(top)
+            body.addView(label(leg.detail, 14f, colour = "muted"))
+            for (line in leg.lines) body.addView(label(line, 14f, colour = "muted"))
+            if (leg.chips.isNotEmpty()) {
+                val chipsRow = HorizontalChips(this)
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (c in leg.chips) row.addView(chip(c, false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                chipsRow.addView(row)
+                body.addView(chipsRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
+            body.addView(label(leg.choice, 14f, colour = "accent"))
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                background = withFocus(this@MainActivity, shape(this@MainActivity, "surface", "outline", 1, 12), 12)
+                addView(BadgeView(context, if (k == last) 0 else k + 1), LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12); topMargin = dp(2) })
+                addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                // One node for the whole row, a button, with every visible word in its name.
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                contentDescription = leg.label
+                for (i in 0 until childCount) getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = Button::class.java.name
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "open the leg's routes and directions"))
+                    }
+                }
+                setOnClickListener { openLeg(k) }
+            }
+            legList.addView(card, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
+        }
+    }
+
+    private fun openLeg(k: Int) {
+        v.openLeg(k)
+        render()
+        routesTo.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED)
+    }
+
+    private fun stopMarks(places: List<Place>) = places.mapIndexed { i, p -> StopMark(p.lat, p.lon, i + 1) }
+
+    private fun renderTrip(t: OpenTrip) {
+        setMode("trip")
+        val n = t.stops.size
+        routesTo.update("Trip to ${t.to.name}")
+        routesFrom.update("From ${t.from.name} · $n ${if (n == 1) "stop" else "stops"} · " + modeNames[t.mode])
+        routesMap.data = MapData(
+            routes = t.legs.map { flatten(it.summary.getJSONObject(it.selected).getJSONArray("path")) },
+            all = true,
+            start = doubleArrayOf(t.from.lat, t.from.lon),
+            end = doubleArrayOf(t.to.lat, t.to.lon),
+            stops = stopMarks(t.stops),
+        )
+        val sum = v.tripSummary() ?: return
+        drawTripRows(tripWords(sum, t.names, t.legs.map { it.summary.length() }, t.legs.map { it.selected }), listOf(t, v.tripRev, bigText))
+        tripStays.contentDescription = null
+        renderTraffic(emptyList(), v.now())
+        returnTo?.let { k ->
+            returnTo = null
+            legList.getChildAt(k)?.let { it.requestFocus(); it.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
+        }
+    }
+
+    /** The saved trip opened: its totals from the core, its legs as rows with no choice to make. */
+    private fun renderSavedTrip(saved: Saved.Journey) {
+        val info = v.openedInfo ?: return
+        setMode("savedtrip")
+        routesTo.update("Trip to ${saved.name}")
+        routesFrom.update(modeNames[saved.mode] + " · ${saved.stops} " + (if (saved.stops == 1) "stop" else "stops") + " · saved route")
+        val parts = JSONObject(saved.journey).getJSONArray("parts")
+        val paths = (0 until parts.length()).map { flatten(parts.getJSONObject(it).getJSONArray("path")) }
+        val names = (0 until parts.length()).map { parts.getJSONObject(it).getString("name") }
+        routesMap.data = MapData(
+            routes = paths,
+            all = true,
+            start = doubleArrayOf(paths.first()[0], paths.first()[1]),
+            end = doubleArrayOf(paths.last()[paths.last().size - 2], paths.last()[paths.last().size - 1]),
+            stops = paths.dropLast(1).mapIndexed { i, p -> StopMark(p[p.size - 2], p[p.size - 1], i + 1) },
+        )
+        drawTripRows(tripWords(info, names, names.map { 1 }, names.map { 0 }), listOf(saved, v.tripRev, bigText))
+        renderTraffic(emptyList(), v.now())
+        returnTo?.let { k ->
+            returnTo = null
+            legList.getChildAt(k)?.let { it.requestFocus(); it.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
+        }
+    }
+
+    /** One leg of the saved trip: its one card, and its directions from the core. */
+    private fun renderSavedLeg(saved: Saved.Journey, k: Int) {
+        val info = v.openedInfo ?: return
+        setMode("savedleg")
+        val parts = JSONObject(saved.journey).getJSONArray("parts")
+        val n = parts.length()
+        val to = parts.getJSONObject(k).getString("name")
+        val from = if (k == 0) "Start" else parts.getJSONObject(k - 1).getString("name")
+        routesTo.update("Leg ${k + 1} of $n")
+        routesFrom.update("$from to $to · " + modeNames[saved.mode])
+        val row = info.getJSONArray("legs").getJSONObject(k)
+        legLine.update(legFigure(row.getDouble("minutes"), row.getDouble("km"), row.optString("walks").isNotEmpty()))
+        val path = flatten(parts.getJSONObject(k).getJSONArray("path"))
+        val marks = listOfNotNull(
+            if (k > 0) StopMark(path[0], path[1], k) else null,
+            if (k < n - 1) StopMark(path[path.size - 2], path[path.size - 1], k + 1) else null,
+        )
+        routesMap.data = MapData(
+            routes = listOf(path),
+            start = if (k == 0) doubleArrayOf(path[0], path[1]) else null,
+            end = if (k == n - 1) doubleArrayOf(path[path.size - 2], path[path.size - 1]) else null,
+            stops = marks,
+        )
+        drawn = null
+        routeList.removeAllViews()
+        val time = duration(row.getDouble("minutes"))
+        val length = distance(row.getDouble("km") * 1000)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = shape(this@MainActivity, "accent_container", "accent", 2, 12)
+            val top = LinearLayout(context).apply { orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL }
+            top.addView(label(time, 24f, bold = true), LinearLayout.LayoutParams(if (bigText) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, if (bigText) 0f else 1f))
+            top.addView(label(length, 16f, colour = "muted"))
+            addView(top)
+            addView(label("Saved on this device", 14f, colour = "muted"))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = listOf(time, length, "saved on this device").joinToString(", ")
+            for (i in 0 until childCount) getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        routeList.addView(card, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
+        walksBox.visibility = View.GONE
+        renderTraffic(emptyList(), v.now())
+        drawStepsFrom { NavCore.guidePart(saved.journey, k, NavCore.Stage.ROAD) }
+    }
+
     private fun renderRoutes() {
-        if (v.opened != null) return renderSavedRoute()
+        val opened = v.opened
+        val t = v.trip
+        if (t != null && v.leg == null) return renderTrip(t)
+        if (opened?.trip == true) return v.leg?.let { renderSavedLeg(opened, it) } ?: renderSavedTrip(opened)
+        if (opened != null) return renderSavedRoute()
         val plan = v.plan ?: return
-        saveButton.visibility = View.VISIBLE
-        routesTo.update("Routes to ${v.planTo}")
-        routesFrom.update("From ${v.fromText} · " + modeNames[v.mode])
+        val leg = v.leg
+        if (t != null && leg != null) {
+            setMode("leg")
+            val l = t.legs[leg]
+            routesTo.update("Leg ${leg + 1} of ${t.legs.size}")
+            routesFrom.update("${l.from.name} to ${l.to.name} · " + modeNames[t.mode])
+            val mine = v.tripSummary()?.getJSONArray("legs")?.getJSONObject(leg)
+            if (mine != null) legLine.update(legFigure(mine.getDouble("minutes"), mine.getDouble("km"), mine.optString("walks").isNotEmpty()))
+        } else {
+            setMode("single")
+            routesTo.update("Routes to ${v.planTo}")
+            routesFrom.update("From ${v.fromText} · " + modeNames[v.mode])
+        }
         val paths = (0 until v.summary.length()).map { flatten(v.summary.getJSONObject(it).getJSONArray("path")) }
         val now = v.now()
         val judged = v.traffic?.judged
         // The chosen route's reports, listed below and pinned on the map.
         val chosenReports = judged?.routes?.getOrNull(v.selected) ?: emptyList()
+        // A leg between stops shows the stops' own markers at its ends; only the first leg starts at the traveller's pin.
+        val last = (t?.legs?.size ?: 1) - 1
+        val here = if (t != null && leg != null) t.legs[leg] else null
         routesMap.data = MapData(
             routes = paths,
             selected = v.selected,
-            start = v.from?.let { doubleArrayOf(it.lat, it.lon) },
-            end = v.to?.let { doubleArrayOf(it.lat, it.lon) },
+            start = if (here != null) (if (leg == 0) doubleArrayOf(here.from.lat, here.from.lon) else null) else v.from?.let { doubleArrayOf(it.lat, it.lon) },
+            end = if (here != null) (if (leg == last) doubleArrayOf(here.to.lat, here.to.lon) else null) else v.to?.let { doubleArrayOf(it.lat, it.lon) },
+            stops = listOfNotNull(
+                if (here != null && leg!! > 0) StopMark(here.from.lat, here.from.lon, leg) else null,
+                if (here != null && leg!! < last) StopMark(here.to.lat, here.to.lon, leg + 1) else null,
+            ),
             pins = chosenReports.map { r ->
                 val at = r.optJSONArray("at")
                 Pin(at?.getDouble(0) ?: r.getDouble("lat"), at?.getDouble(1) ?: r.getDouble("lon"), r.optString("kind"))
             },
         )
         renderWalks()
-        val key = listOf(plan, v.selected, v.trafficRev, v.summaryRev)
+        val key = listOf(plan, v.selected, v.trafficRev, v.summaryRev, v.leg)
         if (drawn == key && routeList.childCount > 0) return
         drawn = key
         renderTraffic(chosenReports, now)
@@ -723,6 +1192,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (!chosen) buzz(Buzz.SELECT)
                     v.selected = i
+                    v.syncLeg()
                     renderRoutes()
                 }
             }
@@ -731,12 +1201,15 @@ class MainActivity : Activity() {
         drawSteps(plan.journey(v.selected, v.planTo))
     }
 
+    private fun drawSteps(journey: String) = drawStepsFrom { NavCore.guide(journey) }
+
     private val modeNames = mapOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")
 
     /** The Walking section: offered for the chosen route while a gap is unchecked, then its walks. */
     private fun renderWalks() {
         val route = v.summary.optJSONObject(v.selected)
-        val first = route?.optBoolean("checkFirstWalk") == true
+        // Only the first leg of a trip starts at the traveller's own pin.
+        val first = route?.optBoolean("checkFirstWalk") == true && (v.leg ?: 0) == 0
         val last = route?.optBoolean("checkWalk") == true
         val walks = route?.optString("walks")?.takeIf { it.isNotEmpty() }
         walksBox.visibility = if (v.plan != null && (first || last || walks != null)) View.VISIBLE else View.GONE
@@ -744,7 +1217,7 @@ class MainActivity : Activity() {
         walkButton.visibility = if (last) View.VISIBLE else View.GONE
         firstWalkButton.isEnabled = !v.checkingWalk
         walkButton.isEnabled = !v.checkingWalk
-        val access = if (v.mode == "cycle") "Check cycle parking and access." else "Check parking and access."
+        val access = if ((v.trip?.mode ?: v.mode) == "cycle") "Check cycle parking and access." else "Check parking and access."
         walksNote.update(if (walks != null) "$walks. $access" else "Optional. A walking route across the gap, asked for separately.")
     }
 
@@ -754,7 +1227,11 @@ class MainActivity : Activity() {
         val route = v.summary.optJSONObject(v.selected) ?: return
         val first = stage == NavCore.Stage.FIRST_WALK
         val gap = route.getJSONArray("gaps").getInt(if (first) 0 else 1)
-        ask(stage.key, gap.toString()) {
+        // A leg of a trip says so, and a leg that ends at a stop names it.
+        val t = v.trip
+        val at = v.leg
+        val where = if (t == null || at == null) "" else if (at < t.legs.size - 1) "|stop:${at + 1}" else "|trip"
+        ask(stage.key, gap.toString() + where) {
             v.checkWalk(stage)
             render()
         }
@@ -763,12 +1240,13 @@ class MainActivity : Activity() {
     /** The Traffic section: its button and note, and the chosen route's reports. A saved route says its reports are not kept. */
     private fun renderTraffic(reports: List<JSONObject>, now: Long) {
         val saved = v.opened != null
-        trafficBox.visibility = if (saved || v.mode == "drive") View.VISIBLE else View.GONE
+        // Traffic reports are not offered on a trip or its legs: a report never changes a leg, and nothing sums them.
+        trafficBox.visibility = if (v.trip != null || v.leg != null) View.GONE else if (saved || v.mode == "drive") View.VISIBLE else View.GONE
         trafficHead.visibility = if (saved) View.GONE else View.VISIBLE
         trafficButton.visibility = if (saved) View.GONE else View.VISIBLE
         trafficButton.isEnabled = !v.trafficBusy
         trafficButton.update(if (v.traffic != null) "Check again" else "Check traffic reports")
-        trafficNote.update(if (saved) "Saved route. Traffic reports are not stored with it." else v.trafficNote)
+        trafficNote.update(if (v.opened?.trip == true) "Saved trip. Traffic reports are not stored with it." else if (saved) "Saved route. Traffic reports are not stored with it." else v.trafficNote)
         alertList.removeAllViews()
         for (r in reports) {
             val kind = r.optString("kind")
@@ -800,7 +1278,7 @@ class MainActivity : Activity() {
     private fun renderSavedRoute() {
         val saved = v.opened ?: return
         val info = v.openedInfo ?: return
-        saveButton.visibility = View.GONE
+        setMode("saved")
         routesTo.update("Saved route to ${saved.name}")
         routesFrom.update(modeNames[saved.mode] + " · saved " + savedDate(saved.savedAt))
         val path = flatten(info.getJSONArray("path"))
@@ -834,9 +1312,9 @@ class MainActivity : Activity() {
     private fun savedDate(at: Long) = SimpleDateFormat("d MMM yyyy", Locale.UK).format(Date(at))
 
     /** The directions for a journey, with the distance of each leg. */
-    private fun drawSteps(journey: String) {
+    private fun drawStepsFrom(open: () -> NavCore.Guide) {
         stepList.removeAllViews()
-        val guide = runCatching { NavCore.guide(journey) }.getOrNull() ?: return
+        val guide = runCatching { open() }.getOrNull() ?: return
         try {
             val steps = (parsed(guide.info()) as JSONObject).getJSONArray("steps")
             val starts = (0 until steps.length()).map { steps.getJSONObject(it).getDouble("metres") }
@@ -962,10 +1440,12 @@ class MainActivity : Activity() {
         eta = TextView(this).apply { setTextColor(col("guide_text")); setPadding(0, 0, 0, 0) }
         remaining = big("", s.then, 99f, "guide_subtle", bold = false)
         arrival = big("", s.then, 99f, "guide_text", bold = false).apply { visibility = View.GONE }
+        finishLine = big("", s.then, 99f, "guide_subtle", bold = false).apply { visibility = View.GONE }
         tripBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(eta)
             addView(remaining)
+            addView(finishLine)
             addView(arrival)
         }
         voiceSwitch = Switch(this).apply {
@@ -1161,6 +1641,8 @@ class MainActivity : Activity() {
         eta.setTextColor(col(if (muted) "guide_subtle" else "guide_text"))
         if (eta.text.toString() != line.toString()) eta.text = line
         remaining.update(g.remaining)
+        finishLine.update(g.finish)
+        finishLine.visibility = if (ended || g.finish.isEmpty()) View.GONE else View.VISIBLE
         stopButton.update(if (arrived) "Done" else "Stop")
         rerouteButton.visibility = if (g.away && v.following) View.VISIBLE else View.GONE
         rerouteButton.isEnabled = !v.rerouting
@@ -1168,6 +1650,15 @@ class MainActivity : Activity() {
         val next = v.info?.optString("next")?.takeIf { v.nextStage != null && it.isNotEmpty() }
         nextButton.visibility = if (next != null) View.VISIBLE else View.GONE
         if (next != null) nextButton.update(next)
+        // A screen reader hears where Next leads: the leg a stop begins.
+        val toPart = v.nextPart
+        val parts = v.info?.optInt("parts", 1) ?: 1
+        nextButton.accessibilityDelegate = if (next != null && toPart != null && toPart != v.info?.optInt("part", 0)) object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "start leg ${toPart + 1} of $parts"))
+            }
+        } else null
         quiet = true
         voiceSwitch.isChecked = v.voiceState == "on"
         quiet = false
@@ -1233,13 +1724,14 @@ class MainActivity : Activity() {
         for (line in listOf(
             "A postcode lookup sends only the area letters to ${Service.host}.",
             "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
+            "A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.",
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
             "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
             "Every request shows ${Service.host} your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
-            "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
+            "A route or trip you save stays on this device until you delete it. The app leaves it out of device backups.",
         )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
         c.addView(section("Data"))
         for (line in listOf(
@@ -1303,6 +1795,11 @@ class MainActivity : Activity() {
         showError(toField, toError, v.toError)
         showError(fromField, fromError, v.fromError)
         driveOptions.visibility = if (v.mode == "drive") View.VISIBLE else View.GONE
+        renderStops()
+        // A trip being found shows Cancel in Find routes' place; one route disables it as before.
+        val trip = v.finder != null
+        find.visibility = if (trip) View.GONE else View.VISIBLE
+        cancelButton.visibility = if (trip) View.VISIBLE else View.GONE
         find.isEnabled = !v.finding
         find.update(if (v.finding) "Finding routes…" else "Find routes")
         status.update(v.planStatus)
@@ -1345,6 +1842,13 @@ class MainActivity : Activity() {
 
     fun confirmDeleteFromGallery() = confirmDelete()
 
+    /** The final walk's consent on the leg open, and Save on the trip, as the buttons would open them. */
+    fun finalWalkFromGallery() = checkWalk(NavCore.Stage.WALK)
+
+    fun saveFromGallery() = save()
+
+    fun rerouteFromGallery() = reroute()
+
     // ---------- Consent ----------
     class Disclosure(val title: String, val lede: String, val facts: List<Pair<String, String>>, val verb: String)
 
@@ -1372,9 +1876,22 @@ class MainActivity : Activity() {
             "Routes are calculated on a server.",
             listOf(
                 "Sent to" to Service.host,
-                "What is sent" to "Your start and destination, nothing else.",
+                "What is sent" to "Your start and destination, how you travel and any roads to avoid. Nothing else.",
                 "The server sees" to "Your IP address and these two points. Repeated requests can reveal your movement.",
                 "On this device" to "Comparing the routes.",
+            ),
+            "Find routes",
+        )
+        // [arg] is the number of requests. Never answered by the route consent, and never answering it.
+        "stops" -> Disclosure(
+            "Find routes with stops",
+            "Each leg of the trip is calculated on a server, one leg at a time.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "$arg requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else.",
+                "The server sees" to "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.",
+                "On this device" to "Your stay times, and putting the legs together into one trip.",
+                "If you cancel" to "Legs already requested have been sent. The rest are not.",
             ),
             "Find routes",
         )
@@ -1423,28 +1940,45 @@ class MainActivity : Activity() {
             ),
             "Download",
         )
-        // [arg] is the straight-line gap in metres.
+        // [arg] is the straight-line gap in metres, then "|stop:i" for a leg ending at stop i or "|trip" for another leg of a trip.
         "firstWalk", "walk" -> {
             val first = kind == "firstWalk"
+            val bits = arg!!.split("|")
+            val gap = bits[0].toDouble()
+            val stopAt = bits.getOrNull(1)?.takeIf { it.startsWith("stop:") }?.removePrefix("stop:")?.toInt()
+            val leg = bits.size > 1
+            val end = if (stopAt != null) "stop $stopAt" else "the destination"
             Disclosure(
                 if (first) "Check the first walk" else "Check the final walk",
-                if (first) "The road route starts about ${distance(arg!!.toDouble())} from your start, in a straight line."
-                else "The road route ends about ${distance(arg!!.toDouble())} from the destination, in a straight line.",
+                if (first) "The road route starts about ${distance(gap)} from your start, in a straight line."
+                else "The road route ends about ${distance(gap)} from $end, in a straight line.",
                 listOf(
                     "Sent to" to Service.host,
-                    "What is sent" to if (first) "Your start and where the road route begins, nothing else." else "Where the road route ends and your destination, nothing else.",
+                    "What is sent" to if (first) "Your start and where the road route begins, nothing else." else "Where the road route ends and ${if (stopAt != null) "stop $stopAt" else "your destination"}, nothing else.",
                     "The server sees" to "Your IP address and these two points.",
-                    "Then" to "A walk that reaches both points is added to this route. Check parking and access.",
+                    "Then" to "A walk that reaches both points is added to this ${if (leg) "leg" else "route"}. Check parking and access.",
                 ),
                 "Check walk",
             )
         }
-        // [arg] is the name of the route already saved, when there is one.
+        // [arg] is what a save would replace, as a sentence, when something is already saved.
         "save" -> Disclosure(
             "Save for offline use",
             "",
             listOf("Kept on" to "This device, until you delete it.", "Not backed up" to "The app leaves it out of device backups.") +
-                (if (arg != null) listOf("Replaces" to "Your saved route to $arg") else emptyList()) +
+                (if (arg != null) listOf("Replaces" to arg) else emptyList()) +
+                listOf("Not covered" to "A different route still needs a connection."),
+            "Save",
+        )
+        // [arg] is the number of stops, then "|" and what a save would replace, when something is already saved.
+        "save-trip" -> Disclosure(
+            "Save for offline use",
+            "",
+            listOf(
+                "Kept on" to "This device, until you delete it.",
+                "Not backed up" to "The app leaves it out of device backups.",
+                "Includes" to "Your start, ${arg!!.substringBefore("|")} stops and destination, the stay times, and the chosen route for each leg.",
+            ) + (arg.substringAfter("|", "").takeIf { it.isNotEmpty() }?.let { listOf("Replaces" to it) } ?: emptyList()) +
                 listOf("Not covered" to "A different route still needs a connection."),
             "Save",
         )
@@ -1490,7 +2024,7 @@ class MainActivity : Activity() {
     /** Off route, ask for a new route from the last position; never sent unasked. */
     private fun reroute() {
         if (v.rerouteRequest() == null) return
-        ask("reroute", if ((v.info?.optJSONArray("stages")?.length() ?: 1) > 1) "staged" else null) {
+        ask("reroute", if ((v.info?.optJSONArray("stages")?.length() ?: 1) > 1 || (v.info?.optInt("parts", 1) ?: 1) > 1) "staged" else null) {
             // The position may have moved, or aged, while the question was open.
             val req = v.rerouteRequest() ?: return@ask run {
                 if (v.following && v.guide.away) { v.guide.status = "Waiting for a fresh position."; renderGuide() }
@@ -1502,7 +2036,7 @@ class MainActivity : Activity() {
     private fun refused(kind: String) {
         when (kind) {
             "postcode" -> v.planStatus = "Postcode not looked up. Try a place, a street or coordinates."
-            "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
+            "route", "stops" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
             "firstWalk", "walk" -> v.routesStatus = "No request sent."
             "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
@@ -1546,9 +2080,10 @@ class MainActivity : Activity() {
                 else -> v.locate()
             }
             "follow" -> {
-                val journey = v.journey ?: return
-                // Next at a stage end opens that stage; Start opens the first.
-                val stage = v.nextStage
+                val journey = v.journey
+                if (journey == null && v.record == null) return
+                // Next at a stage end opens that stage; Start opens the first (a trip's part, or where Stop left it).
+                val stage = v.goStage
                 val problem = when {
                     !granted -> "Precise location was not allowed."
                     !available -> "Location is switched off."
@@ -1557,7 +2092,7 @@ class MainActivity : Activity() {
                 when {
                     problem != null && stage != null -> v.guide.status = "$problem Allow it to start the next part."
                     problem != null -> v.routesStatus = "$problem You can still read the directions below."
-                    else -> v.startGuidance(journey, stage = stage)?.let { v.routesStatus = it }
+                    else -> v.startGuidance(journey, stage = stage, record = v.record, part = v.goPart)?.let { v.routesStatus = it }
                 }
             }
         }
@@ -1566,10 +2101,29 @@ class MainActivity : Activity() {
 
     // ---------- Saved route ----------
     /** Save the chosen route. Asked every time, so the answer is never kept; nothing is written before it. */
+    /** What a save would replace, as the consent says it, or null when nothing is saved. */
+    private fun savedReplaces() = v.saved?.let {
+        if (it.trip) "Your saved trip to ${it.name}, with its ${it.stops} stops" else "Your saved route to ${it.name}"
+    }
+
+    private fun saveTrip(t: OpenTrip) {
+        val record = v.tripRecord() ?: return run { v.routesStatus = "Not saved: This trip cannot be saved."; render() }
+        ask("save-trip", "${t.stops.size}|${savedReplaces() ?: ""}") {
+            runCatching { Saved.write(this, record) }
+                .onSuccess {
+                    v.refreshSaved()
+                    v.routesStatus = "Saved on this device. Open it from the start screen, even without a connection."
+                }
+                .onFailure { v.routesStatus = "Not saved: ${reason(it)}" }
+            render()
+        }
+    }
+
     private fun save() {
+        v.trip?.let { return saveTrip(it) }
         val journey = v.plan?.journey(v.selected, v.planTo) ?: return
         if (runCatching { parsed(journey) }.isFailure) return run { v.routesStatus = "Not saved: This route cannot be saved."; render() }
-        ask("save", v.saved?.name) {
+        ask("save", savedReplaces()) {
             runCatching { Saved.write(this, journey) }
                 .onSuccess {
                     v.refreshSaved()
@@ -1590,7 +2144,7 @@ class MainActivity : Activity() {
         dialog?.dismiss()
         val shown = AlertDialog.Builder(this)
             .setTitle("Delete the saved route?")
-            .setMessage("The route to ${saved.name} is removed from this device.")
+            .setMessage(if (saved.trip) "The trip to ${saved.name}, with its ${saved.stops} stops, is removed from this device." else "The route to ${saved.name} is removed from this device.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
                 Saved.forget(this)
@@ -1621,19 +2175,20 @@ class MainActivity : Activity() {
             savedBox.addView(label("The saved route could not be read and was removed.", 14f, colour = "muted").apply { setPadding(0, dp(12), 0, dp(4)) })
             return
         }
-        savedBox.addView(label("Saved route", 16f, bold = true).apply { isAccessibilityHeading = true; setPadding(0, dp(20), 0, dp(8)) })
+        val noun = if (saved.trip) "trip" else "route"
+        savedBox.addView(label("Saved $noun", 16f, bold = true).apply { isAccessibilityHeading = true; setPadding(0, dp(20), 0, dp(8)) })
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(8))
             background = shape(this@MainActivity, "surface", "outline", 1, 12)
             addView(label(saved.name, 16f, bold = true))
-            addView(label(modeNames[saved.mode] + " · saved " + savedDate(saved.savedAt), 14f, colour = "muted"))
+            addView(label(modeNames[saved.mode] + (if (saved.trip) " · ${saved.stops} " + (if (saved.stops == 1) "stop" else "stops") else "") + " · saved " + savedDate(saved.savedAt), 14f, colour = "muted"))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(secondary("Open") { openSaved() }.also { it.contentDescription = "Open saved route to ${saved.name}" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+                addView(secondary("Open") { openSaved() }.also { it.contentDescription = "Open saved $noun to ${saved.name}" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
                 addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-                addView(plain("Delete", "danger") { confirmDelete() }.also { it.contentDescription = "Delete saved route" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+                addView(plain("Delete", "danger") { confirmDelete() }.also { it.contentDescription = "Delete saved $noun" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
             }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         savedBox.addView(card)
@@ -1660,7 +2215,7 @@ class MainActivity : Activity() {
      * uses them); [scale] keeps the zoom when the screen turns.
      */
     fun showPicker(which: String, towns: List<TownLabel>, centre: DoubleArray? = null, across: Double? = null, scale: Double = 0.0) {
-        val here = (if (which == "to") v.to else v.from) ?: (if (which == "to") v.from else v.to)
+        val here = v.placeOf(which) ?: v.before(which)
         val map = PickerMapView(this).apply {
             this.towns = towns
             val at = centre ?: here?.let { doubleArrayOf(it.lat, it.lon) }
@@ -1712,7 +2267,7 @@ class MainActivity : Activity() {
             map.removeCallbacks(settle)
             map.postDelayed(settle, 250)
         }
-        val title = label(if (which == "to") "Choose the destination" else "Choose the start", 22f, bold = true).apply { isAccessibilityHeading = true }
+        val title = label(when (which) { "to" -> "Choose the destination"; "from" -> "Choose the start"; else -> "Choose stop ${v.stops.indexOfFirst { it.key == which } + 1}" }, 22f, bold = true).apply { isAccessibilityHeading = true }
         val lede = label("Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.", 16f).apply { setPadding(0, dp(4), 0, dp(12)) }
         readout.setPadding(0, dp(8), 0, dp(8))
         val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1813,24 +2368,27 @@ class MainActivity : Activity() {
                     v.screen?.render()
                     return@post
                 }
-                v.planStatus = (if (which == "to") "Destination" else "Start") + " set to the point on the map."
+                val what = when (which) { "to" -> "Destination"; "from" -> "Start"; else -> "Stop ${v.stops.indexOfFirst { it.key == which } + 1}" }
+                v.planStatus = what + " set to the point on the map."
                 v.screen?.choose(which, Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon")))
             }
         }
     }
 
     // ---------- Search ----------
-    private fun results(which: String) = if (which == "to") toResults else fromResults
+    private fun results(which: String) = when (which) { "to" -> toResults; "from" -> fromResults; else -> stopViews[which]?.results ?: LinearLayout(this) }
+
+    private fun fieldOf(which: String) = when (which) { "to" -> toField; "from" -> fromField; else -> stopViews[which]?.field ?: EditText(this) }
 
     private fun choose(which: String, place: Place) {
         v.choose(which, place)
-        if (which == "to") v.toError = "" else v.fromError = ""
+        v.setError(which, "")
         results(which).removeAllViews()
         render()
     }
 
     private fun search(which: String) {
-        val input = if (which == "to") toField else fromField
+        val input = fieldOf(which)
         val list = results(which)
         val q = input.text.toString().trim()
         list.removeAllViews()
@@ -1843,7 +2401,7 @@ class MainActivity : Activity() {
         val assets = assets
         // The other end, once chosen, ranks nearby matches first. It stays here.
         val query = JSONObject().put("text", q)
-        (if (which == "to") v.from else v.to)?.let { query.put("near", JSONObject().put("lat", it.lat).put("lon", it.lon)) }
+        v.before(which)?.let { query.put("near", JSONObject().put("lat", it.lat).put("lon", it.lon)) }
         Visit.lookup.execute {
             val outcome = runCatching { directory(assets).search(query.toString()) }
             v.main.post { v.screen?.showMatches(which, q, outcome) }
@@ -1851,8 +2409,8 @@ class MainActivity : Activity() {
     }
 
     private fun showMatches(which: String, q: String, outcome: Result<String>) {
-        val input = if (which == "to") toField else fromField
-        if (input.text.toString().trim() != q || (if (which == "to") v.to else v.from) != null) return
+        val input = fieldOf(which)
+        if (input.text.toString().trim() != q || v.placeOf(which) != null) return
         val list = results(which)
         list.removeAllViews()
         outcome.onFailure { status.update(it.message ?: "The place lists could not be loaded.") }
@@ -1924,7 +2482,7 @@ class MainActivity : Activity() {
 
     /** Search both fields again, so each shows the lists' state; a chosen match stays. */
     private fun showListState() {
-        for (which in listOf("to", "from")) search(which)
+        for (which in listOf("to", "from") + v.stops.map { it.key }) search(which)
     }
 
     /** The full lists with the bundled towns. The bundled lists are released first, so only one set is held. */
@@ -1970,7 +2528,29 @@ class MainActivity : Activity() {
         return from to to
     }
 
+    /** Find a trip with stops: one request for each leg, after a consent of its own kind, asked every time. */
+    private fun findTrip() {
+        val (from, to) = points() ?: return
+        val problem = stopProblem(from.lat to from.lon, v.stops.map { s -> s.place?.let { it.lat to it.lon } })
+        if (problem != null) {
+            val stop = v.stops[problem.first]
+            stop.error = problem.second
+            render()
+            stopViews[stop.key]?.field?.requestFocus()
+            return
+        }
+        ask("stops", (v.stops.size + 1).toString()) {
+            // The start may have aged while the question was open.
+            val (f, t) = points() ?: return@ask
+            val via = v.stops.mapNotNull { it.place }
+            if (via.size != v.stops.size) return@ask
+            v.findTrip(listOf(f) + via + listOf(t), v.stops.map { it.stay })
+            render()
+        }
+    }
+
     private fun findRoutes() {
+        if (v.stops.isNotEmpty()) return findTrip()
         points() ?: return
         ask("route") {
             // The points may have changed, or aged, while the question was open.
@@ -1987,29 +2567,47 @@ class MainActivity : Activity() {
     }
 
     private fun back() {
-        v.closePlan()
+        val k = v.leg
+        if (k != null) {
+            v.closeLeg()
+            returnTo = k
+        } else v.closePlan()
         render()
     }
 
     // ---------- Guidance ----------
     private fun start() {
+        // A trip is followed part by part, from the leg open, or where Stop left it, or the first.
+        val saved = v.opened?.takeIf { it.trip }
+        if (v.trip != null || saved != null) {
+            val record = if (saved != null) saved.journey else v.tripRecord()
+            if (record == null) return run { v.routesStatus = "This trip could not be followed."; render() }
+            val at = v.leg?.let { it to null } ?: v.resume ?: (0 to null)
+            v.journey = null
+            v.record = record
+            v.goPart = at.first
+            v.goStage = at.second
+            return ask("follow") { withLocation("follow") }
+        }
         val journey = v.opened?.journey ?: v.plan?.journey(v.selected, v.planTo) ?: return
         if (runCatching { parsed(journey) }.isFailure) return run { v.routesStatus = "This route cannot be followed."; render() }
         v.journey = journey
+        v.record = null
+        v.goPart = 0
+        v.goStage = null
         ask("follow") { withLocation("follow") }
     }
 
     /** Open the next stage. Location starts again only on this tap, and Android may ask for it again. */
     private fun nextStage() {
-        if (v.nextStage == null || v.journey == null) return
+        if (v.nextStage == null || (v.journey == null && v.record == null)) return
+        v.goStage = v.nextStage
+        v.goPart = v.nextPart ?: v.part
         withLocation("follow")
     }
 
     private fun stop() {
-        val arrived = v.arrived
-        v.stopGuidance()
-        v.view = if (v.hasRoutes) "routes" else "plan"
-        v.routesStatus = if (arrived) "You arrived. Location is off." else "Guidance stopped. Location is off."
+        v.stopByPerson()
         render()
     }
 
@@ -2029,6 +2627,6 @@ class MainActivity : Activity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         /** Disclosures asked about every time, whose answer is never kept. */
-        val EVERY_TIME = setOf("reroute", "save", "firstWalk", "walk")
+        val EVERY_TIME = setOf("reroute", "save", "save-trip", "firstWalk", "walk", "stops")
     }
 }

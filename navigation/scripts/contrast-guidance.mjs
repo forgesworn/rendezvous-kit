@@ -71,7 +71,9 @@ function pairsFor(e) {
   if (t === 'Voice') return [['Voice label', 'text', 'canvas']]
   // The filled actions in the trip block: a new route off route, and the next part of a journey with walks.
   if (/^(New route from here|Next · .+)$/.test(t)) return [['Action button', 'onAction', 'action']]
-  if (/^(Arrive about|Location stopped)/.test(t)) return /^Arrive/.test(t) ? [['Arrive about (label)', 'subtle', 'canvas'], ['Arrive about (time)', 'text', 'canvas']] : [['Arrival line', 'text', 'canvas']]
+  // On a leg of a trip with stops the time line names the stop, and a finish line follows it.
+  if (/^Finish about /.test(t)) return [['Finish line', 'subtle', 'canvas']]
+  if (/^(Arrive (at stop \d+ )?about|Location stopped)/.test(t)) return /^Arrive/.test(t) ? [['Arrive about (label)', 'subtle', 'canvas'], ['Arrive about (time)', 'text', 'canvas']] : [['Arrival line', 'text', 'canvas']]
   if (/ left$/.test(t)) return [['Trip detail', 'subtle', 'canvas']]
   if (/^Then\b/.test(t)) return [['Then row', 'muted', 'panel']]
   if (/Waiting for (your|a fresh) position|Position unclear|Head back to the route|Still waiting/.test(t)) return [['Banner', 'ink', 'panel']]
