@@ -131,4 +131,70 @@ fun tripChecks() {
     val chosen = describeTrip(40.0, 7.1, 20.0, true, listOf(LegFacts(3.0, 1.2, 0, emptyList(), null, null)), listOf("Harbour Road"), listOf(2), listOf(1))
     check(chosen.legs[0].detail == "1.2 km" && chosen.legs[0].choice == "Route 2 of 2 · Change", "a changed option: ${chosen.legs[0].detail}")
     check(legFigure(3.0, 1.1, false) == "In this trip: 3 min · 1.1 km" && legFigure(10.0, 2.75, true) == "In this trip: 10 min · 2.8 km, with walks", "the leg figure")
+
+    serviceRules()
+}
+
+private const val FIXTURE_KEY = "fixture-key-do-not-use-00000000000000000000"
+
+private fun refused(loopback: Boolean, text: String): String? = try { ServiceRules.normalise(text, loopback); null } catch (e: ServiceFailure) { e.message }
+
+/** The service's pure rules: the typed address, the consent key and each class of failure, with example.org values. */
+private fun serviceRules() {
+    val https = "This app connects only over HTTPS. Use an address that starts with https://."
+    val address = "Enter the address as setup shows it, such as https://nav.example.org/rendezvous/."
+    // Check 12: the normaliser.
+    check(ServiceRules.normalise("nav.example.org/rendezvous", false) == "https://nav.example.org/rendezvous/", "a bare name with a path")
+    check(ServiceRules.normalise("nav.example.org", false) == "https://nav.example.org/rendezvous/", "a bare name takes the usual path")
+    check(ServiceRules.normalise("  HTTPS://Nav.Example.org:8443/a/b  ", false) == "https://nav.example.org:8443/a/b/", "case, port and slash")
+    check(ServiceRules.normalise("https://nav.example.org:443/rendezvous/", false) == "https://nav.example.org/rendezvous/", "the default port is dropped")
+    check(refused(false, "https://nav.example.org/rendezvous/?a=1") == address, "a query is refused")
+    check(refused(false, "https://nav.example.org/rendezvous/#x") == address, "a fragment is refused")
+    check(refused(false, "https://user:pw@nav.example.org/") == address, "credentials are refused")
+    check(refused(false, "not a url") == address, "not a URL")
+    check(refused(false, "https://nav.example.org/../x/") == address, "a dot segment is refused")
+    // Check 3: http only for loopback, and only when the check build asks.
+    check(refused(false, "http://nav.example.org/rendezvous/") == https, "http refused")
+    check(refused(false, "http://127.0.0.1/rendezvous/") == https, "loopback http refused with the flag off")
+    check(refused(false, "http://localhost:5000/rendezvous/") == https, "localhost http refused with the flag off")
+    check(ServiceRules.normalise("http://127.0.0.1:5000/rendezvous/", true) == "http://127.0.0.1:5000/rendezvous/", "loopback http accepted in the check build")
+    check(refused(true, "http://nav.example.org/rendezvous/") == https, "another host's http still refused in the check build")
+    // Key shape.
+    check(ServiceRules.isKey(FIXTURE_KEY) && !ServiceRules.isKey(FIXTURE_KEY.dropLast(1)) && !ServiceRules.isKey(FIXTURE_KEY + "=") && !ServiceRules.isKey(""), "key shape")
+    check(ServiceRules.ending(FIXTURE_KEY) == "Ending 0000", "the key is shown by its last four")
+    // Check 7: consent is remembered for one host and one kind.
+    check(ServiceRules.consentKey("nav.example.org", "route") != ServiceRules.consentKey("other.example.org", "route"), "another host")
+    check(ServiceRules.consentKey("nav.example.org", "route") != ServiceRules.consentKey("nav.example.org", "stops"), "another kind")
+    check(ServiceRules.consentKey("nav.example.org", "postcode", "CF") != ServiceRules.consentKey("nav.example.org", "postcode", "NP"), "another area")
+    // Check 8: each class says its own words, and none says "Service unavailable (".
+    val host = "nav.example.org"
+    val said = listOf(
+        ServiceRules.statusKind(401, false) to "$host did not accept this key. If the key was changed, open the new pairing link.",
+        ServiceRules.statusKind(403, false) to "$host did not accept this key. If the key was changed, open the new pairing link.",
+        ServiceRules.statusKind(404, true) to "No service answers at https://nav.example.org/rendezvous/. Check the address, including the part after the name, such as /rendezvous/.",
+        ServiceRules.statusKind(429, false) to "$host is busy. Try again in a minute.",
+        ServiceRules.statusKind(500, false) to "$host had a problem (500). Try again later.",
+        Kind.TIMEOUT to "$host did not answer in time. Try again in a minute.",
+        Kind.UNREACHABLE to "$host cannot be reached. Check your connection, and that the service is running.",
+        Kind.CERTIFICATE to "The certificate of $host is not trusted, so nothing was sent. The service needs a certificate from a public authority, such as Let's Encrypt.",
+        Kind.REDIRECT_OTHER to "$host tried to send this request on to localhost:5001. This app does not follow redirects, so nothing was sent there.",
+        Kind.REDIRECT to "$host answered with a redirect. This app does not follow redirects, so nothing was sent on.",
+        Kind.NOT_SERVICE to "$host answered, but not as a navigation service does. Check the address.",
+        Kind.INCOMPATIBLE to "$host runs a version of the service this app cannot use. Whoever runs it can update it.",
+    )
+    for ((kind, words) in said) {
+        val got = ServiceRules.text(kind, host, if (kind == Kind.SERVER) 500 else 0, "https://nav.example.org/rendezvous/", "localhost:5001")
+        check(got == words, "$kind said: $got")
+        check(!got.contains("Service unavailable ("), "$kind never says Service unavailable")
+    }
+    check(ServiceRules.statusKind(400, false) == Kind.REFUSED && ServiceRules.text(Kind.REFUSED, host, 400) == "$host refused this request (400).", "a router refusal")
+    // What it offers: every row, the missing ones in words, and a stale Welsh file.
+    val now = java.time.Instant.parse("2026-12-16T14:05:00Z").toEpochMilli()
+    val all = ServiceRules.featureRows("2026-12-12", "2026-12-16", "2026-12-12", "2026-12-16T14:00:00Z", "2026-12-16T13:00:00Z", now)
+    check(all.map { it.offered } == listOf(true, true, true, true, true), "every feature offered")
+    check(all[0].detail == "Map data from 12 Dec 2026" && all[1].detail == "GeoNames, 16 Dec 2026" && all[2].detail == "12 Dec 2026", "dates")
+    val few = ServiceRules.featureRows(null, null, null, "2026-12-16T10:00:00Z", null, now)
+    check(few[1].detail == "Not offered by this service" && !few[1].offered && !few[4].offered && few[0].detail == "", "absent features say so")
+    check(few[3].offered && few[3].detail.startsWith("Not updated since "), "a Welsh file over an hour old is stale")
+    check(all[3].detail.startsWith("Last updated "), "a fresh Welsh file")
 }

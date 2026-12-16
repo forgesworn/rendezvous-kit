@@ -22,6 +22,20 @@ object Gallery {
         val castle = data.getJSONObject("places").getJSONObject("castle")
         val senedd = data.getJSONObject("places").getJSONObject("senedd")
         val files = data.getJSONObject("traffic")
+        // The gallery shows fixtures: a service at an example host, held in memory and never stored.
+        val serviceData = data.getJSONObject("service")
+        fun serviceInfo(which: String) = Service.readInfo(serviceData.getJSONObject(which).toString().toByteArray(), "nav.example.org")
+        fun connectedAs(which: String, host: String = "nav.example.org") =
+            Service.inject(java.net.URL("https://$host/rendezvous/"), "fixture-key-do-not-use-00000000000000000000", serviceInfo(which), serviceData.getLong("now"))
+        connectedAs("full")
+        // A card that was moved or an answer typed in one state is never seen in the next.
+        screen.getSharedPreferences("ui", 0).edit().remove("cardMoved").apply()
+        v.svcStatus = ""
+        v.svcError = ""
+        v.svcForm = false
+        v.svcChange = false
+        v.svcAddress = ""
+        v.svcBusy = false
         v.mode = "drive"
         v.allowed.clear()
         // Every state starts with no saved route, so one state's card never shows in another.
@@ -263,7 +277,31 @@ object Gallery {
             "guide-arrived-gap" -> guide("gap", "arrived")
             "guide-first-walk-end" -> guide("walks", "firstWalkEnd")
             "guide-road-end" -> guide("walks", "arrived", NavCore.Stage.ROAD)
-            "privacy" -> v.view = "privacy"
+            "privacy" -> screen.openPrivacyFromGallery()
+            "privacy-no-service" -> { Service.inject(null, null, null); screen.openPrivacyFromGallery() }
+            "plan-no-service" -> Service.inject(null, null, null)
+            "plan-no-service-find" -> { Service.inject(null, null, null); screen.findFromGallery() }
+            "plan-no-service-saved" -> { saved(); Service.inject(null, null, null); v.refreshSaved() }
+            "plan-no-service-postcode" -> { Service.inject(null, null, null); v.toText = "CF10 3NQ"; screen.typeInto("to") }
+            "plan-postcode-not-offered" -> { connectedAs("partial"); v.toText = "CF10 3NQ"; screen.typeInto("to") }
+            "plan-key-refused" -> { Service.refused = true }
+            "service-none" -> { Service.inject(null, null, null); screen.openService() }
+            "service-form" -> { Service.inject(null, null, null); v.svcForm = true; screen.openService() }
+            "service-form-error" -> { Service.inject(null, null, null); v.svcForm = true; screen.openService(); v.svcError = "This key is not complete. Paste it again, or open the pairing link." }
+            "service-form-address" -> { Service.inject(null, null, null); v.svcForm = true; screen.openService(); v.svcError = "This app connects only over HTTPS. Use an address that starts with https://." ; v.svcAddress = "http://nav.example.org/rendezvous/" }
+            "service-clipboard" -> { Service.inject(null, null, null); screen.openService(); v.svcStatus = "The clipboard has no pairing link. Copy it from your service's setup, or enter the address and key." }
+            "service-connected" -> screen.openService()
+            "service-partial" -> { connectedAs("partial"); screen.openService() }
+            "service-stale" -> { connectedAs("stale"); screen.openService() }
+            "service-long" -> { connectedAs("long", "navigation-service.home-lab.example.org"); screen.openService() }
+            "service-tested" -> { screen.openService(); v.svcStatus = "Connected. Checked at 14:05." }
+            "service-test-failed" -> { screen.openService(); v.svcStatus = "nav.example.org did not accept this key. If the key was changed, open the new pairing link." }
+            "service-change" -> { v.svcChange = true; screen.openService() }
+            "forget-confirm" -> { screen.openService(); screen.confirmForgetFromGallery() }
+            "consent-connect" -> { Service.inject(null, null, null); screen.showConsentFromGallery("connect", "nav.example.org|") }
+            "consent-connect-replace" -> screen.showConsentFromGallery("connect", "nav.example.org|navigation-service.home-lab.example.org")
+            "consent-traffic-wales" -> { connectedAs("partial"); plan("routes-2"); screen.showConsentFromGallery("traffic", null) }
+            "routes-no-traffic" -> { Service.inject(Service.base, Service.key, serviceInfo("none"), 0L); plan("routes-2") }
             else -> error("Unknown gallery state $state")
         }
         screen.render()

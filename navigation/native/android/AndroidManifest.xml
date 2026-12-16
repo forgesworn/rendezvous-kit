@@ -48,6 +48,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- A pairing link opened from the service's setup page. It is read, then asked about; nothing is sent unasked. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="evenway" android:host="pair" />
+            </intent-filter>
         </activity>
         <service
             android:name="dev.forgesworn.navigation.app.GuidanceService"

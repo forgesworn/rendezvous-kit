@@ -1,14 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTTPS with the system's certificate authorities only. Plain HTTP is
-     allowed to this device itself, for a local service during development. -->
+<!-- HTTPS with the system's certificate authorities only, and no plain HTTP at
+     all. The check build overlays a copy that also allows this device itself. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
 </network-security-config>

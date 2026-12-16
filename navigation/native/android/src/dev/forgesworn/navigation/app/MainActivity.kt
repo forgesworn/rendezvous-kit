@@ -10,6 +10,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.content.Intent
+import android.content.Context
+import android.net.Uri
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableStringBuilder
@@ -158,6 +161,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // The service is read before anything can ask for it. A check build can start with none seeded.
+        Service.init(this, seed = !(Config.LOOPBACK && intent.getBooleanExtra("noseed", false)))
         v.attach(this)
         v.screen = this
         buildAll()
@@ -169,6 +174,7 @@ class MainActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { if (!handleBack()) finish() }
         }
         if (Config.GALLERY) intent.getStringExtra("gallery")?.let { Gallery.apply(this, it) }
+        handleLink(intent)
     }
 
     /** Build every screen for the current size, insets and font; the visit's state is drawn into them afterwards. */
@@ -179,7 +185,8 @@ class MainActivity : Activity() {
         routesView = buildRoutes()
         guideView = buildGuide()
         privacyView = buildPrivacy()
-        for (screen in listOf(planView, routesView, guideView, privacyView)) frame.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
+        serviceView = buildService()
+        for (screen in listOf(planView, routesView, guideView, privacyView, serviceView)) frame.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
         frame.setOnApplyWindowInsetsListener { _, given ->
             val next: IntArray
             val keyboard: Int
@@ -611,6 +618,10 @@ class MainActivity : Activity() {
         shownSaved = null
         val heading = heading("Where to?")
         a.addView(heading)
+        buildServiceCard()
+        shownCard = null
+        shownService = null
+        a.addView(svcTop)
         toField = field("Place, street or postcode", "to").also { it.contentDescription = "Destination" }
         a.addView(toField, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         toError = label("", 14f, colour = "danger")
@@ -715,11 +726,10 @@ class MainActivity : Activity() {
         status = live(label("", 16f, colour = "muted"))
         b.addView(status)
         b.addView(savedBox)
-        b.addView(label(
-            "Postcodes, routes, traffic reports and the full place lists are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
-                "No account, ads, analytics or tracking.",
-            14f, colour = "muted",
-        ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
+        b.addView(svcFooter)
+        privacyLine = label("", 14f, colour = "muted").also { it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) }
+        b.addView(privacyLine)
+        b.addView(flush(plain("Your service") { openService() }))
         b.addView(flush(plain("Privacy and data") { openPrivacy() }))
 
         planMap = RouteMapView(this).apply { data = MapData(land = true) }
@@ -1248,7 +1258,7 @@ class MainActivity : Activity() {
         val first = route?.optBoolean("checkFirstWalk") == true && (v.leg ?: 0) == 0
         val last = route?.optBoolean("checkWalk") == true
         val walks = route?.optString("walks")?.takeIf { it.isNotEmpty() }
-        walksBox.visibility = if (v.plan != null && (first || last || walks != null)) View.VISIBLE else View.GONE
+        walksBox.visibility = if (v.plan != null && Service.connected && (first || last || walks != null)) View.VISIBLE else View.GONE
         firstWalkButton.visibility = if (first) View.VISIBLE else View.GONE
         walkButton.visibility = if (last) View.VISIBLE else View.GONE
         firstWalkButton.isEnabled = !v.checkingWalk
@@ -1280,6 +1290,7 @@ class MainActivity : Activity() {
         // A car trip offers one check on its own screen; a leg view lists the chosen option's reports once checked.
         val inLeg = trip != null && v.leg != null
         trafficBox.visibility = when {
+            trafficSources().isEmpty() -> View.GONE
             saved && v.leg != null -> View.GONE
             inLeg -> if (v.traffic != null) View.VISIBLE else View.GONE
             trip != null -> if (trip.mode == "drive") View.VISIBLE else View.GONE
@@ -1291,7 +1302,7 @@ class MainActivity : Activity() {
         trafficButton.visibility = if (saved || inLeg) View.GONE else View.VISIBLE
         trafficButton.isEnabled = !v.trafficBusy
         trafficButton.update(if (v.traffic != null) "Check again" else "Check traffic reports")
-        trafficNote.update(if (v.opened?.trip == true) "Saved trip. Traffic reports are not stored with it." else if (saved) "Saved route. Traffic reports are not stored with it." else v.trafficNote)
+        trafficNote.update(if (v.opened?.trip == true) "Saved trip. Traffic reports are not stored with it." else if (saved) "Saved route. Traffic reports are not stored with it." else if (v.traffic == null && !v.trafficBusy && v.trafficNote in setOf(TRAFFIC_NOTE, TRAFFIC_NOTE_WALES, TRAFFIC_NOTE_SCOTLAND)) trafficHint() else v.trafficNote)
         alertList.removeAllViews()
         for (r in reports) {
             val kind = r.optString("kind")
@@ -1695,7 +1706,7 @@ class MainActivity : Activity() {
         for (i in 0 until (tripBox as ViewGroup).childCount) (tripBox as ViewGroup).getChildAt(i).importantForAccessibility =
             if (block != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         stopButton.update(if (arrived) "Done" else "Stop")
-        rerouteButton.visibility = if (g.away && v.following) View.VISIBLE else View.GONE
+        rerouteButton.visibility = if (g.away && v.following && Service.connected) View.VISIBLE else View.GONE
         rerouteButton.isEnabled = !v.rerouting
         rerouteButton.update(if (v.rerouting) "Finding a new route…" else "New route from here")
         val next = v.info?.optString("next")?.takeIf { v.nextStage != null && it.isNotEmpty() }
@@ -1764,36 +1775,515 @@ class MainActivity : Activity() {
         })
     }
 
-    // ---------- Privacy and data ----------
-    private fun buildPrivacy(): View {
+    // ---------- Your service ----------
+    private lateinit var serviceView: View
+    private lateinit var svcIntro: TextView
+    private lateinit var svcStatusView: TextView
+    private lateinit var svcHave: LinearLayout
+    private lateinit var svcFacts: LinearLayout
+    private lateinit var svcFeatures: LinearLayout
+    private lateinit var svcSees: TextView
+    private lateinit var svcCredits: LinearLayout
+    private lateinit var svcTest: Button
+    private lateinit var svcTestHint: TextView
+    private lateinit var svcConnect: LinearLayout
+    private lateinit var svcChangeLede: TextView
+    private lateinit var svcPaste: Button
+    private lateinit var svcToggle: Button
+    private lateinit var svcFormBox: LinearLayout
+    private lateinit var svcAddressField: EditText
+    private lateinit var svcKeyField: EditText
+    private lateinit var svcShow: Button
+    private lateinit var svcKeyError: TextView
+    private lateinit var svcConnectButton: Button
+    private lateinit var svcGuide: LinearLayout
+    private var shownService: Any? = null
+    private var keyShown = false
+
+    private fun guideHost() = runCatching { java.net.URL(Config.GUIDE_URL).host }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    private fun buildService(): View {
         val c = column()
-        c.addView(heading("Privacy and data"))
-        c.addView(section("What this app never does"))
-        c.addView(label("No account, advertising, analytics or tracking. No identifiers that follow you. No cloud voices: directions are spoken only by a voice on this device."))
-        c.addView(section("What leaves this device, and when"))
-        c.addView(label("You are asked first. Saying no sends nothing."))
-        for (line in listOf(
-            "A postcode lookup sends only the area letters to ${Service.host}.",
-            "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
-            "A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.",
-            "A new route from where you are sends your current position and the destination.",
-            "Checking traffic downloads two shared files and sends nothing about your routes.",
-            "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
-            "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
-            "Every request shows ${Service.host} your IP address.",
-            "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
-            "A route or trip you save stays on this device until you delete it. The app leaves it out of device backups.",
-        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
-        c.addView(section("Data"))
-        for (line in listOf(
-            "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
-            "Town names and postcodes from GeoNames, CC BY 4.0.",
-            "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
-            "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
-            "Land outline from Natural Earth (public domain).",
-            "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
-            "App code is MIT licensed.",
-        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+        c.addView(if (landscape && shortHeight) label("Your service", 20f, bold = true).apply { isAccessibilityHeading = true } else heading("Your service"))
+        svcIntro = label("This app finds routes on a service that you run, or that someone you trust runs for you. Whoever runs it can see the routes you ask for, so the choice is yours.")
+        c.addView(svcIntro)
+        svcStatusView = live(label("", 16f))
+        c.addView(svcStatusView)
+
+        // Connected: facts, features, Test, Change, Forget, who sees, credits.
+        svcHave = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcFacts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcFeatures = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcHave.addView(svcFacts)
+        svcHave.addView(section("What it offers"))
+        svcHave.addView(svcFeatures)
+        svcTest = secondary("Test connection") { testService() }
+        svcHave.addView(svcTest, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
+        svcTestHint = label("", 14f, colour = "muted")
+        svcHave.addView(svcTestHint)
+        svcHave.addView(flush(plain("Change service") { v.svcChange = !v.svcChange; render() }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        svcHave.addView(flush(plain("Forget this service", "danger") { confirmForget() }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        svcChangeLede = label("", 16f).apply { setPadding(0, dp(8), 0, 0) }
+        c.addView(svcHave)
+
+        // Connect: Paste is the one filled button; the address and key sit behind a toggle.
+        svcConnect = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcConnect.addView(svcChangeLede)
+        svcConnect.addView(section("Connect"))
+        svcPaste = primary("Paste pairing link") { pasteLink() }
+        svcConnect.addView(svcPaste, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        svcConnect.addView(label("Copy the link from your service's setup, or open it with your phone's camera.", 14f, colour = "muted"))
+        svcToggle = flush(plain("Enter the address and key") { v.svcForm = !v.svcForm; render(); if (v.svcForm) svcAddressField.requestFocus() })
+        svcConnect.addView(svcToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        svcFormBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val addressLabel = label("Service address", bold = true)
+        svcAddressField = serviceField("https://nav.example.org/rendezvous/", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, EditorInfo.IME_ACTION_NEXT)
+        addressLabel.labelFor = View.generateViewId().also { svcAddressField.id = it }
+        svcAddressField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { v.svcAddress = s.toString(); if (v.svcError.isNotEmpty()) { v.svcError = ""; showKeyError() } }
+        })
+        svcAddressField.setOnEditorActionListener { _, _, _ -> svcKeyField.requestFocus(); true }
+        val keyLabel = label("Key", bold = true).apply { setPadding(0, dp(12), 0, dp(4)) }
+        svcKeyField = serviceField("", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, EditorInfo.IME_ACTION_DONE).apply {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            contentDescription = "Key"
+        }
+        keyLabel.labelFor = View.generateViewId().also { svcKeyField.id = it }
+        svcKeyField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { if (v.svcError.isNotEmpty()) { v.svcError = ""; showKeyError() } }
+        })
+        svcKeyField.setOnEditorActionListener { _, _, _ -> submitForm(); true }
+        svcShow = flush(plain("Show") { toggleKey() }).apply { contentDescription = "Show key" }
+        svcKeyError = live(label("", 14f, colour = "danger"))
+        svcConnectButton = secondary("Connect") { submitForm() }
+        svcFormBox.addView(addressLabel)
+        svcFormBox.addView(svcAddressField)
+        svcFormBox.addView(keyLabel)
+        val keyRow = LinearLayout(this).apply {
+            orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (bigText) Gravity.END else Gravity.CENTER_VERTICAL
+        }
+        if (bigText) {
+            keyRow.addView(svcKeyField, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            keyRow.addView(svcShow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        } else {
+            keyRow.addView(svcKeyField, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            keyRow.addView(svcShow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12) })
+        }
+        svcFormBox.addView(keyRow)
+        svcFormBox.addView(svcKeyError)
+        svcFormBox.addView(svcConnectButton, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        svcConnect.addView(svcFormBox)
+        c.addView(svcConnect)
+
+        // How to get one, only before there is one.
+        svcGuide = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcGuide.addView(section("No service yet?"))
+        listOf(
+            "Choose a computer that is always on: a home server, a Raspberry Pi 5 with an SSD, or a server you rent.",
+            "Give it a web address with HTTPS.",
+            "Install Docker and the Evenway service, then run its setup.",
+            "Setup shows a pairing link and a QR code. Open it on this phone.",
+        ).forEachIndexed { i, step ->
+            svcGuide.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(label("${i + 1}").apply { setPadding(0, dp(4), 0, dp(4)) }, LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(label(step), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            })
+        }
+        svcGuide.addView(label("A rented server or a domain name costs money. The guide names no company.", 14f, colour = "muted").apply { setPadding(0, dp(8), 0, dp(4)) })
+        guideHost()?.let { host ->
+            svcGuide.addView(flush(plain("Read the setup guide") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Config.GUIDE_URL))) }))
+            svcGuide.addView(label("Opens $host in your browser.", 14f, colour = "muted"))
+        }
+        c.addView(svcGuide)
+
+        // After the connect form, so Change service reads top to bottom: facts, then who sees, then credits.
+        svcSees = label("")
+        svcCredits = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "sees"
+            addView(section("Who sees your routes"))
+            addView(svcSees)
+            addView(svcCredits)
+        })
+        val back = ImageButton(this).apply {
+            val array = theme.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
+            setImageDrawable(array.getDrawable(0)?.mutate()?.also { it.setTint(col("ink")) })
+            array.recycle()
+            contentDescription = "Back"
+            background = null
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setOnClickListener { closeService() }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(insets[0], insets[1], insets[2], 0)
+            addView(back, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(8), dp(4), 0, 0) })
+            addView(scroll(c, 640).apply { isFocusableInTouchMode = false }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        }
+    }
+
+    /** A text field for the service screen. The key's [type] makes it a password; neither is saved into the instance state. */
+    private fun serviceField(hint: String, type: Int, action: Int) = EditText(this).apply {
+        this.hint = hint
+        setHintTextColor(col("muted"))
+        setTextColor(col("ink"))
+        inputType = type
+        imeOptions = action or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        minHeight = dp(52)
+        isSaveEnabled = false
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        decorate(this, false)
+        setOnFocusChangeListener { _, focused ->
+            decorate(this, v.svcError.isNotEmpty())
+            if (focused) post { requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height), false) }
+        }
+    }
+
+    private fun toggleKey() {
+        keyShown = !keyShown
+        val at = svcKeyField.selectionEnd
+        svcKeyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            (if (keyShown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        svcKeyField.setSelection(maxOf(0, at))
+        svcShow.text = if (keyShown) "Hide" else "Show"
+        svcShow.contentDescription = if (keyShown) "Hide key" else "Show key"
+    }
+
+    private fun showKeyError() {
+        svcKeyError.update(v.svcError)
+        svcKeyError.visibility = if (v.svcError.isEmpty()) View.GONE else View.VISIBLE
+        decorate(svcKeyField, v.svcError.isNotEmpty())
+        decorate(svcAddressField, v.svcError.isNotEmpty() && v.svcAddress.isNotEmpty())
+    }
+
+    private fun renderService() {
+        val on = Service.connected
+        svcIntro.visibility = if (on) View.GONE else View.VISIBLE
+        svcStatusView.update(v.svcStatus)
+        svcStatusView.visibility = if (v.svcStatus.isEmpty()) View.GONE else View.VISIBLE
+        svcHave.visibility = if (on) View.VISIBLE else View.GONE
+        svcConnect.visibility = if (!on || v.svcChange) View.VISIBLE else View.GONE
+        svcChangeLede.visibility = if (on) View.VISIBLE else View.GONE
+        svcChangeLede.update("Connecting to another service replaces ${Service.host}. Questions you answered for it are asked again.")
+        svcGuide.visibility = if (on) View.GONE else View.VISIBLE
+        svcFormBox.visibility = if (v.svcForm) View.VISIBLE else View.GONE
+        svcToggle.contentDescription = "Enter the address and key, " + if (v.svcForm) "expanded" else "collapsed"
+        if (svcAddressField.text.toString() != v.svcAddress) svcAddressField.setText(v.svcAddress)
+        showKeyError()
+        val busy = v.svcBusy
+        for (b in listOf(svcPaste, svcConnectButton, svcTest)) b.isEnabled = !busy
+        (svcSees.parent as View).visibility = if (on) View.VISIBLE else View.GONE
+        val stale = System.currentTimeMillis() / 60_000
+        val key = listOf(Service.base?.toString(), Service.info?.toString(), Service.checked, bigText, stale)
+        if (shownService == key) return
+        shownService = key
+        if (!on) return
+        val info = Service.info
+        val facts = mutableListOf("Address" to Service.base.toString())
+        info?.optString("name")?.takeIf { it.isNotEmpty() }?.let { facts += "Name" to it }
+        facts += "Key" to ServiceRules.ending(Service.key ?: "")
+        if (Service.checked > 0) facts += "Checked" to ServiceRules.checkedAt(Service.checked)
+        svcFacts.removeAllViews()
+        for ((name, value) in facts) {
+            svcFacts.addView(label(name, 14f, bold = true, colour = "muted").apply { setPadding(0, dp(12), 0, 0) })
+            svcFacts.addView(label(value, 16f).apply {
+                // A long address wraps at any character; "Ending 0000" holds together.
+                breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                if (name == "Address") hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
+            })
+        }
+        svcFeatures.removeAllViews()
+        if (info == null) {
+            svcFeatures.addView(label("Use Test connection to see what this service offers.", 14f, colour = "muted"))
+        } else {
+            val f = info.optJSONObject("features")
+            val rows = ServiceRules.featureRows(
+                info.optString("graph").ifEmpty { null }, f?.optString("postcodes")?.ifEmpty { null }, f?.optString("fullLists")?.ifEmpty { null },
+                f?.optString("trafficWales")?.ifEmpty { null }, f?.optString("trafficScotland")?.ifEmpty { null }, System.currentTimeMillis(),
+            )
+            for (row in rows) {
+                svcFeatures.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(6), 0, dp(6))
+                    addView(label(if (row.offered) "✓" else "–", 16f, bold = true, colour = if (row.offered) "accent" else "muted").apply { setPadding(0, dp(2), 0, 0) }, LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    addView(LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(label(row.name, 16f, colour = if (row.offered) "ink" else "muted").apply { setPadding(0, 0, 0, 0) })
+                        if (row.detail.isNotEmpty()) addView(label(row.detail, 14f, colour = "muted").apply { setPadding(0, 0, 0, 0) })
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    // One node for the row, saying whether it is offered in words.
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    contentDescription = row.name + (if (row.offered) ", offered" else ", not offered") + (if (row.detail.isNotEmpty()) ". " + row.detail else "")
+                    for (k in 0 until childCount) getChildAt(k).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                })
+            }
+        }
+        svcTestHint.update("Sends one request to ${Service.host}.")
+        svcSees.update("Whoever runs ${Service.host} sees the start and end of each route you find, your IP address and when you asked. Every device paired with this service uses the same key.")
+        svcCredits.removeAllViews()
+        val credits = (0 until (info?.optJSONArray("credits")?.length() ?: 0)).map { info!!.getJSONArray("credits").getString(it) } +
+            (info?.optString("version")?.takeIf { it.isNotEmpty() }?.let { listOf("Service software $it") } ?: emptyList())
+        if (credits.isNotEmpty()) {
+            svcCredits.addView(section("Credits from this service"))
+            for (line in credits) svcCredits.addView(label(line, 14f, colour = "muted"))
+        }
+    }
+
+    fun openService(paste: Boolean = false) {
+        v.view = "service"
+        v.svcStatus = ""
+        v.svcError = ""
+        render()
+        if (paste && !Service.connected) svcPaste.post { svcPaste.requestFocus() }
+    }
+
+    private fun closeService() {
+        v.view = if (v.hasRoutes) "routes" else "plan"
+        v.svcChange = false
+        render()
+    }
+
+    /** The pairing link on the clipboard, read on this tap only. */
+    private fun pasteLink() {
+        v.svcStatus = ""
+        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        receive(text, typed = false)
+    }
+
+    private fun submitForm() {
+        val key = svcKeyField.text.toString().trim()
+        val address = svcAddressField.text.toString().trim()
+        if (key.isEmpty() || !(ServiceRules.isKey(key) || Regex("^(https?|evenway):", RegexOption.IGNORE_CASE).containsMatchIn(key))) {
+            v.svcError = ServiceRules.text(Kind.KEY_SHAPE)
+            return render()
+        }
+        if (address.isEmpty() && ServiceRules.isKey(key) && !Service.connected) {
+            v.svcError = "Enter the service address too."
+            return render()
+        }
+        if (ServiceRules.isKey(key)) {
+            val base = if (address.isNotEmpty()) address else Service.base.toString()
+            val url = try { ServiceRules.normalise(base, Service.loopback) } catch (e: ServiceFailure) { v.svcError = e.message ?: ""; return render() }
+            return connectTo(url, key)
+        }
+        receive(key, typed = true)
+    }
+
+    /** Read pasted, typed or opened text as a pairing link, then ask before anything is sent. */
+    fun receive(text: String, typed: Boolean) {
+        val looks = Regex("^(https?|evenway):", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("^[A-Za-z0-9_=-]{32,}$").matches(text)
+        if (text.isEmpty() || (!typed && !looks)) {
+            v.svcStatus = "The clipboard has no pairing link. Copy it from your service's setup, or enter the address and key."
+            return render()
+        }
+        val link = try { parsed(NavCore.pairing(text, Service.loopback)) as JSONObject } catch (e: Exception) {
+            val words = e.message ?: ServiceRules.text(Kind.LINK)
+            if (typed) v.svcError = words else v.svcStatus = words
+            return render()
+        }
+        val key = link.getString("key")
+        val named = link.optString("service").ifEmpty { null }
+        val address = named ?: v.svcAddress.trim().ifEmpty { null } ?: Service.base?.toString()
+        if (address == null) {
+            v.svcForm = true
+            v.svcStatus = "This is only a key. Enter the service address with it."
+            return render()
+        }
+        val url = try { ServiceRules.normalise(address, Service.loopback) } catch (e: ServiceFailure) {
+            v.svcForm = true
+            v.svcError = e.message ?: ""
+            return render()
+        }
+        connectTo(url, key)
+    }
+
+    /** Ask, then read the service's information file with the new key. The old service stays until the new one answers. */
+    private fun connectTo(address: String, secret: String) {
+        val url = java.net.URL(address)
+        val host = ServiceRules.hostOf(url)
+        val old = if (Service.connected) Service.host else ""
+        v.svcError = ""
+        ask("connect", "$host|$old") {
+            v.svcBusy = true
+            v.svcStatus = "Connecting to $host…"
+            render()
+            Thread({
+                val outcome = runCatching { Service.readInfo(Service.fetch(url, secret, "info.json", limit = 16 * 1024, timeout = 15_000), host) }
+                v.main.post {
+                    v.svcBusy = false
+                    outcome.onSuccess { info ->
+                        Service.keep(url, secret, info, System.currentTimeMillis())
+                        v.dropServiceData()
+                        v.svcStatus = "Connected to $host."
+                        v.svcChange = false
+                        v.svcForm = false
+                        v.svcAddress = ""
+                        svcAddressField.setText("")
+                        svcKeyField.setText("")
+                        v.refreshSaved()
+                    }
+                    outcome.onFailure {
+                        v.svcStatus = if (it is ServiceFailure || it is Service.Offline) it.message ?: "Not connected." else "Not connected."
+                        if (it is ServiceFailure && it.kind == Kind.KEY) svcKeyField.setText("")
+                    }
+                    v.screen?.let { s -> s.render(); if (outcome.isSuccess) s.showListState() }
+                }
+            }, "connect").start()
+        }
+    }
+
+    private fun testService() {
+        if (!Service.connected || v.svcBusy) return
+        v.svcBusy = true
+        v.svcStatus = "Checking ${Service.host}…"
+        render()
+        Thread({
+            val outcome = runCatching { Service.readInfo(Service.request("info.json", limit = 16 * 1024, timeout = 15_000), Service.host) }
+            v.main.post {
+                v.svcBusy = false
+                // A failed test changes nothing that is stored.
+                outcome.onSuccess {
+                    val at = System.currentTimeMillis()
+                    Service.refresh(it, at)
+                    v.svcStatus = "Connected. Checked at ${clock(at)}."
+                }
+                outcome.onFailure { v.svcStatus = it.message ?: "Not connected." }
+                v.screen?.let { s -> s.render(); if (outcome.isSuccess) s.showListState() }
+            }
+        }, "test-service").start()
+    }
+
+    /** Remove the address and key after a plain confirmation, not a consent. */
+    private fun confirmForget() {
+        val host = Service.host
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Forget this service")
+            .setMessage("The address and key of $host are removed from this device. Your saved route stays. To find routes again, connect a service.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Forget") { _, _ -> forget() }
+            .show().also { d -> d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(col("danger")) }
+    }
+
+    private fun forget() {
+        Service.clear()
+        v.dropServiceData()
+        v.svcChange = false
+        v.svcStatus = v.saved?.let { "Service forgotten. Your saved ${if (it.trip) "trip" else "route"} stays on this device." } ?: "Service forgotten."
+        v.refreshSaved()
+        render()
+        showListState()
+    }
+
+    /** Nothing is sent and nothing is asked: the card moves under the status and says what to do. */
+    private fun noService() {
+        v.planStatus = "Finding routes needs your own service. Connect one below."
+        rememberCardMoved()
+        render()
+    }
+
+    private fun cardMoved() = getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("cardMoved", false)
+
+    private fun rememberCardMoved() {
+        getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("cardMoved", true).apply()
+    }
+
+    private lateinit var svcCard: LinearLayout
+    private lateinit var svcCardTitle: TextView
+    private lateinit var svcCardBody: TextView
+    private lateinit var svcCardGo: Button
+    private lateinit var svcNotNow: Button
+    private lateinit var svcTop: LinearLayout
+    private lateinit var svcFooter: LinearLayout
+    private lateinit var privacyLine: TextView
+    private var shownCard: Any? = null
+
+    private fun buildServiceCard() {
+        svcCardTitle = label("Connect your service", 16f, bold = true).apply { isAccessibilityHeading = true; setPadding(0, 0, 0, dp(4)) }
+        svcCardBody = label("", 16f)
+        svcCardGo = secondary("Connect") { openService(paste = true) }
+        svcNotNow = plain("Not now") { rememberCardMoved(); render() }
+        svcCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(8))
+            background = shape(this@MainActivity, "surface", "outline", 1, 12)
+            addView(svcCardTitle)
+            addView(svcCardBody)
+            addView(LinearLayout(context).apply {
+                orientation = if (bigText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(svcCardGo, if (bigText) LinearLayout.LayoutParams(MATCH, dp(48)) else LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+                addView(svcNotNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { if (!bigText) marginStart = dp(12) })
+            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        svcTop = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        svcFooter = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    }
+
+    /** The card heads the plan on a first run, sits in the footer after that, and asks to pair again when the key was refused. */
+    private fun renderServiceCard() {
+        val refused = Service.connected && Service.refused
+        val show = !Service.connected || refused
+        val top = show && !refused && !cardMoved() && v.saved == null && !v.savedLost
+        val short = landscape && shortHeight
+        val lead = "This app finds routes on a service you run, or one run by someone you trust."
+        val body = when {
+            refused -> "${Service.host} did not accept this device's key. If the key was changed, open the new pairing link."
+            short -> lead
+            else -> "$lead Search, the map and saved routes work without one."
+        }
+        val key = listOf(show, top, body, bigText)
+        if (shownCard == key) return
+        shownCard = key
+        (svcCard.parent as? ViewGroup)?.removeView(svcCard)
+        if (!show) return
+        svcCardTitle.update(if (refused) "Pair again with your service" else "Connect your service")
+        svcCardBody.update(body)
+        svcCardGo.update(if (refused) "Pair again" else "Connect")
+        svcNotNow.visibility = if (top) View.VISIBLE else View.GONE
+        (if (top) svcTop else svcFooter).addView(svcCard)
+    }
+
+    /** "{host}" when connected, "your service" otherwise: how the privacy text names the service. */
+    private fun svc() = if (Service.connected) Service.host else "your service"
+
+    /** The link a phone opens: handled once, then the intent is replaced so it cannot be read again. */
+    private fun handleLink(given: Intent?) {
+        val data = given?.data ?: return
+        if (data.scheme != "evenway" || data.host != "pair") return
+        setIntent(Intent())
+        val text = if (data.encodedFragment.isNullOrEmpty() && given.hasExtra("key"))
+            "evenway://pair#service=" + Uri.encode(given.getStringExtra("service") ?: "") + "&key=" + (given.getStringExtra("key") ?: "")
+        else data.toString()
+        v.view = "service"
+        v.svcStatus = ""
+        render()
+        receive(text, typed = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    // ---------- Privacy and data ----------
+    private lateinit var privacyBody: LinearLayout
+
+    private fun buildPrivacy(): View {
+        privacyBody = column()
+        fillPrivacy()
+        val c = privacyBody
         val back = ImageButton(this).apply {
             val array = theme.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
             setImageDrawable(array.getDrawable(0)?.mutate()?.also { it.setTint(col("ink")) })
@@ -1812,7 +2302,46 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The privacy text, naming the connected service or "your service". Drawn again each time it is opened. */
+    private fun fillPrivacy() {
+        val c = privacyBody
+        val svc = svc()
+        c.removeAllViews()
+        c.addView(heading("Privacy and data"))
+        c.addView(section("What this app never does"))
+        c.addView(label("No account, advertising, analytics or tracking. No identifiers that follow you. No cloud voices: directions are spoken only by a voice on this device."))
+        c.addView(section("What leaves this device, and when"))
+        c.addView(label("You are asked first. Saying no sends nothing."))
+        for (line in listOf(
+            "A postcode lookup sends only the area letters to $svc.",
+            "Finding routes sends your start and destination to $svc. If you set the start with Use my location, that start is your position.",
+            "A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.",
+            "A new route from where you are sends your current position and the destination.",
+            "Checking traffic downloads two shared files and sends nothing about your routes.",
+            "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
+            "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
+            "Every request carries your service key and shows $svc your IP address. Whoever runs it can see each request.",
+            "Your service key is sent only to your service, with every request. It is not a device ID: every device paired with the service uses the same key.",
+            "This app sends nothing to its makers. They run no service for it.",
+            "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
+            "A route or trip you save stays on this device until you delete it. The app leaves it out of device backups.",
+            "The service address and key stay on this device until you forget the service, and are left out of device backups.",
+        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+        c.addView(section("Data"))
+        for (line in listOf(
+            "Road routes are calculated by your service, with Valhalla, from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
+            "Your service lists its own data and dates under Your service.",
+            "Town names and postcodes from GeoNames, CC BY 4.0.",
+            "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
+            "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
+            "Land outline from Natural Earth (public domain).",
+            "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
+            "App code is MIT licensed.",
+        )) c.addView(label("•  $line").apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+    }
+
     private fun openPrivacy() {
+        fillPrivacy()
         v.view = "privacy"
         render()
     }
@@ -1856,16 +2385,25 @@ class MainActivity : Activity() {
         find.update(if (v.finding) "Finding routes…" else "Find routes")
         status.update(v.planStatus)
         routesStatus.update(v.routesStatus)
+        renderServiceCard()
+        privacyLine.update(
+            if (Service.connected) "Routes and other online features come from your service, ${Service.host}, only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking."
+            else "No service is connected, so nothing is sent. No account, ads, analytics or tracking.",
+        )
+        privacyLine.contentDescription = privacyLine.text
         val screen = when {
             v.view == "guide" && v.session != null -> "guide"
             v.view == "routes" && v.hasRoutes -> "routes"
             v.view == "privacy" -> "privacy"
+            v.view == "service" -> "service"
             else -> "plan"
         }
         planView.visibility = if (screen == "plan") View.VISIBLE else View.GONE
         routesView.visibility = if (screen == "routes") View.VISIBLE else View.GONE
         guideView.visibility = if (screen == "guide") View.VISIBLE else View.GONE
         privacyView.visibility = if (screen == "privacy") View.VISIBLE else View.GONE
+        serviceView.visibility = if (screen == "service") View.VISIBLE else View.GONE
+        if (screen == "service") renderService()
         statusIcons(screen != "guide")
         if (screen == "routes") renderRoutes()
         renderSavedCard()
@@ -1894,6 +2432,10 @@ class MainActivity : Activity() {
 
     fun confirmDeleteFromGallery() = confirmDelete()
 
+    fun confirmForgetFromGallery() = confirmForget()
+
+    fun openPrivacyFromGallery() = openPrivacy()
+
     /** The final walk's consent on the leg open, and Save on the trip, as the buttons would open them. */
     fun finalWalkFromGallery() = checkWalk(NavCore.Stage.WALK)
 
@@ -1910,7 +2452,7 @@ class MainActivity : Activity() {
         "postcode" -> Disclosure(
             "Look up postcode area $arg",
             "Your full postcode is matched on this device, from a list for its area.",
-            listOf("Sent to" to Service.host, "What is sent" to "Only the area letters, $arg.", "The server sees" to "Your IP address and the area."),
+            listOf("Sent to" to Service.host, "What is sent" to "Only the area letters, $arg.", "Whoever runs this service sees" to "Your IP address and the area."),
             "Look up",
         )
         "location" -> Disclosure(
@@ -1929,7 +2471,7 @@ class MainActivity : Activity() {
             listOf(
                 "Sent to" to Service.host,
                 "What is sent" to "Your start and destination, how you travel and any roads to avoid. Nothing else.",
-                "The server sees" to "Your IP address and these two points. Repeated requests can reveal your movement.",
+                "Whoever runs this service sees" to "Your IP address and these two points. Repeated requests can reveal your movement.",
                 "On this device" to "Comparing the routes.",
             ),
             "Find routes",
@@ -1941,7 +2483,7 @@ class MainActivity : Activity() {
             listOf(
                 "Sent to" to Service.host,
                 "What is sent" to "$arg requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else.",
-                "The server sees" to "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.",
+                "Whoever runs this service sees" to "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.",
                 "On this device" to "Your stay times, and putting the legs together into one trip.",
                 "If you cancel" to "Legs already requested have been sent. The rest are not.",
             ),
@@ -1966,28 +2508,52 @@ class MainActivity : Activity() {
             listOf(
                 "Sent to" to Service.host,
                 "What is sent" to if (arg == "staged") "Your current position and where this part of the journey ends." else "Your current position and the destination.",
-                "The server sees" to "Your IP address and where you are now.",
+                "Whoever runs this service sees" to "Your IP address and where you are now.",
             ),
             "Find new route",
         )
-        "traffic" -> Disclosure(
-            "Check traffic reports",
-            "Two shared files, the same for everyone.",
-            listOf(
-                "Sent to" to Service.host,
-                "What is sent" to "Nothing about your routes.",
-                "The server sees" to "Your IP address.",
-                "On this device" to "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.",
-            ),
-            "Check reports",
-        )
+        "traffic" -> {
+            val wales = trafficSources().any { it.core == NavCore.TrafficSource.WALES }
+            val scotland = trafficSources().any { it.core == NavCore.TrafficSource.SCOTLAND }
+            Disclosure(
+                "Check traffic reports",
+                if (wales && scotland) "Two shared files, the same for everyone." else "One shared file, the same for everyone.",
+                listOf(
+                    "Sent to" to Service.host,
+                    "What is sent" to "Nothing about your routes.",
+                    "Whoever runs this service sees" to "Your IP address.",
+                    "On this device" to when {
+                        wales && scotland -> "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end."
+                        wales -> "Matching reports to your routes. Welsh reports expire after 20 minutes."
+                        else -> "Matching reports to your routes. Each Scottish entry expires when its works end."
+                    },
+                ),
+                "Check reports",
+            )
+        }
+        // [arg] is "{new host}|{old host}", the old one empty when no service is set.
+        "connect" -> {
+            val host = arg!!.substringBefore("|")
+            val old = arg.substringAfter("|", "")
+            Disclosure(
+                "Connect to $host",
+                "Routes you find will be calculated by this service.",
+                listOf(
+                    "Sent to" to host,
+                    "What is sent now" to "One request with your service key, to read what the service offers.",
+                    "Whoever runs this service sees" to "Your IP address now. Later, the points of each route you ask for, and when. Choose a service you run, or one run by someone you trust.",
+                    "On this device" to "The address and key, until you forget the service. The key is not shown again in full.",
+                ) + (if (old.isNotEmpty()) listOf("Replaces" to "Your current service, $old. Questions you answered for it are asked again.") else emptyList()),
+                "Connect",
+            )
+        }
         "lists" -> Disclosure(
             "Download the full place lists",
             "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
             listOf(
                 "Sent to" to Service.host,
                 "What is sent" to "Nothing about your search. Two shared files, the same for everyone, 16 MB in all.",
-                "The server sees" to "Your IP address.",
+                "Whoever runs this service sees" to "Your IP address.",
                 "On this device" to "The lists are kept in memory while the app runs, and never saved.",
             ),
             "Download",
@@ -2007,7 +2573,7 @@ class MainActivity : Activity() {
                 listOf(
                     "Sent to" to Service.host,
                     "What is sent" to if (first) "Your start and where the road route begins, nothing else." else "Where the road route ends and ${if (stopAt != null) "stop $stopAt" else "your destination"}, nothing else.",
-                    "The server sees" to "Your IP address and these two points.",
+                    "Whoever runs this service sees" to "Your IP address and these two points.",
                     "Then" to "A walk that reaches both points is added to this ${if (leg) "leg" else "route"}. Check parking and access.",
                 ),
                 "Check walk",
@@ -2064,7 +2630,7 @@ class MainActivity : Activity() {
      * new route is asked about every time, so its answer is never kept.
      */
     private fun ask(kind: String, arg: String? = null, then: () -> Unit) {
-        val key = if (kind == "postcode") "$kind:$arg" else kind
+        val key = ServiceRules.consentKey(Service.host, kind, if (kind == "postcode") arg else null)
         val everyTime = kind in EVERY_TIME
         if (!everyTime && key in v.allowed) return then()
         showConsent(kind, arg, yes = {
@@ -2088,11 +2654,12 @@ class MainActivity : Activity() {
     private fun refused(kind: String) {
         when (kind) {
             "postcode" -> v.planStatus = "Postcode not looked up. Try a place, a street or coordinates."
-            "route", "stops" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
+            "route", "stops" -> v.planStatus = "No request sent. Routes need a connection to ${svc()}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
             "firstWalk", "walk" -> v.routesStatus = "No request sent."
             "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
             "lists" -> v.planStatus = "Full lists not downloaded. The built-in lists stay in use."
+            "connect" -> v.svcStatus = "Not connected. Nothing was sent."
         }
         render()
     }
@@ -2212,7 +2779,8 @@ class MainActivity : Activity() {
     /** The saved route on Plan: under the heading, saying it works offline, when offline; else below the status line. */
     private fun renderSavedCard() {
         val saved = v.saved
-        val key = Triple(saved?.savedAt, saved?.name, v.savedLost) to (v.offline && saved != null)
+        val atTop = (v.offline || !Service.connected) && saved != null
+        val key = Triple(saved?.savedAt, saved?.name, v.savedLost) to (atTop to Service.connected)
         if (shownSaved == key) return
         shownSaved = key
         savedBox.removeAllViews()
@@ -2222,7 +2790,7 @@ class MainActivity : Activity() {
             return
         }
         savedBox.visibility = View.VISIBLE
-        if (v.offline && saved != null) planA.addView(savedBox, 1) else planB.addView(savedBox, planB.indexOfChild(status) + 1)
+        if (atTop) planA.addView(savedBox, 1) else planB.addView(savedBox, planB.indexOfChild(status) + 1)
         if (saved == null) {
             savedBox.addView(label("The saved route could not be read and was removed.", 14f, colour = "muted").apply { setPadding(0, dp(12), 0, dp(4)) })
             return
@@ -2238,6 +2806,7 @@ class MainActivity : Activity() {
             // Offline at launch the card is at the top, and says so itself: the status line under
             // Find routes is below the fold on a phone once the plan has its stops row.
             if (v.offline) addView(label("You are offline. Your saved $noun works; a new route needs a connection.", 14f).apply { setPadding(0, dp(8), 0, 0) })
+            else if (!Service.connected) addView(label("No service is connected. Your saved $noun works; a new $noun needs a service.", 14f).apply { setPadding(0, dp(8), 0, 0) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2450,7 +3019,10 @@ class MainActivity : Activity() {
         if (q.length < 2) return
         val area = parsed(NavCore.postcodeArea(q)) as? String
         if (area != null) {
-            list.addView(matchRow("Look up postcode ${q.uppercase(Locale.UK)}", "Asks first. Sends only $area.") { lookUpPostcode(which, area, q) })
+            // A hint, not a button, when there is no service or it does not look postcodes up.
+            if (!Service.connected) list.addView(muted("Postcodes are looked up on your service, and none is connected. Try a place, a street or coordinates."))
+            else if (!Service.offered("postcodes")) list.addView(muted("Your service does not look up postcodes. Try a place, a street or coordinates."))
+            else list.addView(matchRow("Look up postcode ${q.uppercase(Locale.UK)}", "Asks first. Sends only $area.") { lookUpPostcode(which, area, q) })
             return
         }
         val assets = assets
@@ -2472,7 +3044,8 @@ class MainActivity : Activity() {
         outcome.onSuccess { text ->
             val hits = parsed(text) as JSONArray
             val ready = v.fullLists == "ready"
-            if (hits.length() == 0) list.addView(muted((if (ready) "Not in the full lists." else "Not in the built-in lists.") + " Try a town, a postcode or coordinates."))
+            val postcodes = Service.offered("postcodes")
+            if (hits.length() == 0) list.addView(muted((if (ready) "Not in the full lists." else "Not in the built-in lists.") + if (postcodes) " Try a town, a postcode or coordinates." else " Try a town or coordinates."))
             var local = false
             var coordinates = false
             for (i in 0 until hits.length()) {
@@ -2486,7 +3059,7 @@ class MainActivity : Activity() {
             }
             if (local) list.addView(muted("Places © OpenStreetMap contributors"))
             // Coordinates need no list, so the offer stays away from them.
-            if (!coordinates) when (v.fullLists) {
+            if (!coordinates && (Service.offered("fullLists") || v.fullLists == "loading" || v.fullLists == "ready")) when (v.fullLists) {
                 "loading" -> list.addView(muted("Downloading the full lists…"))
                 "ready" -> Unit
                 else -> {
@@ -2605,6 +3178,7 @@ class MainActivity : Activity() {
     }
 
     private fun findRoutes() {
+        if (!Service.connected) return noService()
         if (v.stops.isNotEmpty()) return findTrip()
         points() ?: return
         ask("route") {
@@ -2670,6 +3244,7 @@ class MainActivity : Activity() {
     private fun handleBack(): Boolean = when {
         v.view == "guide" && v.session != null -> { stop(); true }
         v.view == "privacy" -> { closePrivacy(); true }
+        v.view == "service" -> { closeService(); true }
         v.view == "routes" && v.hasRoutes -> { back(); true }
         else -> false
     }
@@ -2682,6 +3257,6 @@ class MainActivity : Activity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         /** Disclosures asked about every time, whose answer is never kept. */
-        val EVERY_TIME = setOf("reroute", "save", "save-trip", "firstWalk", "walk", "stops")
+        val EVERY_TIME = setOf("reroute", "save", "save-trip", "firstWalk", "walk", "stops", "connect", "forgetService")
     }
 }

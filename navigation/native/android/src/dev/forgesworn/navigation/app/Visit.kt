@@ -74,6 +74,21 @@ class Traffic(val held: Map<ReportSource, Held>) {
 
 /** What the traffic note says before anything is checked. */
 const val TRAFFIC_NOTE = "Optional. Official reports for Wales and road works in Scotland."
+const val TRAFFIC_NOTE_WALES = "Optional. Official reports for Wales."
+const val TRAFFIC_NOTE_SCOTLAND = "Optional. Road works in Scotland."
+
+/** The traffic sources this service offers. */
+fun trafficSources() = reportSources.filter { Service.offered(if (it.core == NavCore.TrafficSource.WALES) "trafficWales" else "trafficScotland") }
+
+/** The hint under the traffic button, by what the service offers. */
+fun trafficHint(): String {
+    val both = trafficSources().map { it.core }
+    return when {
+        NavCore.TrafficSource.WALES in both && NavCore.TrafficSource.SCOTLAND !in both -> TRAFFIC_NOTE_WALES
+        NavCore.TrafficSource.SCOTLAND in both && NavCore.TrafficSource.WALES !in both -> TRAFFIC_NOTE_SCOTLAND
+        else -> TRAFFIC_NOTE
+    }
+}
 
 /**
  * What one visit holds, for the life of the process only, and the guidance
@@ -107,6 +122,13 @@ object Visit {
     var summary = JSONArray()
     var selected = 0
     var view = "plan"
+    /** Your service screen: what it says, whether its form is open, whether Change service shows Connect, and the address typed. The key is never kept here. */
+    var svcStatus = ""
+    var svcForm = false
+    var svcChange = false
+    var svcAddress = ""
+    var svcBusy = false
+    var svcError = ""
     /** The stops between the start and the destination, in travel order. */
     val stops = mutableListOf<Stop>()
     private var stopSeq = 0
@@ -371,7 +393,11 @@ object Visit {
                 finding = false
                 outcome.onSuccess { openPlan(it, name) }
                 outcome.onFailure {
-                    planStatus = if (it is Service.Offline) "${it.message} Finding a route needs a connection." else "No route: ${reason(it)}"
+                    planStatus = when {
+                        it is Service.Offline -> "${it.message} Finding a route needs a connection."
+                        it is ServiceFailure && it.kind != Kind.REFUSED -> it.message ?: ""
+                        else -> "No route: ${reason(it)}"
+                    }
                 }
                 render()
             }
@@ -448,6 +474,7 @@ object Visit {
                         if (run.abort.cancelled) break
                         message = when {
                             e is Service.Offline -> tripStatus(if (offline) "offline" else "lost", leg, n, run.sent, Service.host)
+                            e is ServiceFailure && e.kind != Kind.REFUSED -> tripStatus("service", leg, n, run.sent, Service.host, e.message ?: "No answer")
                             else -> tripStatus("noRoute", leg, n, run.sent, Service.host, e.message ?: "No answer")
                         }
                         break
@@ -601,6 +628,7 @@ object Visit {
                 if (plan !== made) return@post
                 outcome.mapCatching { tookWalk(made, index, stage, it) }.onFailure {
                     routesStatus = if (it is Service.Offline) "${it.message} Checking a walk needs a connection."
+                    else if (it is ServiceFailure && it.kind != Kind.REFUSED) it.message ?: ""
                     else "Could not confirm a walking connection. Check access across the ${distance(gap)} gap."
                 }
                 render()
@@ -659,9 +687,22 @@ object Visit {
         view = "plan"
     }
 
+    /** Forget what was answered, downloaded or matched for a service that has gone or changed. */
+    fun dropServiceData() {
+        allowed.clear()
+        if (fullLists != "idle") {
+            val old = places
+            places = null
+            fullLists = "idle"
+            fullListsError = ""
+            lookup.execute { synchronized(Visit) { old?.close() } }
+        }
+        if (plan != null || trip != null) clearTraffic()
+    }
+
     // ---------- Traffic reports ----------
     /** Forget the reports and anything still on its way. Called before the plan they were matched to is closed. */
-    fun clearTraffic(note: String = TRAFFIC_NOTE) {
+    fun clearTraffic(note: String = trafficHint()) {
         trafficRound++
         main.removeCallbacks(rejudge)
         traffic = null
@@ -689,12 +730,13 @@ object Visit {
         trafficNote = "Checking…"
         trafficRev++
         work.execute {
-            val got = reportSources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
+            val sources = trafficSources()
+        val got = sources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
             main.post {
                 // Answers for routes that have gone, or a newer check, are dropped.
                 if (round != trafficRound || (trip ?: plan) !== asked) return@post
                 val held = LinkedHashMap<ReportSource, Held>()
-                reportSources.forEachIndexed { i, source ->
+                sources.forEachIndexed { i, source ->
                     held[source] = got[i].fold({ Held(bytes = it) }, { Held(error = source.label + " unavailable: " + (it.message ?: "no answer")) })
                 }
                 traffic = Traffic(held)
@@ -925,6 +967,7 @@ object Visit {
     private fun refusedReroute(e: Throwable) = show(
         when {
             e is Service.Offline -> "${e.message} Head back to the route; a new one needs a connection."
+            e is ServiceFailure && e.kind != Kind.REFUSED -> e.message ?: ""
             reason(e) == "No suitable replacement" -> "No new route that keeps to this journey. Head back to the route."
             else -> "No new route: ${reason(e)}"
         },
