@@ -239,7 +239,6 @@ object Visit {
         saved = Saved.read(app)
         savedLost = saved == null && Saved.exists(app)
         if (savedLost) Saved.forget(app)
-        if (saved != null && offline && planStatus.isEmpty()) planStatus = "You are offline. Your saved route works; a new route needs a connection."
     }
 
     /** Open the saved route in saved mode; false when it is gone or no longer reads. */

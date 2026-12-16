@@ -2209,7 +2209,7 @@ class MainActivity : Activity() {
         dialog = shown
     }
 
-    /** The saved route on Plan: under the heading when offline, else below the status line. */
+    /** The saved route on Plan: under the heading, saying it works offline, when offline; else below the status line. */
     private fun renderSavedCard() {
         val saved = v.saved
         val key = Triple(saved?.savedAt, saved?.name, v.savedLost) to (v.offline && saved != null)
@@ -2235,6 +2235,9 @@ class MainActivity : Activity() {
             background = shape(this@MainActivity, "surface", "outline", 1, 12)
             addView(label(saved.name, 16f, bold = true))
             addView(label(modeNames[saved.mode] + (if (saved.trip) " · ${saved.stops} " + (if (saved.stops == 1) "stop" else "stops") else "") + " · saved " + savedDate(saved.savedAt), 14f, colour = "muted"))
+            // Offline at launch the card is at the top, and says so itself: the status line under
+            // Find routes is below the fold on a phone once the plan has its stops row.
+            if (v.offline) addView(label("You are offline. Your saved $noun works; a new route needs a connection.", 14f).apply { setPadding(0, dp(8), 0, 0) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL

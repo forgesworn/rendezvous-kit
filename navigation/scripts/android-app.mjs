@@ -1033,12 +1033,10 @@ try {
   const offlineCalls = calls.length
   await adb('shell', 'am', 'force-stop', PACKAGE)
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
-  await waitFor(withText('Find routes'), 'the plan screen after a cold start')
-  // The line sits under Find routes, which the "Add a stop" row moves below the fold on a
-  // phone: scroll to it, then back to the top for the saved card.
-  await scrolled(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line, from the device\'s own connection record')
-  for (let i = 0; i < 4; i++) await adb('shell', 'input', 'swipe', '540', '700', '540', '1500', '300')
-  await scrolled(withText('Saved route'), 'the saved route card')
+  await waitFor(withText('Where to?'), 'the plan screen after a cold start')
+  // The saved card is at the top and carries the offline line, on screen without scrolling.
+  await waitFor(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line in the saved card, from the device\'s own connection record')
+  await waitFor(withText('Saved route'), 'the saved route card')
   await scrolled(containing(`${dest}`), 'the saved route name')
   await scrolled((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open')
   await shot('7-plan-saved')
@@ -1112,7 +1110,7 @@ try {
   const restart = async () => {
     await adb('shell', 'am', 'force-stop', PACKAGE)
     await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
-    await waitFor(withText('Find routes'), 'the plan screen in a new visit')
+    await waitFor(withText('Where to?'), 'the plan screen in a new visit')
   }
   // The emulator's keyboard now and then adds a stray letter to typed text, so what lands in the
   // field is read back, and cleared and typed again when it differs.
