@@ -11,6 +11,7 @@
 		0E3523BA1BFC9AE841409B77 /* land.json in Resources */ = {isa = PBXBuildFile; fileRef = CF1D5C79E0A6FE27E89629C2 /* land.json */; };
 		1604F007CF71912B69E632EE /* NavCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF710483FE51A57EC50E71AE /* NavCore.swift */; };
 		3BA9E94DFB5F596CDD6A7F4C /* landmarks.json.gz in Resources */ = {isa = PBXBuildFile; fileRef = 0485057D4E4EB536CF0A7A99 /* landmarks.json.gz */; };
+		53B3520318DD79CCCB52F7B9 /* ServiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D753BD7B0DB1A8135705B92 /* ServiceController.swift */; };
 		621D0FD881A621187155A929 /* GalleryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E29892487762285119C1734 /* GalleryTests.swift */; };
 		74B8A9609F29EBC22BA2EF71 /* cities.json.gz in Resources */ = {isa = PBXBuildFile; fileRef = E54969FCFB6F715B14EA02EB /* cities.json.gz */; };
 		80A8D11E02FBC3616772C611 /* Gallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28720FAF1793B18238944899 /* Gallery.swift */; };
@@ -49,6 +50,7 @@
 		20DCC9656895B188699F4777 /* centres.bin.gz */ = {isa = PBXFileReference; lastKnownFileType = archive.gzip; name = centres.bin.gz; path = ../../../docs/map/centres.bin.gz; sourceTree = "<group>"; };
 		28720FAF1793B18238944899 /* Gallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Gallery.swift; sourceTree = "<group>"; };
 		33E228999F96C6E5DDCF5E9B /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
+		4D753BD7B0DB1A8135705B92 /* ServiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceController.swift; sourceTree = "<group>"; };
 		64946A7192261BFF6945654C /* ServiceFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceFlowTests.swift; sourceTree = "<group>"; };
 		6608A62A82A616F06A5F30A9 /* Glyphs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glyphs.swift; sourceTree = "<group>"; };
 		666E37356736AA0A048BEB18 /* Trip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trip.swift; sourceTree = "<group>"; };
@@ -132,6 +134,7 @@
 				16B91E87CDDD074F34FB4C25 /* Reports.swift */,
 				6DA9912F23D65EB07F82A58B /* Saved.swift */,
 				33E228999F96C6E5DDCF5E9B /* Screens.swift */,
+				4D753BD7B0DB1A8135705B92 /* ServiceController.swift */,
 				B6BE43DC58F139B5BB015254 /* ServiceRules.swift */,
 				666E37356736AA0A048BEB18 /* Trip.swift */,
 				0DEF1A819A6A7E8D1EEA124B /* Widgets.swift */,
@@ -274,6 +277,7 @@
 				E4B13B5A45200EFAFB4408D8 /* Reports.swift in Sources */,
 				81FEA1E1F251A92282CD127C /* Saved.swift in Sources */,
 				D8DA1C645DE0ED7137BA576A /* Screens.swift in Sources */,
+				53B3520318DD79CCCB52F7B9 /* ServiceController.swift in Sources */,
 				B9E801253F8E19F5A3171C10 /* ServiceRules.swift in Sources */,
 				C0EE11AAE621B5084CCA5107 /* Trip.swift in Sources */,
 				F09875F9443AF99EC5F2CF4A /* Widgets.swift in Sources */,

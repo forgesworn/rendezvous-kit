@@ -94,6 +94,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private let statusLine = status()
     /// What the footer says about who is sent what, by whether a service is connected.
     private let privacyNote = label("", style: .footnote, quiet: true)
+    private var yourService: UIButton!
     private var pending: [UITextField: DispatchWorkItem] = [:]
     /// Bumped whenever a field is typed in or set, so a late answer cannot overwrite a newer choice.
     private var edits: [UITextField: Int] = [:]
@@ -222,6 +223,9 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         cancelFind.isHidden = true
         b.addArrangedSubview(find); b.addArrangedSubview(cancelFind); b.addArrangedSubview(statusLine); b.addArrangedSubview(note)
         renderSaved()
+        yourService = plainButton("Your service", flush: true) { [unowned self] in openService() }
+        yourService.accessibilityIdentifier = "your-service"
+        b.addArrangedSubview(yourService)
         b.addArrangedSubview(plainButton("Privacy and data", flush: true) { [unowned self] in navigationController?.pushViewController(PrivacyController(), animated: true) })
         outer.axis = .vertical
         outer.spacing = 24
@@ -279,6 +283,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
 
     /// The footer's privacy line follows the service: the host when connected, else nothing is sent.
     func renderService() {
+        yourService?.accessibilityLabel = Service.connected ? "Your service, \(Service.host)" : "Your service, not connected"
         privacyNote.text = Service.connected
             ? "Routes and other online features come from your service, \(Service.host), only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking."
             : "No service is connected, so nothing is sent. No account, ads, analytics or tracking."
@@ -287,6 +292,17 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         renderService()
+    }
+
+    /// Your service, pushed over whatever is open. `paste` puts the paste control first, as the card's Connect does.
+    @discardableResult
+    func openService(paste: Bool = false, animated: Bool = true) -> ServiceController? {
+        guard let navigation = navigationController else { return nil }
+        if let open = navigation.topViewController as? ServiceController { return open }
+        let screen = ServiceController(trip)
+        navigation.pushViewController(screen, animated: animated)
+        if paste && !Service.connected { DispatchQueue.main.async { screen.focusPaste() } }
+        return screen
     }
 
     deinit {
