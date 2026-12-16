@@ -1,6 +1,6 @@
 // The only cache managed here is this project's explicit offline installation.
 const prefix='rendezvous-shell:'
-const name=prefix+'e8f1e6e9ca4245698d'
+const name=prefix+'6add872b8e676885bc'
 const files=[
   "along-search.js",
   "along.css",
