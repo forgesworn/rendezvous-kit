@@ -364,15 +364,19 @@ tripSavedSummary({ ...itinerary, version: 3 })
 tripSavedSummary('')
 const noFerry = JSON.stringify({ version: 2, index: 0, stays: [15], parts: itinerary.parts.slice(0, 2) })
 tripSavedSummary(noFerry)
-JSON.parse(noFerry).parts.forEach((part, i) => {
-  for (const stage of ['firstWalk', 'road', 'walk']) {
-    if (stage !== 'road' && !part[stage]) continue
-    const name = 'after' + i + '-' + stage
-    guideOpenPart(name, noFerry, i, stage)
-    guideInfo(name)
-    free('guide_free', name, x.nav_guide_free)
-  }
-})
+const afterStages = (saved, prefix) =>
+  JSON.parse(saved).parts.forEach((part, i) => {
+    for (const stage of ['firstWalk', 'road', 'walk']) {
+      if (stage !== 'road' && !part[stage]) continue
+      const name = prefix + i + '-' + stage
+      guideOpenPart(name, saved, i, stage)
+      guideInfo(name)
+      free('guide_free', name, x.nav_guide_free)
+    }
+  })
+afterStages(noFerry, 'after')
+// The ferry first: hidden on its road, shown once it is behind.
+afterStages(JSON.stringify({ version: 2, index: 0, stays: [5], parts: [itinerary.parts[2], itinerary.parts[0]] }), 'ferry-first')
 assert.equal(handles.size, 0, 'Every handle is released: ' + [...handles.keys()])
 
 const text = lines.join('\n') + '\n'

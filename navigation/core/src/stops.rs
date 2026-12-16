@@ -318,8 +318,10 @@ pub struct Place {
     pub end_gap: Option<u32>,
     /// From the end of each stage of this part to the end of the trip, in
     /// whole minutes (arrival.js arrivalPlan with nothing left of the
-    /// current stage), or none when any part crosses by ferry.
-    pub after: Option<[f64; 3]>,
+    /// current stage). None while a ferry lies ahead, as the arrival board
+    /// has it: in any later part, or, during the first walk or the road, in
+    /// this part's road.
+    pub after: [Option<f64>; 3],
 }
 
 impl Place {
@@ -327,12 +329,16 @@ impl Place {
         let next = itinerary.parts.get(part + 1).map(|t| (itinerary.names[part + 1].clone(), t.stages()[0]));
         let timings: Vec<Timing> = itinerary.parts.iter().map(Timing::of).collect();
         let fits = |n: f64| (0. ..=u32::MAX as f64).contains(&n);
-        let after = (!timings.iter().any(|t| t.ferry) && timings.iter().all(|t| fits(t.total()))).then(|| {
-            let later = itinerary.stays[part..].iter().map(|s| f64::from(*s)).sum::<f64>()
-                + timings[part + 1..].iter().map(Timing::total).sum::<f64>();
-            let this = &timings[part];
-            [this.road + this.last + later, this.last + later, later]
-        });
+        let fit = timings.iter().all(|t| fits(t.total()));
+        let later = itinerary.stays[part..].iter().map(|s| f64::from(*s)).sum::<f64>()
+            + timings[part + 1..].iter().map(Timing::total).sum::<f64>();
+        let this = &timings[part];
+        let clear = fit && !timings[part + 1..].iter().any(|t| t.ferry);
+        let after = [
+            (clear && !this.ferry).then_some(this.road + this.last + later),
+            (clear && !this.ferry).then_some(this.last + later),
+            clear.then_some(later),
+        ];
         Place {
             part,
             parts: itinerary.parts.len(),
@@ -356,7 +362,7 @@ impl Place {
             Stage::Road => 1,
             Stage::Walk => 2,
         };
-        fields.push(("afterMinutes", self.after.map(|after| Value::Num(after[at]))));
+        fields.push(("afterMinutes", self.after[at].map(Value::Num)));
         let Some((name, first)) = &self.next else { return };
         if trip.stages().last() != Some(&stage) {
             return;

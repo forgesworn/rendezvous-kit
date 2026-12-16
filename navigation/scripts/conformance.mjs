@@ -1104,6 +1104,8 @@ const stageKeys = (journey) => [journey.firstWalk && 'firstWalk', 'road', journe
 const stagePath = (journey, stage) => (stage === 'road' ? journey : journey[stage]).path
 let partStages = 0,
   afterChecks = 0,
+  afterFerry = 0,
+  afterHidden = 0,
   stops = 0,
   stopReroutes = 0
 for (const { record, names, stays } of built) {
@@ -1116,11 +1118,15 @@ for (const { record, names, stays } of built) {
       const info = g.info()
       const expected = { ...single.info(), part: i, parts: count }
       single.free()
-      // The minutes after this stage to the trip's end, as arrivalPlan gives
-      // them with nothing left of the stage; none when any part has a ferry.
-      const anyFerry = record.parts.some((p) => p.steps.some((s) => s.ferry))
-      expected.afterMinutes = anyFerry ? undefined : arrivalPlan(record.parts, stays, i)(0, stage, 0).finish / 60000
-      if (!anyFerry) afterChecks++
+      // The minutes after this stage to the trip's end, as the arrival board
+      // gives them with nothing left of the stage, passing the stage's own
+      // ferry flag as docs/journey.js does; none while a ferry lies ahead.
+      const stageFerry = (stage === 'road' ? journey : journey[stage]).steps.some((s) => s.ferry === true)
+      const board = arrivalPlan(record.parts, stays, i)(0, stage, 0, { ferry: stageFerry })
+      expected.afterMinutes = board ? board.finish / 60000 : undefined
+      afterChecks++
+      if (board && record.parts.slice(0, i).some((p) => p.steps.some((s) => s.ferry))) afterFerry++
+      if (!board) afterHidden++
       if (stage === keys.at(-1) && i + 1 < count) {
         const stop = 'Stop ' + (i + 1) + ' of ' + (count - 1)
         const words = stop + '.' + (stays[i] ? ' Planned stay ' + stays[i] + ' minutes.' : '')
@@ -1165,14 +1171,14 @@ for (const { record, names, stays } of built) {
   if (!record.parts[0].firstWalk) assert.throws(() => core.guidePart(record, 0, 'firstWalk'), /^Error: No such stage$/)
 }
 assert.ok(stopReroutes >= 20, 'New routes at stops')
-assert.ok(boardChecks > 30 && afterChecks > 100, 'Trips the arrival board times')
+assert.ok(boardChecks > 30 && afterFerry > 5 && afterHidden > 5, 'Stages timed after a ferry, and hidden before one')
 // The measured bounds against the live trip (see above).
 assert.ok(worstMinutes <= 1, 'A saved leg is within a minute of the live one: ' + worstMinutes)
 assert.ok(worstMetres <= 0.5, 'A saved leg is within 0.5 m of the router\'s length: ' + worstMetres)
 console.log(
   savedChecks, 'saved trip summaries agree with the arrival board\'s reckoning (' + boardChecks + ' timed by arrivalPlan itself);',
   'against the live trip, legs differ by at most', worstMinutes, 'min and', worstMetres.toFixed(2), 'm;',
-  afterChecks, 'part stages give the minutes after them as arrivalPlan does',
+  afterChecks, 'part stages give the minutes after them as arrivalPlan does (' + afterHidden + ' hidden with a ferry ahead, ' + afterFerry + ' shown with a ferry behind)',
 )
 console.log(
   built.length, 'trips with stops (' + stopLegs + ' legs, ' + stopWalks + ' checked walks, ' + replaced + ' replaced legs) agree with combineParts and legTimes;',
