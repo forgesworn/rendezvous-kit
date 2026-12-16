@@ -1139,6 +1139,10 @@ for (const { record, names, stays } of built) {
           nextPart: i + 1,
           nextStage: record.parts[i + 1].firstWalk ? 'firstWalk' : 'road',
         })
+        // The stage ends at the stop, not the destination: the router's arrival names it.
+        const named = (type) => ({ 4: 'You have arrived at stop ' + (i + 1) + '.', 5: 'Stop ' + (i + 1) + ' is on the right.', 6: 'Stop ' + (i + 1) + ' is on the left.' })[type]
+        const last = expected.steps.at(-1)
+        if (named(last.type)) expected.steps = [...expected.steps.slice(0, -1), { ...last, text: named(last.type) }]
         stops++
         // A new route for the stage keeps its end; a road that ends short of
         // the stop is then described as recovery describes it.
@@ -1155,6 +1159,7 @@ for (const { record, names, stays } of built) {
           assert.equal(after.rerouted, true)
           assert.equal(after.afterMinutes, info.afterMinutes, 'A new route keeps the minutes after the stage')
           assert.equal(after.part, i)
+          assert.equal(after.steps.at(-1).text, 'You have arrived at stop ' + (i + 1) + '.', 'a new route still ends at the stop')
           const rerouted = stage === 'road' && (journey.endGap || after.endGap)
           assert.equal(after.endNote, rerouted ? 'Road route ends near the original stop. Check access to the pin. ' + words : words, 'endNote after a new route')
           assert.deepEqual(g.reroute(here.lat, here.lon).to, { lat: end[0], lon: end[1] }, 'the part keeps its stage end')

@@ -418,7 +418,10 @@ impl Session {
     fn open(value: &Value, stage: Stage) -> Result<Session, &'static str> {
         Session::follow(read_trip(value)?, stage, None)
     }
-    fn follow(trip: Stages, stage: Stage, place: Option<Place>) -> Result<Session, &'static str> {
+    fn follow(mut trip: Stages, stage: Stage, place: Option<Place>) -> Result<Session, &'static str> {
+        if let Some(place) = &place {
+            place.mark(&mut trip, stage);
+        }
         let guide = trip.guide(stage).ok_or("No such stage")?;
         let path = &guide.journey.path;
         let end = path[path.len() - 1];
@@ -569,6 +572,9 @@ pub unsafe extern "C" fn nav_guide_replace(
     })();
     reply(result.map(|guide| {
         s.trip.set_guide(s.stage, guide);
+        if let Some(place) = &s.place {
+            place.mark(&mut s.trip, s.stage);
+        }
         s.cues.reset();
         s.rerouted = true;
         s.info()

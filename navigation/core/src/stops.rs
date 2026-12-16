@@ -349,6 +349,16 @@ impl Place {
         }
     }
 
+    /// At the end of the part's last stage, with another part to follow, the
+    /// stage ends at stop `part + 1`, and its arrival names that stop.
+    pub fn mark(&self, trip: &mut Stages, stage: Stage) {
+        if self.next.is_some() && trip.stages().last() == Some(&stage) {
+            if let Some(guide) = trip.guide_mut(stage) {
+                guide.end_at_stop(self.part + 1);
+            }
+        }
+    }
+
     /// The info fields for a session at `stage` of this part. At the end of
     /// the part's last stage, with another part to follow, `next` and
     /// `endNote` say what comes next in the planner's words (docs/journey.js
