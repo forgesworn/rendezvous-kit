@@ -19,6 +19,23 @@ import kotlin.math.roundToInt
 /** A chosen start or destination; [at] is when a location fix gave it, else 0. */
 data class Place(val name: String, val lat: Double, val lon: Double, val at: Long = 0)
 
+/** A stop on the way: its field's text, the chosen place, the planned stay in minutes and the inline error. */
+class Stop(val key: String, var text: String = "", var place: Place? = null, var stay: Int = 0, var error: String = "")
+
+/** One leg of an open trip: its plan, the request that made it, its options as the core summarised them, and the one chosen. */
+class Leg(val plan: NavCore.Plan, val req: JSONObject, var summary: JSONArray, var selected: Int, val from: Place, val to: Place)
+
+/** An open trip with stops: the core's trip built from the legs, and what it was asked for. */
+class OpenTrip(val core: NavCore.Trip, val legs: List<Leg>, val from: Place, val to: Place, val stops: List<Place>, val stays: List<Int>, val mode: String) {
+    val names get() = stops.map { it.name } + to.name
+}
+
+/** A trip being found: how many requests have started, and the means to cancel it. */
+class Finding(val legs: Int) {
+    @Volatile var sent = 0
+    val abort = Abort()
+}
+
 /** What the guidance screen shows, kept so a rebuilt screen can repaint it. */
 class GuideText {
     var distance = ""
@@ -40,6 +57,8 @@ class GuideText {
     /** The last confident position, for the map; NaN before the first fix. */
     var lat = Double.NaN
     var lon = Double.NaN
+    /** The planned finish of a trip with stops, while the core gives the minutes after this stage. */
+    var finish = ""
     /** The arrival line, shown in place of the trip once arrived. */
     var arrival = ""
     /** The lanes for the junction ahead, while the core reports one. */
@@ -49,6 +68,8 @@ class GuideText {
 /** The report files fetched for the open routes, and how they were last judged. */
 class Traffic(val held: Map<ReportSource, Held>) {
     var judged: Judged? = null
+    /** For a trip with stops, one for each leg, judged by that leg's own plan. */
+    var units: List<Judged> = emptyList()
 }
 
 /** What the traffic note says before anything is checked. */
@@ -86,6 +107,25 @@ object Visit {
     var summary = JSONArray()
     var selected = 0
     var view = "plan"
+    /** The stops between the start and the destination, in travel order. */
+    val stops = mutableListOf<Stop>()
+    private var stopSeq = 0
+    /** The open trip with stops, and the leg whose view is open (null on the trip itself). */
+    var trip: OpenTrip? = null
+    var leg: Int? = null
+    /** The trip being found, and how its answers arrive: the network, or the gallery's fixtures. */
+    var finder: Finding? = null
+    var sender: (String, Abort) -> ByteArray = { body, abort -> Service.request("api/route", body, limit = 16 shl 20, timeout = 30_000, abort = abort) }
+    /** Where Start picks a trip up after Stop: a part, and its stage unless it is the part's first. Held in memory only. */
+    var resume: Pair<Int, NavCore.Stage?>? = null
+    /** The trip's record and the part followed, while guidance follows a trip. */
+    var record: String? = null
+    var part = 0
+    /** Where Start or Next opens guidance: a part, and its stage unless it is the part's first. */
+    var goPart = 0
+    var goStage: NavCore.Stage? = null
+    /** Bumped when the trip's options or walks change, so its rows are drawn again. */
+    var tripRev = 0
     val allowed = HashSet<String>()
     var planStatus = ""
     /** Inline errors under the destination and start fields. */
@@ -117,13 +157,15 @@ object Visit {
         render()
     }
     /** Routes to show: a plan from a request, or a saved route opened. */
-    val hasRoutes get() = plan != null || opened != null
+    val hasRoutes get() = plan != null || opened != null || trip != null
 
     var session: NavCore.Guide? = null
     var info: JSONObject? = null
     var following = false
     /** Set when a stage of a journey with walks ends: the stage Next opens. Location is off until then. */
     var nextStage: NavCore.Stage? = null
+    /** The part Next opens: another part at a stop, else the one being followed. */
+    var nextPart: Int? = null
     /** The road's own gap to the destination as its stage opened, kept through a new route to the road's end. */
     private var stageGap = 0
     /** Whether a walk is being checked. */
@@ -197,21 +239,25 @@ object Visit {
         saved = Saved.read(app)
         savedLost = saved == null && Saved.exists(app)
         if (savedLost) Saved.forget(app)
-        if (saved != null && offline && planStatus.isEmpty()) planStatus = "You are offline. Your saved route works; a new route needs a connection."
     }
 
     /** Open the saved route in saved mode; false when it is gone or no longer reads. */
     fun openSaved(): Boolean {
         val now = Saved.read(app)
-        val details = now?.let { runCatching { NavCore.guide(it.journey).use { g -> parsed(g.info()) as JSONObject } }.getOrNull() }
+        // A trip is opened as the core totals it; a route as the core follows it.
+        val details = now?.let {
+            runCatching {
+                if (it.trip) parsed(NavCore.savedTripSummary(it.journey)) as JSONObject
+                else NavCore.guide(it.journey).use { g -> parsed(g.info()) as JSONObject }
+            }.getOrNull()
+        }
         if (now == null || details == null) {
             refreshSaved()
             return false
         }
         stopGuidance()
         clearTraffic()
-        plan?.close()
-        plan = null
+        freePlans()
         opened = now
         openedInfo = details
         planTo = now.name
@@ -226,10 +272,12 @@ object Visit {
     /** Guidance ended from the notification or by swiping the app away. */
     fun stopFromOutside(context: Context, message: String) {
         if (session == null) return GuidanceService.stop(context)
+        val words = stoppedWords(message)
+        resume = resumePoint()
         stopGuidance()
         endedAway()
         if (view == "guide") view = if (hasRoutes) "routes" else "plan"
-        routesStatus = message
+        routesStatus = words
         render()
     }
 
@@ -239,12 +287,10 @@ object Visit {
     }
 
     fun choose(which: String, place: Place) {
-        if (which == "to") {
-            to = place
-            toText = place.name
-        } else {
-            from = place
-            fromText = place.name
+        when (which) {
+            "to" -> { to = place; toText = place.name }
+            "from" -> { from = place; fromText = place.name }
+            else -> stop(which)?.let { it.place = place; it.text = place.name; it.error = "" }
         }
     }
 
@@ -262,10 +308,17 @@ object Visit {
         }
         if (session != null) {
             val ended = !arrived
+            val where = resumePoint()
+            val parts = info?.optInt("parts", 1) ?: 1
+            if (ended) resume = where
             stopGuidance()
             // Back to the routes guided, planned or saved, so a saved route is never left open behind the plan screen.
             view = if (hasRoutes) "routes" else "plan"
-            routesStatus = if (ended) "Guidance ended after a long time away. Start again when you are ready." else ""
+            routesStatus = when {
+                !ended -> ""
+                where != null && record != null -> absenceStatus(where.first, parts)
+                else -> "Guidance ended after a long time away. Start again when you are ready."
+            }
         }
     }
 
@@ -325,6 +378,198 @@ object Visit {
         }
     }
 
+    // ---------- Trips with stops ----------
+    fun addStop(): Stop? {
+        if (stops.size >= MAX_STOPS) return null
+        return Stop("s" + stopSeq++).also { stops += it }
+    }
+
+    fun stop(which: String) = stops.firstOrNull { it.key == which }
+
+    fun textOf(which: String) = when (which) { "to" -> toText; "from" -> fromText; else -> stop(which)?.text ?: "" }
+    fun placeOf(which: String) = when (which) { "to" -> to; "from" -> from; else -> stop(which)?.place }
+    fun errorOf(which: String) = when (which) { "to" -> toError; "from" -> fromError; else -> stop(which)?.error ?: "" }
+
+    fun setError(which: String, text: String) {
+        when (which) { "to" -> toError = text; "from" -> fromError = text; else -> stop(which)?.error = text }
+    }
+
+    /** Words typed into a field: whatever was chosen there is no longer chosen. */
+    fun typed(which: String, text: String) {
+        when (which) {
+            "to" -> { toText = text; to = null; toError = "" }
+            "from" -> { fromText = text; from = null; fromError = "" }
+            else -> stop(which)?.let { it.text = text; it.place = null; it.error = "" }
+        }
+    }
+
+    /** The place just before [which] on the way, which ranks nearby matches first. */
+    fun before(which: String): Place? = when (which) {
+        "to" -> from
+        "from" -> to
+        else -> {
+            val i = stops.indexOfFirst { it.key == which }
+            if (i > 0) stops[i - 1].place else from
+        }
+    }
+
+    /** Request each leg in turn, one at a time, and open the trip when every leg has a usable route. */
+    fun findTrip(points: List<Place>, stays: List<Int>) {
+        val n = points.size - 1
+        val how = mode
+        val roads = if (how == "drive") avoid.toList() else emptyList()
+        val run = Finding(n)
+        finder = run
+        finding = true
+        planStatus = "Finding leg 1 of $n…"
+        val stopPlaces = points.subList(1, points.size - 1)
+        work.execute {
+            val core = NavCore.trip()
+            val plans = ArrayList<NavCore.Plan>()
+            val reqs = ArrayList<JSONObject>()
+            var message = ""
+            try {
+                var k = 0
+                while (k < n && !run.abort.cancelled) {
+                    val req = JSONObject()
+                        .put("from", JSONObject().put("lat", points[k].lat).put("lon", points[k].lon))
+                        .put("to", JSONObject().put("lat", points[k + 1].lat).put("lon", points[k + 1].lon))
+                        .put("mode", how)
+                        .put("alternates", true)
+                    if (roads.isNotEmpty()) req.put("avoid", JSONArray(roads))
+                    val body = NavCore.routeRequest(req.toString())
+                    parsed(body)
+                    run.sent++
+                    val leg = k + 1
+                    main.post { if (finder === run) { planStatus = "Finding leg $leg of $n…"; render() } }
+                    val bytes = try {
+                        sender(body, run.abort)
+                    } catch (e: Exception) {
+                        if (run.abort.cancelled) break
+                        message = when {
+                            e is Service.Offline -> tripStatus(if (offline) "offline" else "lost", leg, n, run.sent, Service.host)
+                            else -> tripStatus("noRoute", leg, n, run.sent, Service.host, e.message ?: "No answer")
+                        }
+                        break
+                    }
+                    if (run.abort.cancelled) break
+                    // The core decides whether a leg has a usable option.
+                    var made: NavCore.Plan? = null
+                    try {
+                        made = NavCore.plan(req.toString(), String(bytes, Charsets.UTF_8))
+                        parsed(core.set(k, made, 0))
+                    } catch (e: Exception) {
+                        made?.close()
+                        val why = reason(e)
+                        message = if (unusableLeg(why)) tripStatus("unusable", leg, n, run.sent, Service.host) else tripStatus("noRoute", leg, n, run.sent, Service.host, why)
+                        break
+                    }
+                    plans += made
+                    reqs += req
+                    k++
+                }
+                if (run.abort.cancelled) message = tripStatus("cancelled", 0, n, run.sent, Service.host)
+            } catch (e: Exception) {
+                message = tripStatus("noRoute", plans.size + 1, n, run.sent, Service.host, reason(e))
+            }
+            main.post {
+                if (finder === run) finder = null
+                finding = false
+                if (message.isNotEmpty()) {
+                    for (p in plans) p.close()
+                    core.close()
+                    planStatus = message
+                } else {
+                    openTrip(core, plans, reqs, points.first(), points.last(), stopPlaces, stays, how)
+                }
+                render()
+            }
+        }
+    }
+
+    /** Cancel the trip being found: the request in flight is dropped, counted as sent, and no other starts. */
+    fun cancelFinding() {
+        finder?.abort?.cancel()
+    }
+
+    /** Take a found trip as the open routes. */
+    fun openTrip(core: NavCore.Trip, plans: List<NavCore.Plan>, reqs: List<JSONObject>, start: Place, end: Place, via: List<Place>, stays: List<Int>, how: String) {
+        stopGuidance()
+        clearTraffic()
+        freePlans()
+        opened = null
+        openedInfo = null
+        val legs = plans.mapIndexed { k, p ->
+            Leg(p, reqs[k], parsed(p.summary()) as JSONArray, 0, if (k == 0) start else via[k - 1], if (k == plans.size - 1) end else via[k])
+        }
+        trip = OpenTrip(core, legs, start, end, via, stays, how)
+        planTo = end.name
+        summary = JSONArray()
+        selected = 0
+        planStatus = ""
+        routesStatus = ""
+        view = "routes"
+        tripRev++
+    }
+
+    /** The trip as the core totals it, from the options as chosen. */
+    fun tripSummary(): JSONObject? {
+        val t = trip ?: return null
+        return runCatching { parsed(t.core.summary(JSONArray(t.stays).toString())) as JSONObject }.getOrNull()
+    }
+
+    /** Open one leg as the routes screen shows a single route: its cards, walks and directions. */
+    fun openLeg(k: Int) {
+        val t = trip
+        if (t != null) {
+            val l = t.legs[k]
+            plan = l.plan
+            summary = l.summary
+            selected = l.selected
+            planTo = l.to.name
+        }
+        leg = k
+        routesStatus = ""
+        summaryRev++
+    }
+
+    fun closeLeg() {
+        syncLeg()
+        val saved = trip == null
+        leg = null
+        if (!saved) {
+            plan = null
+            summary = JSONArray()
+            selected = 0
+            planTo = trip?.to?.name ?: ""
+        }
+        routesStatus = ""
+        tripRev++
+    }
+
+    /** The open leg's chosen option and checked walks go back into the trip. */
+    fun syncLeg() {
+        val t = trip ?: return
+        val k = leg ?: return
+        val l = t.legs[k]
+        l.summary = summary
+        l.selected = selected
+        runCatching { parsed(t.core.set(k, l.plan, l.selected)) }
+        // A change to this leg can remove the stage a stopped trip would resume at.
+        if (resume?.first == k) resume = k to null
+        tripRev++
+    }
+
+    /** The trip's record, built now from the options as chosen. */
+    fun tripRecord(): String? {
+        val t = trip ?: return null
+        return runCatching {
+            val text = t.core.record(JSONArray(t.names).toString(), JSONArray(t.stays).toString(), 0)
+            parsed(text)
+            text
+        }.getOrNull()
+    }
+
     /** Open a plan made from fixture bytes, as the gallery does. */
     fun galleryPlan(made: NavCore.Plan, name: String) = openPlan(made, name)
 
@@ -340,7 +585,12 @@ object Visit {
         val gap = summary.getJSONObject(index).getJSONArray("gaps").getDouble(if (first) 0 else 1)
         val req = runCatching { made.walkRequest(index, stage) }.getOrElse { return }
         checkingWalk = true
-        routesStatus = if (first) "Checking the path to the road…" else "Checking the path to your destination…"
+        val stopAt = leg?.takeIf { trip != null && it < trip!!.legs.size - 1 }?.let { it + 1 }
+        routesStatus = when {
+            first -> "Checking the path to the road…"
+            stopAt != null -> "Checking the path to stop $stopAt…"
+            else -> "Checking the path to your destination…"
+        }
         work.execute {
             val outcome = runCatching {
                 val bytes = Service.request("api/route", NavCore.routeRequest(req), limit = 4 shl 20, timeout = 30_000)
@@ -364,13 +614,14 @@ object Visit {
     private fun tookWalk(made: NavCore.Plan, index: Int, stage: NavCore.Stage, response: String) {
         summary = parsed(made.walk(index, stage, response)) as JSONArray
         summaryRev++
+        syncLeg()
         routesStatus = if (stage == NavCore.Stage.FIRST_WALK) "First walk added." else "Final walk added."
     }
 
     private fun openPlan(made: NavCore.Plan, name: String) {
         stopGuidance()
         clearTraffic()
-        plan?.close()
+        freePlans()
         plan = made
         opened = null
         openedInfo = null
@@ -382,11 +633,26 @@ object Visit {
         view = "routes"
     }
 
+    /**
+     * Release the routes on screen: a trip's legs and the trip they were copied into, or the one plan.
+     * The one place a plan is freed, so a leg view's alias never frees a plan its trip still uses.
+     */
+    fun freePlans() {
+        trip?.let { t ->
+            for (l in t.legs) l.plan.close()
+            t.core.close()
+        } ?: plan?.close()
+        plan = null
+        trip = null
+        leg = null
+        resume = null
+        record = null
+    }
+
     fun closePlan() {
         stopGuidance()
         clearTraffic()
-        plan?.close()
-        plan = null
+        freePlans()
         opened = null
         openedInfo = null
         routesStatus = ""
@@ -415,7 +681,8 @@ object Visit {
      * match them to the routes on this device. Called only after consent; nothing about the routes is sent.
      */
     fun checkTraffic() {
-        val asked = plan ?: return
+        // A trip is checked once for all its legs; a single route is its own plan.
+        val asked: Any = trip ?: plan ?: return
         val round = ++trafficRound
         main.removeCallbacks(rejudge)
         trafficBusy = true
@@ -425,7 +692,7 @@ object Visit {
             val got = reportSources.map { source -> runCatching { String(Service.request(source.file, limit = source.limit, timeout = 15_000), Charsets.UTF_8) } }
             main.post {
                 // Answers for routes that have gone, or a newer check, are dropped.
-                if (round != trafficRound || plan !== asked) return@post
+                if (round != trafficRound || (trip ?: plan) !== asked) return@post
                 val held = LinkedHashMap<ReportSource, Held>()
                 reportSources.forEachIndexed { i, source ->
                     held[source] = got[i].fold({ Held(bytes = it) }, { Held(error = source.label + " unavailable: " + (it.message ?: "no answer")) })
@@ -441,14 +708,39 @@ object Visit {
     /** Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download. */
     fun judgeTraffic() {
         val held = traffic ?: return
-        val current = plan ?: return
         main.removeCallbacks(rejudge)
         val at = now()
-        val judged = judge(current, held.held, summary.length(), at)
-        held.judged = judged
+        val t = trip
+        val judged = if (t != null) {
+            val units = judgeUnits(t.legs.map { it.plan }, t.legs.map { it.summary.length() }, held.held, at, "this trip")
+            held.units = units
+            units.first()
+        } else {
+            val current = plan ?: return
+            judge(current, held.held, summary.length(), at).also { held.judged = it }
+        }
         trafficNote = judged.note
         trafficRev++
         if (judged.due != Long.MAX_VALUE && pinned == null) main.postDelayed(rejudge, minOf(Int.MAX_VALUE.toLong(), maxOf(0L, judged.due - at) + 50))
+    }
+
+    /** The reports for the route on show: the open leg's own in a trip, else the one plan's. */
+    fun judgedHere(): Judged? {
+        val held = traffic ?: return null
+        if (trip == null) return held.judged
+        return leg?.let { held.units.getOrNull(it) }
+    }
+
+    /** Each leg's traffic chip for the option chosen in it, and the kind of its first report; empty until checked. */
+    fun legTraffic(): List<Pair<String?, String?>> {
+        val t = trip ?: return emptyList()
+        val held = traffic ?: return emptyList()
+        val at = now()
+        return t.legs.mapIndexed { k, l ->
+            val unit = held.units.getOrNull(k) ?: return@mapIndexed null to null
+            val reports = unit.routes.getOrNull(l.selected) ?: emptyList()
+            reportTag(reports, unit.cover.getOrNull(l.selected), at) to reports.firstOrNull()?.optString("kind")
+        }
     }
 
     /** Gallery: reports from fixture bytes, judged at [at]. */
@@ -467,14 +759,14 @@ object Visit {
     fun lookUpPostcode(which: String, area: String, q: String) {
         planStatus = "Looking up the postcode…"
         // A late answer must not replace what has been typed or chosen since.
-        val typed = if (which == "to") toText else fromText
+        val typed = textOf(which)
         work.execute {
             val outcome = runCatching {
                 val pack = gunzip(Service.request("postal/$area.json.gz", limit = 8 shl 20))
                 parsed(NavCore.postcodeMatch(String(pack, Charsets.UTF_8), q)) as JSONArray
             }
             main.post {
-                if ((if (which == "to") toText else fromText) != typed) {
+                if (textOf(which) != typed) {
                     planStatus = ""
                     return@post render()
                 }
@@ -519,10 +811,21 @@ object Visit {
      * Start following [journey] from [stage], or from its first stage: the
      * first walk when it has one. Returns why it cannot, or null.
      */
-    fun startGuidance(journey: String, quiet: Boolean = false, stage: NavCore.Stage? = null): String? {
+    fun startGuidance(journey: String?, quiet: Boolean = false, stage: NavCore.Stage? = null, record: String? = null, part: Int = 0): String? {
         stopGuidance()
-        val open = stage ?: if (runCatching { JSONObject(journey).has("firstWalk") }.getOrDefault(false)) NavCore.Stage.FIRST_WALK else NavCore.Stage.ROAD
-        val made = runCatching { NavCore.guide(journey, open) }.getOrElse { return reason(it) }
+        val made = runCatching {
+            if (record != null) {
+                // A trip is followed one part at a time; a part opens at its first walk when it has one.
+                if (stage != null) NavCore.guidePart(record, part, stage)
+                else runCatching { NavCore.guidePart(record, part, NavCore.Stage.FIRST_WALK) }.getOrElse { NavCore.guidePart(record, part, NavCore.Stage.ROAD) }
+            } else {
+                val open = stage ?: if (runCatching { JSONObject(journey!!).has("firstWalk") }.getOrDefault(false)) NavCore.Stage.FIRST_WALK else NavCore.Stage.ROAD
+                NavCore.guide(journey!!, open)
+            }
+        }.getOrElse { return reason(it) }
+        this.record = record
+        this.part = part
+        resume = null
         val details = parsed(made.info()) as JSONObject
         session = made
         info = details
@@ -540,6 +843,7 @@ object Visit {
         setThen(0, null)
         guide.etaLabel = etaLabel(details)
         guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
+        setFinish(details, details.getDouble("minutes"))
         // Before the first fix the trip shows the plan: its time and whole distance.
         guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
         guide.status = "Waiting for your position…"
@@ -565,10 +869,15 @@ object Visit {
     }
 
     /** What the time line says: the end of this stage when another follows it. */
-    private fun etaLabel(details: JSONObject) = when {
-        details.optString("stage") == "firstWalk" -> "First walk ends about "
-        details.has("next") -> "Road route ends about "
-        else -> "Arrive about "
+    private fun etaLabel(details: JSONObject) =
+        timeLinePrefix(details.optString("stage"), details.has("stop"), details.optInt("part", 0), details.has("next"))
+
+    /** The trip's finish, from the core's minutes after this stage; nothing on the last part or while a ferry is ahead. */
+    private fun setFinish(details: JSONObject, minutes: Double) {
+        val after = details.optDouble("afterMinutes", Double.NaN)
+        val last = details.optInt("part", 0) >= details.optInt("parts", 1) - 1
+        guide.finish = if (record == null || last || after.isNaN()) "" else
+            finishLine(clock(now() + ((minutes + after) * 60_000).toLong())) ?: ""
     }
 
     /**
@@ -644,6 +953,7 @@ object Visit {
         guide.exit = first.optInt("roundaboutExit", 0).takeIf { first.has("roundaboutExit") }
         setThen(0, null)
         guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
+        setFinish(details, details.getDouble("minutes"))
         guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
         show("New route ready.", System.currentTimeMillis() + 4_000)
         say("New route ready.")
@@ -779,6 +1089,7 @@ object Visit {
                 setThen(out.getInt("step"), out.optJSONObject("next"))
                 out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
                 guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
+                info?.let { setFinish(it, out.getDouble("minutes")) }
                 guide.remaining = duration(out.getDouble("minutes")) + " · " + distance(out.getDouble("remaining")) + " left"
                 // Back on a route: a failure no longer applies; "New route ready." stays its 4 seconds.
                 guide.status = if (notice == "New route ready." && noticed()) notice else { notice = ""; "" }
@@ -806,11 +1117,16 @@ object Visit {
         val next = details.optString("next").takeIf { it.isNotEmpty() }
         val note = details.optString("endNote")
         arrived = next == null
+        // The core says where a stop leads; inside a part the next stage follows this one.
         nextStage = next?.let {
-            val stages = details.getJSONArray("stages")
-            val at = (0 until stages.length()).indexOfFirst { stages.getString(it) == details.getString("stage") }
-            NavCore.Stage.of(stages.getString(at + 1))
+            if (details.has("nextStage")) NavCore.Stage.of(details.getString("nextStage"))
+            else {
+                val stages = details.getJSONArray("stages")
+                val at = (0 until stages.length()).indexOfFirst { stages.getString(it) == details.getString("stage") }
+                NavCore.Stage.of(stages.getString(at + 1))
+            }
         }
+        nextPart = if (next == null) null else if (details.has("nextPart")) details.getInt("nextPart") else part
         val rerouted = details.optBoolean("rerouted")
         guide.distance = if (next != null) "" else "Arrived"
         guide.turn = when {
@@ -824,11 +1140,41 @@ object Visit {
         guide.then = ""
         guide.thenAfter = ""
         guide.status = ""
+        guide.finish = ""
         guide.arrival = "Location stopped. This app did not send your position while you followed the route, except with a new route you asked for."
         val spoken = if (next != null) note else "You have arrived."
         say(spoken)
         announcer?.prompt(spoken, voiceState == "on")
         buzz?.invoke(Buzz.ARRIVED)
+    }
+
+    /** Where Start would pick a trip up: what Next would open at a stage end, else the stage in progress; null once arrived. */
+    fun resumePoint(): Pair<Int, NavCore.Stage?>? {
+        if (record == null || session == null || arrived) return null
+        val np = nextPart
+        val ns = nextStage
+        if (np != null && ns != null) return np to ns
+        val details = info ?: return null
+        return details.optInt("part", 0) to NavCore.Stage.of(details.optString("stage"))
+    }
+
+    /** What Routes says after guidance ends by Stop; a trip names the leg or stop it was on. */
+    fun stoppedWords(plain: String): String {
+        val details = info
+        if (record == null || details == null || session == null) return plain
+        if (arrived) return plain
+        return stoppedStatus(details.optInt("part", 0), details.optInt("parts", 1), details.has("nextPart") && nextStage != null)
+    }
+
+    /** Guidance ended by Stop, on the screen or from the notification: back to the routes, ready to resume. */
+    fun stopByPerson(): String {
+        val done = arrived
+        val words = if (done) "You arrived. Location is off." else stoppedWords("Guidance stopped. Location is off.")
+        resume = resumePoint()
+        stopGuidance()
+        view = if (hasRoutes) "routes" else "plan"
+        routesStatus = words
+        return words
     }
 
     fun stopLocation() {
@@ -840,6 +1186,7 @@ object Visit {
     fun stopGuidance() {
         gallery = false
         nextStage = null
+        nextPart = null
         setLanes(null)
         stopLocation()
         following = false

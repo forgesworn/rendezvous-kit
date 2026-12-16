@@ -16,11 +16,11 @@ func nearWords(_ names: [String]) -> String {
     names.isEmpty ? "" : "Near " + names.prefix(2).joined(separator: " and ")
 }
 
-func missedWay(_ start: Double, _ end: Double) -> String? {
+func missedWay(_ start: Double, _ end: Double, from: String = "your start", to: String = "the destination") -> String? {
     switch (start > 0, end > 0) {
-    case (true, true): return "Starts about \(distance(start)) from your start and ends about \(distance(end)) from the destination"
-    case (true, false): return "Starts about \(distance(start)) from your start"
-    case (false, true): return "Ends about \(distance(end)) from the destination"
+    case (true, true): return "Starts about \(distance(start)) from \(from) and ends about \(distance(end)) from \(to)"
+    case (true, false): return "Starts about \(distance(start)) from \(from)"
+    case (false, true): return "Ends about \(distance(end)) from \(to)"
     default: return nil
     }
 }
@@ -35,6 +35,182 @@ func clock(_ date: Date) -> String {
     format.locale = Locale(identifier: "en_GB")
     format.dateFormat = "HH:mm"
     return format.string(from: date)
+}
+
+// MARK: - Trips with stops
+
+extension Array {
+    /// The element at `i`, or nil past either end.
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+//
+// The rules that need no screen, as web/stops.js has them: wording, ordering
+// and checks. Every time, distance and note on a trip comes from the core;
+// these only word them. Stops are numbered from 1 in travel order.
+
+/// A chosen start, stop or destination; `at` is when a location fix gave it.
+struct Place {
+    let name: String
+    let lat: Double
+    let lon: Double
+    var at: Date? = nil
+}
+
+/// A stop on the way: the place once chosen, and the planned stay in minutes.
+struct Stop {
+    var place: Place?
+    var stay: Int
+}
+
+let maxStops = 4
+/// The planned stays on offer, in minutes.
+let stayOptions = [0, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+
+/// A stay as the planner words it: 0 "No stay", under 60 "n min", whole hours "h h".
+func stayLabel(_ minutes: Int) -> String {
+    if minutes <= 0 { return "No stay" }
+    if minutes < 60 { return "\(minutes) min" }
+    let (h, m) = (minutes / 60, minutes % 60)
+    return m > 0 ? "\(h) h \(m) min" : "\(h) h"
+}
+
+/// Reversing needs both ends chosen, and never turns a position into a destination.
+func canReverse(from: Place?, to: Place?) -> Bool {
+    guard let from, to != nil else { return false }
+    return from.at == nil
+}
+
+/// Start and destination swap, the stops run the other way and each keeps its own stay.
+func reverseTrip(from: Place?, to: Place?, stops: [Stop]) -> (from: Place?, to: Place?, stops: [Stop]) {
+    (to, from, Array(stops.reversed()))
+}
+
+/// Swap stop `i` with its neighbour (`by` is -1 for earlier, 1 for later); the stay travels with it.
+func moveStop(_ stops: [Stop], _ i: Int, by: Int) -> [Stop] {
+    let j = i + by
+    guard stops.indices.contains(i), stops.indices.contains(j) else { return stops }
+    var out = stops
+    out.swapAt(i, j)
+    return out
+}
+
+/// The same place to within about a metre.
+func samePlace(_ a: Place?, _ b: Place?) -> Bool {
+    guard let a, let b else { return false }
+    return abs(a.lat - b.lat) < 1e-5 && abs(a.lon - b.lon) < 1e-5
+}
+
+/// The first problem with a trip's stops, or nil: the stop's index (from 0) and what to say under its field.
+func stopProblem(from: Place?, _ stops: [Stop]) -> (index: Int, text: String)? {
+    var before = from
+    for (i, stop) in stops.enumerated() {
+        guard let place = stop.place else { return (i, "Choose stop \(i + 1) from the list, or remove it.") }
+        if samePlace(place, before) { return (i, "This is the same place as the one before it. Choose another, or remove it.") }
+        before = place
+    }
+    return nil
+}
+
+/// "2 of 3 requests were sent", with no full stop.
+func sentCount(_ sent: Int, _ legs: Int) -> String {
+    "\(sent) of \(legs) " + (sent == 1 ? "requests was sent" : "requests were sent")
+}
+
+private func sentence(_ text: String) -> String {
+    guard let last = text.last else { return text }
+    return ".!?".contains(last) ? text : text + "."
+}
+
+enum TripFailure { case cancelled, noRoute, unusable, lost, offline }
+
+/// What the status says once a leg has failed or the traveller has cancelled; it always ends with the count.
+func tripStatus(_ kind: TripFailure, leg: Int, legs: Int, sent: Int, host: String, reason: String = "") -> String {
+    let count = sentCount(sent, legs) + "."
+    switch kind {
+    case .cancelled: return "Cancelled. \(sentCount(sent, legs)); the rest were not."
+    case .noRoute: return "No route for leg \(leg) of \(legs): \(sentence(reason)) \(count)"
+    case .unusable: return "No usable route for leg \(leg) of \(legs). One of its points is too far from a road. \(count)"
+    case .lost: return "Leg \(leg) of \(legs) could not reach \(host). \(count)"
+    case .offline: return "You are offline. Finding a route needs a connection. \(count)"
+    }
+}
+
+/// The trip's time line prefix for the stage a session is on, by the core's own fields.
+func timeLinePrefix(_ info: [String: Any]) -> String {
+    if info["stage"] as? String == "firstWalk" { return "First walk ends about " }
+    if info["stop"] != nil { return "Arrive at stop \((info["part"] as? Int ?? 0) + 1) about " }
+    return info["next"] != nil ? "Road route ends about " : "Arrive about "
+}
+
+/// "Start" or "Start leg k of n" for where guidance would resume.
+func startLabel(resume part: Int?, legs: Int) -> String {
+    part.map { "Start leg \($0 + 1) of \(legs)" } ?? "Start"
+}
+
+/// What the status says after Stop, from the session as it stood.
+func stoppedStatus(_ info: [String: Any], atStop: Bool) -> String {
+    let part = info["part"] as? Int ?? 0
+    if atStop { return "Guidance stopped at stop \(part + 1) of \((info["parts"] as? Int ?? 1) - 1). Location is off." }
+    return "Guidance stopped on leg \(part + 1) of \(info["parts"] as? Int ?? 1). Location is off."
+}
+
+/// What a leg row says: the core's figures worded for the screen.
+struct LegWords {
+    let name: String
+    let time: String
+    let detail: String
+    let lines: [String]
+    let chips: [String]
+    let choice: String
+    let label: String
+    /// Whether the last chip is the traffic chip.
+    var traffic = false
+}
+
+/// The trip screen's words, from the core's summary: totals, then one entry per leg.
+struct TripWords {
+    let time: String
+    let distance: String
+    let stays: String?
+    let ferry: String?
+    let spoken: String
+    let legs: [LegWords]
+}
+
+/// `summary` is the core's trip summary; `choices[k]` is how many options leg k has, `selected[k]` which is
+/// chosen, `names[k]` the leg's destination. `traffic[k]` is a chip to add last, when a report has been matched.
+func describeTrip(_ summary: [String: Any], names: [String], choices: [Int], selected: [Int], traffic: [String?] = []) -> TripWords {
+    let rows = summary["legs"] as? [[String: Any]] ?? []
+    let n = rows.count
+    let time = duration(summary["durationMinutes"] as? Double ?? 0)
+    let total = distance((summary["distanceKm"] as? Double ?? 0) * 1000)
+    let waiting = Int((summary["waiting"] as? Double ?? 0).rounded())
+    let stays = waiting > 0 ? "Includes \(stayLabel(waiting)) of stays" : nil
+    let ferry = summary["ferry"] as? Bool == true ? "Includes a ferry. Check its times before you go." : nil
+    var legs: [LegWords] = []
+    for (k, leg) in rows.enumerated() {
+        let last = k == n - 1
+        let where_ = last ? "the destination" : "stop \(k + 1)"
+        let legTime = duration(leg["minutes"] as? Double ?? 0)
+        let km = distance((leg["km"] as? Double ?? 0) * 1000)
+        let stay = Int((leg["stay"] as? Double ?? 0).rounded())
+        let detail = km + (stay > 0 ? " · Stay \(stayLabel(stay))" : "")
+        let count = k < choices.count ? choices[k] : 1
+        let choice = count > 1 ? "Route \((k < selected.count ? selected[k] : 0) + 1) of \(count) · Change" : "Directions"
+        let lines = [leg["walks"] as? String, leg["access"] as? String].compactMap { $0 }
+        var chips = leg["warnings"] as? [String] ?? []
+        let tagged = k < traffic.count ? traffic[k] : nil
+        if let tag = tagged { chips.append(tag) }
+        let name = k < names.count ? names[k] : ""
+        var label = "Leg \(k + 1) of \(n), to \(where_), \(name). \(legTime), \(km)."
+        if stay > 0 { label += " Stay \(stayLabel(stay))." }
+        for line in lines { label += " " + sentence(line) }
+        if !chips.isEmpty { label += " " + chips.joined(separator: ", ") + "." }
+        label += " " + choice.replacingOccurrences(of: " · ", with: ". ") + "."
+        legs.append(LegWords(name: name, time: legTime, detail: detail, lines: lines, chips: chips, choice: choice, label: label, traffic: tagged != nil))
+    }
+    let spoken = ["Trip", time, total, stays.map { $0.lowercased() }].compactMap { $0 }.joined(separator: ", ")
+    return TripWords(time: time, distance: total, stays: stays, ferry: ferry, spoken: spoken, legs: legs)
 }
 
 // MARK: - Turn glyphs

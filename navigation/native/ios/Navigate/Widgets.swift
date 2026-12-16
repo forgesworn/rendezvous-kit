@@ -307,6 +307,47 @@ final class ReportMark: UIView {
     }
 }
 
+// MARK: - Stop badge
+
+/// The stop's number in a 28 point accent disc; with no number, the destination dot. Decorative: the
+/// field and row names carry the number for assistive technology, so it is no element.
+final class BadgeView: UIView {
+    var number: Int? { didSet { setNeedsDisplay() } }
+
+    init(number: Int?) {
+        self.number = number
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        contentMode = .redraw
+        isAccessibilityElement = false
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 28).isActive = true
+        heightAnchor.constraint(equalToConstant: 28).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let g = UIGraphicsGetCurrentContext() else { return }
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        if let number {
+            g.setFillColor(Palette.accent.resolvedColor(with: traitCollection).cgColor)
+            g.fillEllipse(in: bounds)
+            let text = NSAttributedString(string: "\(number)", attributes: [.font: UIFont.boldSystemFont(ofSize: 14), .foregroundColor: Palette.onAccent.resolvedColor(with: traitCollection)])
+            let size = text.size()
+            text.draw(at: CGPoint(x: c.x - size.width / 2, y: c.y - size.height / 2))
+        } else {
+            g.setFillColor(Palette.mapRoute.resolvedColor(with: traitCollection).cgColor)
+            g.fillEllipse(in: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18))
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsDisplay()
+    }
+}
+
 // MARK: - Route map
 
 /// Route data for the map; points are latitude first.
@@ -321,6 +362,13 @@ struct MapData {
     var away = false
     var follow = false
     var land = false
+    /// A trip with stops: every leg's chosen route, in the one colour, with no alternatives.
+    var legs: [[(Double, Double)]] = []
+    /// The stops' markers on a trip, numbered from 1 in travel order.
+    var stops: [(Double, Double)] = []
+    /// On a leg between stops, the numbers of the stops at its ends, drawn in place of the start ring or destination dot.
+    var startStop: Int?
+    var endStop: Int?
 }
 
 /// The tile-free route map, drawn from the route geometry alone, so drawing it
@@ -361,7 +409,8 @@ final class RouteMapView: UIView {
             extend(p.0 - dLat, p.1 - dLon)
             extend(p.0 + dLat, p.1 + dLon)
         } else {
-            for r in d.routes { for p in r { extend(p.0, p.1) } }
+            for r in d.routes + d.legs { for p in r { extend(p.0, p.1) } }
+            for p in d.stops { extend(p.0, p.1) }
             if let s = d.start { extend(s.0, s.1) }
             if let e = d.end { extend(e.0, e.1) }
             if any, north - south < 0.01, east - west < 0.01 {
@@ -416,6 +465,10 @@ final class RouteMapView: UIView {
             stroke(d.routes[d.selected], resolved(background), 11)
             stroke(d.routes[d.selected], resolved(Palette.mapRoute), 7)
         }
+        for r in d.legs {
+            stroke(r, resolved(background), 11)
+            stroke(r, resolved(Palette.mapRoute), 7)
+        }
         for pin in d.pins {
             // Pinned where the report meets the route, as the web draws it.
             let c = CGPoint(x: x(pin.lon), y: y(pin.lat))
@@ -426,14 +479,29 @@ final class RouteMapView: UIView {
             g.setStrokeColor(resolved(background)); g.setLineWidth(2)
             g.strokePath()
         }
-        if let s = d.start {
+        /// A stop: one shape everywhere, an accent disc with its number, ringed in the map's background.
+        func marker(_ number: Int, at c: CGPoint) {
+            g.setFillColor(resolved(Palette.accent))
+            g.fillEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
+            g.setStrokeColor(resolved(background)); g.setLineWidth(3)
+            g.strokeEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
+            let text = NSAttributedString(string: "\(number)", attributes: [.font: UIFont.boldSystemFont(ofSize: 12), .foregroundColor: Palette.onAccent.resolvedColor(with: traitCollection)])
+            let size = text.size()
+            text.draw(at: CGPoint(x: c.x - size.width / 2, y: c.y - size.height / 2))
+        }
+        if let s = d.start, let number = d.startStop {
+            marker(number, at: CGPoint(x: x(s.1), y: y(s.0)))
+        } else if let s = d.start {
             let c = CGPoint(x: x(s.1), y: y(s.0))
             g.setFillColor(resolved(guidance ? background : Palette.surface))
             g.fillEllipse(in: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14))
             g.setStrokeColor(resolved(Palette.accent)); g.setLineWidth(4)
             g.strokeEllipse(in: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14))
         }
-        if let e = d.end {
+        for (i, p) in d.stops.enumerated() { marker(i + 1, at: CGPoint(x: x(p.1), y: y(p.0))) }
+        if let e = d.end, let number = d.endStop {
+            marker(number, at: CGPoint(x: x(e.1), y: y(e.0)))
+        } else if let e = d.end {
             let c = CGPoint(x: x(e.1), y: y(e.0))
             g.setFillColor(resolved(Palette.mapRoute))
             g.fillEllipse(in: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18))
@@ -514,9 +582,11 @@ func secondaryButton(_ title: String, _ action: @escaping () -> Void) -> UIButto
     return button
 }
 
-func plainButton(_ title: String, destructive: Bool = false, _ action: @escaping () -> Void) -> UIButton {
+/// A text button. `flush` takes away the side padding, so its words sit on the edge of the field above it.
+func plainButton(_ title: String, destructive: Bool = false, flush: Bool = false, _ action: @escaping () -> Void) -> UIButton {
     var config = UIButton.Configuration.plain()
     config.title = title
+    if flush { config.contentInsets = NSDirectionalEdgeInsets(top: config.contentInsets.top, leading: 0, bottom: config.contentInsets.bottom, trailing: config.contentInsets.trailing) }
     config.baseForegroundColor = destructive ? .systemRed : Palette.accent
     let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
     button.contentHorizontalAlignment = .leading
@@ -532,5 +602,60 @@ func buzz(_ kind: Buzz) {
     case .now: UIImpactFeedbackGenerator(style: .light).impactOccurred()
     case .deviation: UINotificationFeedbackGenerator().notificationOccurred(.warning)
     case .arrived: UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+}
+
+// MARK: - Action bar
+
+/**
+ * The Save and Start buttons of a trip or a route: pinned under the list in a bar, or, when pinned they would take
+ * more than a third of the pane's height (large text on a phone held sideways), at the end of the scrolling content,
+ * so the route, the legs and the heading can all be reached.
+ */
+final class ActionPlacement {
+    private let bar: UIView
+    private let buttons: UIStackView
+    private let column: UIStackView
+    private let scroll: UIScrollView
+    private let pinned: [NSLayoutConstraint]
+    private let collapsed: NSLayoutConstraint
+    private(set) var inline = false
+
+    init(bar: UIView, buttons: UIStackView, column: UIStackView, scroll: UIScrollView, pinned: [NSLayoutConstraint]) {
+        self.bar = bar
+        self.buttons = buttons
+        self.column = column
+        self.scroll = scroll
+        self.pinned = pinned
+        collapsed = bar.heightAnchor.constraint(equalToConstant: 0)
+    }
+
+    /// Place the buttons for the pane `view` now has. Called from layout; it only acts when the answer changes.
+    func update(in view: UIView) {
+        // What the bar would take: the buttons at the pane's width, their margins and the home indicator's space.
+        let width = max(1, (scroll.bounds.width > 0 ? scroll.bounds.width : view.bounds.width) - 32)
+        let fitted = buttons.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                                                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        let barHeight = fitted + 24 + view.safeAreaInsets.bottom + 1
+        let paneHeight = view.bounds.height - view.safeAreaInsets.top
+        let wanted = barHeight > paneHeight / 3
+        if wanted != inline {
+            inline = wanted
+            if wanted {
+                NSLayoutConstraint.deactivate(pinned)
+                column.addArrangedSubview(buttons)
+                column.setCustomSpacing(16, after: column.arrangedSubviews.dropLast().last ?? buttons)
+                collapsed.isActive = true
+            } else {
+                collapsed.isActive = false
+                buttons.removeFromSuperview()
+                bar.addSubview(buttons)
+                NSLayoutConstraint.activate(pinned)
+            }
+            bar.isHidden = wanted
+        }
+        // Inline, the end of the content clears the home indicator itself.
+        let inset: CGFloat = inline ? view.safeAreaInsets.bottom : 0
+        if scroll.contentInset.bottom != inset { scroll.contentInset.bottom = inset }
     }
 }

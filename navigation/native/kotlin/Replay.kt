@@ -43,8 +43,14 @@ fun main(args: Array<String>) {
             "plan_journey" -> expect(line, handle<NavCore.Plan>(f[1]).journey(f[2].toInt(), f[3]), f[4])
             "plan_walk_request" -> expect(line, handle<NavCore.Plan>(f[1]).walkRequest(f[2].toInt(), f[3].toInt()), f[4])
             "plan_walk" -> expect(line, handle<NavCore.Plan>(f[1]).walk(f[2].toInt(), f[3].toInt(), f[4]), f[5])
+            "trip_new" -> made(line, f[1], f[2]) { NavCore.trip() }
+            "trip_set" -> expect(line, handle<NavCore.Trip>(f[1]).set(f[2].toInt(), handle<NavCore.Plan>(f[3]), f[4].toInt()), f[5])
+            "trip_summary" -> expect(line, handle<NavCore.Trip>(f[1]).summary(f[2]), f[3])
+            "trip_record" -> expect(line, handle<NavCore.Trip>(f[1]).record(f[2], f[3], f[4].toInt()), f[5])
+            "trip_saved_summary" -> expect(line, NavCore.savedTripSummary(f[1]), f[2])
             "guide_new" -> made(line, f[1], f[3]) { NavCore.guide(f[2]) }
             "guide_open" -> made(line, f[1], f[4]) { NavCore.guide(f[2], f[3].toInt()) }
+            "guide_open_part" -> made(line, f[1], f[5]) { NavCore.guidePart(f[2], f[3].toInt(), f[4].toInt()) }
             "guide_info" -> expect(line, handle<NavCore.Guide>(f[1]).info(), f[2])
             "guide_reroute" -> expect(line, handle<NavCore.Guide>(f[1]).reroute(f[2].toDouble(), f[3].toDouble()), f[4])
             "guide_replace" -> expect(line, handle<NavCore.Guide>(f[1]).replace(f[2], f[3]), f[4])
@@ -54,7 +60,7 @@ fun main(args: Array<String>) {
             "towns_search" -> expect(line, handle<NavCore.Towns>(f[1]).search(f[2]), f[3])
             "directory_new" -> made(line, f[1], f[6]) { NavCore.directory(f[2].toByteArray(Charsets.UTF_8), f[3].toByteArray(Charsets.UTF_8), hex(f[4]), f[5] == "1") }
             "directory_search" -> expect(line, handle<NavCore.Directory>(f[1]).search(f[2]), f[3])
-            "plan_free", "guide_free", "towns_free", "directory_free" -> open.remove(f[1])!!.close()
+            "plan_free", "trip_free", "guide_free", "towns_free", "directory_free" -> open.remove(f[1])!!.close()
             "postcode_area" -> expect(line, NavCore.postcodeArea(f[1]), f[2])
             "postcode_match" -> expect(line, NavCore.postcodeMatch(f[1], f[2]), f[3])
             else -> error("line $line: unknown operation ${f[0]}")

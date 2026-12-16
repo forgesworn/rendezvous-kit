@@ -13,18 +13,87 @@ enum Limits {
     static let idleVisit = seconds("NavigationIdleVisit", 30 * 60)
 }
 
-/** A chosen start or destination; `at` is when a location fix gave it. */
-struct Place {
-    let name: String
-    let lat: Double
-    let lon: Double
-    var at: Date? = nil
+/**
+ * A trip with stops being looked at: each leg's plan kept alive, with the option chosen for it,
+ * and the core's trip they are copied into. The core makes every total and note; this only holds them.
+ */
+final class Itinerary {
+    struct Leg {
+        let plan: NavCore.Plan
+        var summary: [[String: Any]]
+        var selected: Int
+        let from: Place
+        let to: Place
+    }
+
+    let core: NavCore.Trip
+    var legs: [Leg] = []
+    let from: Place
+    let stops: [Place]
+    let to: Place
+    let stays: [Int]
+    let mode: String
+
+    init(core: NavCore.Trip, from: Place, stops: [Place], to: Place, stays: [Int], mode: String) {
+        self.core = core
+        self.from = from
+        self.stops = stops
+        self.to = to
+        self.stays = stays
+        self.mode = mode
+    }
+
+    /// Each leg's destination: the stops, then the destination.
+    var names: [String] { stops.map(\.name) + [to.name] }
+
+    var staysJSON: String { "[" + stays.map(String.init).joined(separator: ",") + "]" }
+
+    /// Add the next leg's plan, its first option chosen.
+    func append(_ plan: NavCore.Plan, from: Place, to: Place) throws {
+        _ = try core.set(UInt32(legs.count), plan: plan, index: 0)
+        legs.append(Leg(plan: plan, summary: ((try? parsed(plan.summary())) as? [[String: Any]]) ?? [], selected: 0, from: from, to: to))
+    }
+
+    /// The core's totals and leg times for the options as chosen, with the stays.
+    func summary() -> [String: Any] {
+        ((try? core.summary(stays: staysJSON)).flatMap { try? parsed($0) }) as? [String: Any] ?? [:]
+    }
+
+    /// A leg's chosen option or checked walks changed: the core copies its option again.
+    func sync(_ k: Int, summary: [[String: Any]], selected: Int) {
+        guard legs.indices.contains(k) else { return }
+        legs[k].summary = summary
+        legs[k].selected = selected
+        _ = try? core.set(UInt32(k), plan: legs[k].plan, index: UInt32(selected))
+    }
+
+    /// The trip as the core saves and follows it, built now from the options as chosen.
+    func record() throws -> String {
+        let names = String(decoding: try JSONSerialization.data(withJSONObject: self.names), as: UTF8.self)
+        return try core.record(names: names, stays: staysJSON, index: 0)
+    }
+
+    /// Release every plan and the trip they were copied into.
+    func close() {
+        for leg in legs { leg.plan.close() }
+        core.close()
+    }
+}
+
+/// A saved trip opened without a connection: the core's totals for it, and what each part draws.
+struct OpenedTrip {
+    let summary: [String: Any]
+    let names: [String]
+    let paths: [[(Double, Double)]]
+    let mode: String
 }
 
 /// The report files fetched for the open routes, and how they were last judged.
 final class Traffic {
     let held: [ReportSource: Held]
     var judged: Judged?
+    /// A trip's reports, one judgement for each leg by its own plan.
+    var legs: [Judged] = []
     init(_ held: [ReportSource: Held]) { self.held = held }
 }
 
@@ -65,6 +134,16 @@ final class Trip {
     /// The saved route open in saved mode on Routes, with the core's details of it; there is no plan then.
     var opened: Saved.Journey?
     var openedInfo: [String: Any] = [:]
+    /// The saved trip with stops open on Routes, in place of `openedInfo`.
+    var openedTrip: OpenedTrip?
+    /// The trip with stops open on Routes, in memory only; nil for a single route.
+    var itinerary: Itinerary?
+    /// Where Start resumes after Stop in a trip: the part, and its stage when it was mid-part. Never saved.
+    var resume: (part: Int, stage: NavCore.Stage?)?
+    /// The trip's record being followed, built when guidance starts.
+    var record: String?
+    /// How a leg's request is answered. The network, except in the gallery, which gives fixture answers.
+    var seam: ((String) async -> (status: Int, data: Data))?
     /// Whether the device reported no connection at launch. It is never found out by sending a request.
     var offline = false
     /// Posted when the saved route, or what the device says of its connection, changes.
@@ -172,20 +251,37 @@ final class Trip {
         NotificationCenter.default.post(name: Trip.savedChanged, object: self)
     }
 
-    /// Open the saved route in saved mode; false when it is gone or no longer reads.
+    /// Open the saved journey in saved mode; false when it is gone or no longer reads.
     func openSaved() -> Bool {
-        guard let now = Saved.read(), let guide = try? NavCore.guide(journey: now.journey) else {
+        guard let now = Saved.read() else {
             refreshSaved()
             return false
         }
-        defer { guide.close() }
-        guard let details = (try? parsed(guide.info())) as? [String: Any] else {
-            refreshSaved()
-            return false
+        if let record = now.record {
+            guard let summary = (try? parsed(NavCore.savedTripSummary(record: record))) as? [String: Any],
+                  let held = (try? JSONSerialization.jsonObject(with: Data(record.utf8))) as? [String: Any],
+                  let parts = held["parts"] as? [[String: Any]] else {
+                refreshSaved()
+                return false
+            }
+            closePlan()
+            opened = now
+            openedTrip = OpenedTrip(summary: summary, names: parts.map { $0["name"] as? String ?? "" },
+                                    paths: parts.map { ($0["path"] as? [[Double]] ?? []).map { ($0[0], $0[1]) } }, mode: now.mode)
+        } else {
+            guard let guide = try? NavCore.guide(journey: now.journey) else {
+                refreshSaved()
+                return false
+            }
+            defer { guide.close() }
+            guard let details = (try? parsed(guide.info())) as? [String: Any] else {
+                refreshSaved()
+                return false
+            }
+            closePlan()
+            opened = now
+            openedInfo = details
         }
-        closePlan()
-        opened = now
-        openedInfo = details
         planTo = nil
         planFrom = nil
         planMode = now.mode
@@ -216,7 +312,8 @@ final class Trip {
     /// Download the two shared files, each on its own so one failing never hides the other, then match them
     /// to the routes on this device. Called only after consent; nothing about the routes is sent.
     func checkTraffic() {
-        guard let asked = plan else { return }
+        // A trip's check is one for all its legs; the two files are fetched once and nothing is sent about any leg.
+        guard let asked: AnyObject = itinerary ?? plan else { return }
         trafficRound += 1
         let round = trafficRound
         rejudge?.cancel()
@@ -233,7 +330,7 @@ final class Trip {
                 return out
             }.value
             // Answers for routes that have gone, or a newer check, are dropped.
-            guard round == trafficRound, plan === asked else { return }
+            guard round == trafficRound, (itinerary ?? plan) === asked else { return }
             var held: [ReportSource: Held] = [:]
             for (source, result) in zip(reportSources, got) {
                 switch result {
@@ -249,12 +346,20 @@ final class Trip {
 
     /// Match what is held against the routes as they stand now. Reports that have ended drop out here, without another download.
     func judgeTraffic() {
-        guard let held = traffic, let plan else { return }
+        guard let held = traffic else { return }
         rejudge?.cancel()
         rejudge = nil
         let at = now()
-        let judged = judge(plan, held.held, count: summary.count, now: at)
-        held.judged = judged
+        let judged: Judged
+        if let itinerary {
+            held.legs = judgeUnits(itinerary.legs.map { ($0.plan, $0.summary.count) }, held.held, now: at, subject: "this trip")
+            guard let first = held.legs.first else { return }
+            judged = first
+        } else {
+            guard let plan else { return }
+            judged = judge(plan, held.held, count: summary.count, now: at)
+            held.judged = judged
+        }
         trafficNote = judged.note
         if judged.due.isFinite, pinned == nil {
             let item = DispatchWorkItem { [weak self] in self?.judgeTraffic() }
@@ -283,10 +388,18 @@ final class Trip {
         clearTraffic()
         opened = nil
         openedInfo = [:]
+        openedTrip = nil
         stopGuidance()
         let plan = self.plan
+        let itinerary = self.itinerary
         self.plan = nil
-        work.async { plan?.close() }
+        self.itinerary = nil
+        resume = nil
+        record = nil
+        work.async {
+            plan?.close()
+            itinerary?.close()
+        }
     }
 
     /// The route being followed; the last position the core took while

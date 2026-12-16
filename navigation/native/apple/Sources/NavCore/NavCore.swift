@@ -7,7 +7,7 @@ import Foundation
 /// holds. A failed call returns `{"error":"..."}`; a failed constructor
 /// throws ``NavError/refused(_:)`` with that JSON.
 ///
-/// Plans, guides and directories each lock while in use, so calls from
+/// Plans, trips, guides and directories each lock while in use, so calls from
 /// different threads are taken one at a time. Close each when finished, or
 /// let it go out of scope.
 public enum NavCore {
@@ -38,6 +38,26 @@ public enum NavCore {
 
     static func guide(journey: String, code: UInt32) throws -> Guide {
         Guide(try made(bytes(journey) { nav_guide_open($0, $1, code) }), release: { nav_guide_free($0) })
+    }
+
+    /// Check a whole saved trip with stops, as JSON from ``Trip/record(names:stays:index:)``, then follow one stage of part `part`.
+    public static func guide(record: String, part: UInt32, stage: Stage) throws -> Guide {
+        try guide(record: record, part: part, code: stage.rawValue)
+    }
+
+    static func guide(record: String, part: UInt32, code: UInt32) throws -> Guide {
+        Guide(try made(bytes(record) { nav_guide_open_part($0, $1, part, code) }), release: { nav_guide_free($0) })
+    }
+
+    /// A trip with stops, built from separately planned legs with ``Trip/set(_:plan:index:)``.
+    public static func trip() throws -> Trip {
+        Trip(try made(nav_trip_new()), release: { nav_trip_free($0) })
+    }
+
+    /// The totals and leg times of a saved trip with stops, as JSON from ``Trip/record(names:stays:index:)``,
+    /// in ``Trip/summary(stays:)``'s shape.
+    public static func savedTripSummary(record: String) -> String {
+        bytes(record) { take(nav_trip_saved_summary($0, $1)) }
     }
 
     /// Index the fixed town directory.
@@ -99,6 +119,24 @@ public enum NavCore {
         }
     }
 
+    public final class Trip: Owned, @unchecked Sendable {
+        /// Copy option `index` of `plan`, with its checked walks, into leg `leg`: the next leg appends, an
+        /// earlier one is replaced. Returns the summary with no stays.
+        public func set(_ leg: UInt32, plan: Plan, index: UInt32) throws -> String {
+            try use { t in try plan.use { take(nav_trip_set(t, leg, $0, index)) } }
+        }
+
+        /// Totals and each leg's times from minute 0, given the stays between legs as a JSON array of minutes.
+        public func summary(stays: String) throws -> String {
+            try use { h in bytes(stays) { take(nav_trip_summary(h, $0, $1)) } }
+        }
+
+        /// The planner's saved trip (version 2), given each leg's destination name as a JSON array.
+        public func record(names: String, stays: String, index: UInt32) throws -> String {
+            try use { h in bytes(names) { n, nl in bytes(stays) { take(nav_trip_record(h, n, nl, $0, $1, index)) } } }
+        }
+    }
+
     public final class Guide: Owned, @unchecked Sendable {
         public func info() throws -> String { try use { take(nav_guide_info($0)) } }
 
@@ -147,11 +185,11 @@ public enum NavCore {
 
         deinit { close() }
 
-        func use<R>(_ body: (OpaquePointer) -> R) throws -> R {
+        func use<R>(_ body: (OpaquePointer) throws -> R) throws -> R {
             lock.lock()
             defer { lock.unlock() }
             guard let handle else { throw NavError.released }
-            return body(handle)
+            return try body(handle)
         }
 
         public func close() {

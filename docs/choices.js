@@ -53,7 +53,7 @@ export function journeyChoices(routes, name, mode) {
       const warnings = []
       const ferry = route.legs.some((l) => l.ferry)
       if (ferry) warnings.push('Ferry')
-      if (route.legs.some((l) => l.toll)) warnings.push('Toll')
+      if (route.legs.some((l) => l.toll)) warnings.push('Tolls')
       if (route.legs.some((l) => l.rough)) warnings.push('Rough surface')
       const trip = {
         journey,

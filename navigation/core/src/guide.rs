@@ -304,6 +304,9 @@ pub struct Guide {
     reversing: u32,
     aligned: u32,
     arrival: u8,
+    /// What the stage ends at, when it is not the destination: "stop 2" on a
+    /// leg of a trip with stops. The countdown to the end names it.
+    pub goal: Option<String>,
 }
 
 impl Guide {
@@ -344,7 +347,28 @@ impl Guide {
             reversing: 0,
             aligned: 0,
             arrival: 0,
+            goal: None,
         })
+    }
+
+    /// End this stage at stop `stop` of a trip rather than at the destination:
+    /// the router's arrival manoeuvre (types 4, 5 and 6, which say "your
+    /// destination") names the stop, and the spoken countdown says "Stop 2 in
+    /// 40 metres." instead of "Destination in 40 metres.".
+    pub fn end_at_stop(&mut self, stop: usize) {
+        if let Some(last) = self.journey.steps.last_mut() {
+            let text = match last.kind {
+                Some(4) => Some(format!("You have arrived at stop {stop}.")),
+                Some(5) => Some(format!("Stop {stop} is on the right.")),
+                Some(6) => Some(format!("Stop {stop} is on the left.")),
+                _ => None,
+            };
+            if let Some(text) = text {
+                last.text = text;
+                last.speech = None;
+            }
+        }
+        self.goal = Some(format!("stop {stop}"));
     }
 
     pub fn length_metres(&self) -> f64 {
@@ -570,13 +594,19 @@ fn one_decimal(n: f64) -> String {
 }
 
 /// Spoken prompt for a turn `metres` ahead (spokenTurn in docs/voice.js).
-pub fn spoken_turn(text: &str, metres: Option<f64>, last: bool, next: Option<&NextTurn>) -> String {
+/// `goal` names what the last step reaches when it is not the destination.
+pub fn spoken_turn(text: &str, metres: Option<f64>, last: bool, next: Option<&NextTurn>, goal: Option<&str>) -> String {
     let Some(metres) = metres else { return text.to_string() };
     let km = metres >= 1000.;
     let amount = if km { one_decimal(metres / 1000.) } else { format!("{}", js_round(metres) as i64) };
     let units = format!("{}{}", if km { " kilometre" } else { " metre" }, if amount == "1" { "" } else { "s" });
     if last {
-        return if metres > 5. { format!("Destination in {amount}{units}.") } else { "Near the destination.".into() };
+        return match goal {
+            None if metres > 5. => format!("Destination in {amount}{units}."),
+            None => "Near the destination.".into(),
+            Some(goal) if metres > 5. => format!("{}{} in {amount}{units}.", goal[..1].to_uppercase(), &goal[1..]),
+            Some(goal) => format!("Near {goal}."),
+        };
     }
     let turn = if metres > 5. { format!("In {amount}{units}, {text}") } else { text.to_string() };
     let Some(next) = next else { return turn };
@@ -621,7 +651,7 @@ pub fn fix_json(guide: &Guide, fix: &Fix, cue: Cue) -> Value {
             let last = *step == guide.journey.steps.len() - 1;
             let next = guide.next_turn(*step);
             let ahead = (*step > 0 || *until > 0.).then_some(*until);
-            let speech = spoken_turn(s.speech.as_deref().unwrap_or(&s.text), ahead, last, next.as_ref());
+            let speech = spoken_turn(s.speech.as_deref().unwrap_or(&s.text), ahead, last, next.as_ref(), guide.goal.as_deref());
             obj(vec![
                 ("state", Some(Value::Str(if *arrived { "arrived" } else { "following" }.into()))),
                 ("step", Some(Value::Num(*step as f64))),
@@ -759,12 +789,14 @@ mod tests {
     #[test]
     fn speaks_like_the_planner() {
         let next = NextTurn { metres: 18.4, text: "Turn left.".into(), after: None };
-        assert_eq!(spoken_turn("Turn right.", Some(150.), false, None), "In 150 metres, Turn right.");
-        assert_eq!(spoken_turn("Turn right.", Some(1000.), false, None), "In 1 kilometre, Turn right.");
-        assert_eq!(spoken_turn("Turn right.", Some(1250.), false, None), "In 1.3 kilometres, Turn right.");
-        assert_eq!(spoken_turn("Turn right.", Some(3.), false, Some(&next)), "Turn right. Then in 18 metres, Turn left.");
-        assert_eq!(spoken_turn("Turn right, then left.", Some(3.), false, Some(&next)), "Turn right, then left.");
-        assert_eq!(spoken_turn("Arrive.", Some(40.), true, None), "Destination in 40 metres.");
-        assert_eq!(spoken_turn("Arrive.", None, true, None), "Arrive.");
+        assert_eq!(spoken_turn("Turn right.", Some(150.), false, None, None), "In 150 metres, Turn right.");
+        assert_eq!(spoken_turn("Turn right.", Some(1000.), false, None, None), "In 1 kilometre, Turn right.");
+        assert_eq!(spoken_turn("Turn right.", Some(1250.), false, None, None), "In 1.3 kilometres, Turn right.");
+        assert_eq!(spoken_turn("Turn right.", Some(3.), false, Some(&next), None), "Turn right. Then in 18 metres, Turn left.");
+        assert_eq!(spoken_turn("Turn right, then left.", Some(3.), false, Some(&next), None), "Turn right, then left.");
+        assert_eq!(spoken_turn("Arrive.", Some(40.), true, None, None), "Destination in 40 metres.");
+        assert_eq!(spoken_turn("Arrive.", None, true, None, None), "Arrive.");
+        assert_eq!(spoken_turn("Arrive.", Some(40.), true, None, Some("stop 2")), "Stop 2 in 40 metres.");
+        assert_eq!(spoken_turn("Arrive.", Some(4.), true, None, Some("stop 2")), "Near stop 2.");
     }
 }

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { prepareTrack } from '../../map-kit/index.js'
-import { bayDrives, bayLanes, bayWalks, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayWalks, bulletin, castle, edinburghDrive, scottishWorks, senedd, streetSubset, trip } from './fixtures.mjs'
 
 const target = new URL('../native/vectors.tsv', import.meta.url)
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -288,6 +288,95 @@ for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'CF10', 'Cardiff', ' ec1a 1b
   postcodeArea(q)
   postcodeMatch(pack, q)
 }
+// Trips with stops: legs planned one at a time and copied into a trip, its
+// totals with stays, the saved itinerary, and each part followed by stage.
+// Recorded last, so the calls above keep their seeded fixes.
+const tripNew = (name) => record('trip_new', name, made(name, x.nav_trip_new()))
+const tripSet = (name, leg, plan, index) => record('trip_set', name, leg, plan, index, take(x.nav_trip_set(handles.get(name), leg, handles.get(plan), index)))
+const tripSummary = (name, stays) => {
+  const out = take(call((p, l) => x.nav_trip_summary(handles.get(name), p, l), [field(stays)]))
+  record('trip_summary', name, stays, out)
+  return out
+}
+const tripRecord = (name, names, stays, index) => {
+  const out = take(call((a, b, c, d) => x.nav_trip_record(handles.get(name), a, b, c, d, index), [field(names), field(stays)]))
+  record('trip_record', name, names, stays, index, out)
+  return out
+}
+const guideOpenPart = (name, saved, part, stage) =>
+  record('guide_open_part', name, saved, part, stageCode[stage], made(name, call((p, l) => x.nav_guide_open_part(p, l, part, stageCode[stage]), [field(saved)])))
+const stops = bayStops()
+stops.legs.forEach((leg, i) => planNew('leg' + i, leg.request, leg.response))
+planWalk('leg0', 0, 'firstWalk', stops.legs[0].firstWalk)
+planWalk('leg0', 0, 'walk', stops.legs[0].walk)
+planNew('leg-cycle', { ...stops.legs[1].request, mode: 'cycle' }, stops.legs[1].response)
+tripNew('stops')
+tripSet('stops', 1, 'leg0', 0)
+tripSet('stops', 0, 'leg0', 0)
+tripSummary('stops', [])
+tripSet('stops', 1, 'leg1', 1)
+tripSet('stops', 1, 'leg1', 0)
+tripSet('stops', 2, 'leg-cycle', 0)
+tripSet('stops', 2, 'leg2', 9)
+tripSet('stops', 3, 'leg2', 0)
+tripSet('stops', 2, 'leg2', 0)
+for (const stays of [[15, 0], [0, 120], [121, 0], [15], [1.5, 0], '', 'nonsense']) tripSummary('stops', stays)
+tripRecord('stops', stops.names.slice(1), [15, 0], 0)
+tripRecord('stops', stops.names, [15], 0)
+tripRecord('stops', stops.names, [15, 0], 3)
+tripRecord('stops', ['Senedd \u{1D504}', ...stops.names.slice(1)], [15, 0], 1)
+const saved = tripRecord('stops', stops.names, [15, 0], 0)
+free('trip_free', 'stops', x.nav_trip_free)
+for (const name of ['leg0', 'leg1', 'leg2', 'leg-cycle']) free('plan_free', name, x.nav_plan_free)
+const itinerary = JSON.parse(saved)
+itinerary.parts.forEach((part, i) => {
+  for (const stage of ['firstWalk', 'road', 'walk']) {
+    if (stage !== 'road' && !part[stage]) continue
+    const name = 'part' + i + '-' + stage
+    guideOpenPart(name, saved, i, stage)
+    guideInfo(name)
+    const path = stage === 'road' ? part.path : part[stage].path
+    for (const [lat, lon, accuracy, time] of fixes(path, stage === 'road' ? 60 : 8)) guideFix(name, lat, lon, accuracy, time)
+    // A new route for the stage that ends the second leg short of its stop.
+    if (i === 1) {
+      const mid = path[Math.floor(path.length / 2)]
+      const here = [Math.round((mid[0] + 0.0004) * 1e6) / 1e6, mid[1]]
+      guideReroute(name, here[0], here[1])
+      const ask = JSON.parse(take(x.nav_guide_reroute(handles.get(name), here[0], here[1])))
+      const turns = [{ type: 1, text: 'Head south.' }, { type: 10, text: 'Turn right.' }, { type: 4, text: 'You have arrived.' }]
+      guideReplace(name, ask, { trip: trip([here, mid, path.at(-1)], turns).trip })
+      guideReroute(name, here[0], here[1])
+    }
+    free('guide_free', name, x.nav_guide_free)
+  }
+})
+guideOpenPart('part-missing', saved, 3, 'road')
+guideOpenPart('stage-missing', saved, 1, 'walk')
+guideOpenPart('stage-bad', saved, 0, 'bad')
+guideOpenPart('version-3', { ...itinerary, version: 3 }, 0, 'road')
+guideOpenPart('mixed', { ...itinerary, parts: [itinerary.parts[0], { ...itinerary.parts[1], mode: 'walk' }, itinerary.parts[2]] }, 0, 'road')
+guideOpenPart('empty-part', '', 0, 'road')
+guideOpen('whole-trip', saved, 'road')
+// A saved trip's totals, and the minutes after each stage of a trip with no ferry.
+const tripSavedSummary = (input) => record('trip_saved_summary', input, take(call(x.nav_trip_saved_summary, [field(input)])))
+tripSavedSummary(saved)
+tripSavedSummary({ ...itinerary, version: 3 })
+tripSavedSummary('')
+const noFerry = JSON.stringify({ version: 2, index: 0, stays: [15], parts: itinerary.parts.slice(0, 2) })
+tripSavedSummary(noFerry)
+const afterStages = (saved, prefix) =>
+  JSON.parse(saved).parts.forEach((part, i) => {
+    for (const stage of ['firstWalk', 'road', 'walk']) {
+      if (stage !== 'road' && !part[stage]) continue
+      const name = prefix + i + '-' + stage
+      guideOpenPart(name, saved, i, stage)
+      guideInfo(name)
+      free('guide_free', name, x.nav_guide_free)
+    }
+  })
+afterStages(noFerry, 'after')
+// The ferry first: hidden on its road, shown once it is behind.
+afterStages(JSON.stringify({ version: 2, index: 0, stays: [5], parts: [itinerary.parts[2], itinerary.parts[0]] }), 'ferry-first')
 assert.equal(handles.size, 0, 'Every handle is released: ' + [...handles.keys()])
 
 const text = lines.join('\n') + '\n'

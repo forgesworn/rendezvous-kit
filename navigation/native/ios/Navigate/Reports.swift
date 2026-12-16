@@ -48,10 +48,16 @@ struct Judged {
 /// Match what is held against the routes as they stand at `now` (milliseconds).
 /// Reports that have ended drop out here, without another download.
 func judge(_ plan: NavCore.Plan, _ held: [ReportSource: Held], count: Int, now: Double) -> Judged {
-    var routes = Array(repeating: [[String: Any]](), count: count)
+    judgeUnits([(plan, count)], held, now: now, subject: "these routes")[0]
+}
+
+/// The same for a trip: each unit is a leg, judged by its own plan, and all share one note and one time to judge again.
+/// A source that cannot be judged for any leg is unusable for all of them.
+func judgeUnits(_ units: [(plan: NavCore.Plan, count: Int)], _ held: [ReportSource: Held], now: Double, subject: String) -> [Judged] {
+    var routes = units.map { Array(repeating: [[String: Any]](), count: $0.count) }
     // The outlines never overlap, so the shares of usable sources add up.
-    var shares = Array(repeating: 0.0, count: count)
-    var areas = Array(repeating: [String](), count: count)
+    var shares = units.map { Array(repeating: 0.0, count: $0.count) }
+    var areas = units.map { Array(repeating: [String](), count: $0.count) }
     var notes: [String] = []
     var due = Double.infinity
     var usable = false
@@ -61,34 +67,38 @@ func judge(_ plan: NavCore.Plan, _ held: [ReportSource: Held], count: Int, now: 
             notes.append(error)
             continue
         }
-        guard let result = (try? plan.traffic(got.bytes ?? "", now: now, source: source.core)).flatMap({ try? parsed($0) }) as? [String: Any],
-              let found = result["routes"] as? [[[String: Any]]], let coverage = result["coverage"] as? [Double] else {
+        let results = units.map { unit in (try? unit.plan.traffic(got.bytes ?? "", now: now, source: source.core)).flatMap { try? parsed($0) } as? [String: Any] }
+        guard let first = results.first.flatMap({ $0 }), results.allSatisfy({ $0?["routes"] as? [[[String: Any]]] != nil && $0?["coverage"] as? [Double] != nil }) else {
             let error = got.seen ? "\(source.label) \(source.stale). Check again for current ones." : "No current \(source.label) are available."
             got.error = error
             notes.append(error)
             continue
         }
-        for i in 0..<count {
-            let list = i < found.count ? found[i] : []
-            routes[i] += list
-            // An area is named when it covers part of the route or reported on it.
-            let share = i < coverage.count ? coverage[i] : 0
-            if share < 0.01, list.isEmpty { continue }
-            shares[i] += share
-            areas[i].append(source.area)
+        for (k, result) in results.enumerated() {
+            guard let result, let found = result["routes"] as? [[[String: Any]]], let coverage = result["coverage"] as? [Double] else { continue }
+            for i in 0..<units[k].count {
+                let list = i < found.count ? found[i] : []
+                routes[k][i] += list
+                // An area is named when it covers part of the route or reported on it.
+                let share = i < coverage.count ? coverage[i] : 0
+                if share < 0.01, list.isEmpty { continue }
+                shares[k][i] += share
+                areas[k][i].append(source.area)
+            }
+            due = min(due, result["expires"] as? Double ?? .infinity, result["nextChange"] as? Double ?? .infinity)
         }
-        notes.append("\(result["credit"] as? String ?? "") Published \(ago(result["asOf"] as? Double ?? now, now)).")
-        due = min(due, result["expires"] as? Double ?? .infinity, result["nextChange"] as? Double ?? .infinity)
+        notes.append("\(first["credit"] as? String ?? "") Published \(ago(first["asOf"] as? Double ?? now, now)).")
         usable = true
         got.seen = true
     }
-    routes = routes.map { $0.sorted { ($0["metres"] as? Double ?? 0) < ($1["metres"] as? Double ?? 0) } }
     // A route that no usable source covers gets no tag at all, and one partly
     // covered is told which part was checked.
-    let cover: [Cover?] = (0..<count).map { areas[$0].isEmpty ? nil : Cover(full: shares[$0] >= 0.99, areas: areas[$0]) }
-    if usable, cover.allSatisfy({ $0 == nil }) { notes.append("No current official reports cover these routes.") }
+    let covers: [[Cover?]] = units.indices.map { k in (0..<units[k].count).map { areas[k][$0].isEmpty ? nil : Cover(full: shares[k][$0] >= 0.99, areas: areas[k][$0]) } }
+    if usable, covers.allSatisfy({ $0.allSatisfy { $0 == nil } }) { notes.append("No current official reports cover \(subject).") }
     let note = notes.joined(separator: " ") + " Open Government Licence v3.0. Reports are advisory and never change a route time."
-    return Judged(routes: routes, cover: cover, note: note, due: due)
+    return units.indices.map { k in
+        Judged(routes: routes[k].map { $0.sorted { ($0["metres"] as? Double ?? 0) < ($1["metres"] as? Double ?? 0) } }, cover: covers[k], note: note, due: due)
+    }
 }
 
 func planned(_ r: [String: Any], _ now: Double) -> Bool {

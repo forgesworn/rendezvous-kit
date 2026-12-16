@@ -134,6 +134,47 @@ JNIEXPORT void JNICALL FN(nPlanFree)(JNIEnv *env, jclass cls, jlong plan) {
   nav_plan_free(HANDLE(NavPlan, plan));
 }
 
+JNIEXPORT jlong JNICALL FN(nTripNew)(JNIEnv *env, jclass cls) {
+  (void)cls;
+  return made(env, nav_trip_new());
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nTripSet)(JNIEnv *env, jclass cls, jlong trip, jint leg, jlong plan, jint index) {
+  (void)cls;
+  return take(env, nav_trip_set(HANDLE(NavTrip, trip), (uint32_t)leg, HANDLE(NavPlan, plan), (uint32_t)index));
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nTripSummary)(JNIEnv *env, jclass cls, jlong trip, jbyteArray stays) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, stays, &a) ? take(env, nav_trip_summary(HANDLE(NavTrip, trip), IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nTripRecord)(JNIEnv *env, jclass cls, jlong trip, jbyteArray names, jbyteArray stays, jint index) {
+  (void)cls;
+  Borrowed a = {0}, b = {0};
+  int ok = borrow(env, names, &a) && borrow(env, stays, &b);
+  jbyteArray out = ok ? take(env, nav_trip_record(HANDLE(NavTrip, trip), IN(a), IN(b), (uint32_t)index)) : NULL;
+  give_back(env, &a);
+  give_back(env, &b);
+  return out;
+}
+
+JNIEXPORT jbyteArray JNICALL FN(nTripSavedSummary)(JNIEnv *env, jclass cls, jbyteArray record) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, record, &a) ? take(env, nav_trip_saved_summary(IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT void JNICALL FN(nTripFree)(JNIEnv *env, jclass cls, jlong trip) {
+  (void)env, (void)cls;
+  nav_trip_free(HANDLE(NavTrip, trip));
+}
+
 JNIEXPORT jlong JNICALL FN(nGuideNew)(JNIEnv *env, jclass cls, jbyteArray journey) {
   (void)cls;
   Borrowed a = {0};
@@ -146,6 +187,14 @@ JNIEXPORT jlong JNICALL FN(nGuideOpen)(JNIEnv *env, jclass cls, jbyteArray journ
   (void)cls;
   Borrowed a = {0};
   jlong out = borrow(env, journey, &a) ? made(env, nav_guide_open(IN(a), (uint32_t)stage)) : 0;
+  give_back(env, &a);
+  return out;
+}
+
+JNIEXPORT jlong JNICALL FN(nGuideOpenPart)(JNIEnv *env, jclass cls, jbyteArray record, jint part, jint stage) {
+  (void)cls;
+  Borrowed a = {0};
+  jlong out = borrow(env, record, &a) ? made(env, nav_guide_open_part(IN(a), (uint32_t)part, (uint32_t)stage)) : 0;
   give_back(env, &a);
   return out;
 }

@@ -1,7 +1,11 @@
 package dev.forgesworn.navigation.app
 
 import dev.forgesworn.navigation.NavCore
+import java.io.IOException
+import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.cos
+import kotlin.math.hypot
 
 /**
  * The debug state gallery. It exists only in check builds (Config.GALLERY),
@@ -64,8 +68,149 @@ object Gallery {
             v.refreshSaved()
         }
 
+        // ---------- Trips with stops: bayStops through the real core ----------
+        val bay = data.getJSONObject("stops")
+        val bayLegs = bay.getJSONArray("legs")
+        val bayNames = bay.getJSONArray("names")
+        fun at(o: JSONObject) = Pair(o.getDouble("lat"), o.getDouble("lon"))
+        val bayPlaces = listOf(bayLegs.getJSONObject(0).getJSONObject("request").getJSONObject("from"), bayLegs.getJSONObject(0).getJSONObject("request").getJSONObject("to"),
+            bayLegs.getJSONObject(1).getJSONObject("request").getJSONObject("to"), bayLegs.getJSONObject(2).getJSONObject("request").getJSONObject("to"))
+        val bayNameList = listOf(names.getString("from")) + (0 until bayNames.length()).map { bayNames.getString(it) }
+        fun placeAt(i: Int, name: String = bayNameList[i]) = Place(name, at(bayPlaces[i]).first, at(bayPlaces[i]).second)
+        val stays = bay.getJSONArray("stays").let { a -> (0 until a.length()).map { a.getInt(it) } }
+
+        /** Plan: start, the stops (stay 20 for the first) and the destination, chosen as the traveller would. */
+        fun planStops(count: Int = 2) {
+            v.choose("from", placeAt(0))
+            v.choose("to", placeAt(3))
+            v.stops.clear()
+            for (i in 0 until count) {
+                val stop = v.addStop()!!
+                v.choose(stop.key, placeAt(1 + i % 2))
+                stop.stay = if (i == 0) 20 else 0
+            }
+        }
+
+        fun stopsTraffic() {
+            val files = bay.getJSONObject("traffic")
+            v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now"))
+        }
+
+        /** The found trip: [count] legs from the fixture answers, with leg 1's walks checked unless [walks] is false. */
+        fun tripOf(count: Int = 3, walks: Boolean = true, end: Place? = null, stay: List<Int> = stays) {
+            val core = NavCore.trip()
+            val plans = ArrayList<NavCore.Plan>()
+            val reqs = ArrayList<JSONObject>()
+            for (k in 0 until count) {
+                val leg = bayLegs.getJSONObject(k)
+                val made = NavCore.plan(leg.getJSONObject("request").toString(), leg.getJSONObject("response").toString())
+                if (k == 0 && walks) {
+                    made.walk(0, NavCore.Stage.WALK, leg.getJSONObject("walk").toString())
+                    made.walk(0, NavCore.Stage.FIRST_WALK, leg.getJSONObject("firstWalk").toString())
+                }
+                core.set(k, made, 0)
+                plans += made
+                reqs += leg.getJSONObject("request")
+            }
+            val via = (1 until count).map { placeAt(it) }
+            val last = end ?: placeAt(count)
+            v.choose("from", placeAt(0))
+            v.choose("to", last)
+            v.openTrip(core, plans, reqs, placeAt(0), last, via, stay.take(count - 1), "drive")
+        }
+
+        /** Points along a path every [step] metres, for feeding the guidance as a person driving it would. */
+        fun along(path: JSONArray, step: Double = 30.0): List<Pair<Double, Double>> {
+            val out = ArrayList<Pair<Double, Double>>()
+            for (i in 0 until path.length() - 1) {
+                val a = path.getJSONArray(i)
+                val b = path.getJSONArray(i + 1)
+                val dLat = (b.getDouble(0) - a.getDouble(0)) * 111_000
+                val dLon = (b.getDouble(1) - a.getDouble(1)) * 111_000 * cos(Math.toRadians(a.getDouble(0)))
+                val n = maxOf(1, (hypot(dLat, dLon) / step).toInt())
+                for (j in 0 until n) out += Pair(a.getDouble(0) + (b.getDouble(0) - a.getDouble(0)) * j / n, a.getDouble(1) + (b.getDouble(1) - a.getDouble(1)) * j / n)
+            }
+            val end = path.getJSONArray(path.length() - 1)
+            out += Pair(end.getDouble(0), end.getDouble(1))
+            return out
+        }
+
+        fun feedAll(points: List<Pair<Double, Double>>, accuracy: Double = 5.0) {
+            val now = System.currentTimeMillis()
+            for ((i, p) in points.withIndex()) v.feed(p.first, p.second, accuracy, (now - (points.size - 1 - i) * 400L).toDouble())
+        }
+
+        /** Guidance on one part of the trip, opened as Start or Next would, then [how] feeds positions. */
+        fun followPart(part: Int, stage: NavCore.Stage?, how: String, count: Int = 3, end: Place? = null, stay: List<Int> = stays) {
+            tripOf(count, end = end, stay = stay)
+            val record = v.tripRecord()!!
+            v.startGuidance(null, quiet = true, stage = stage, record = record, part = part)
+            val path = v.info!!.getJSONArray("path")
+            val track = along(path)
+            when (how) {
+                "following" -> feedAll(track.take(maxOf(2, track.size / 3)))
+                "arrived" -> { feedAll(track); val last = track.last(); feedAll(listOf(last, last, last), 4.0) }
+                "away" -> {
+                    feedAll(track.take(maxOf(2, track.size / 3)))
+                    val p = track[maxOf(1, track.size / 3)]
+                    feedAll((0 until 6).map { Pair(p.first, p.second + (250 + it * 10) / 69_000.0) })
+                }
+            }
+        }
+
+        /** Each leg's answers in turn through the request seam, never the network. */
+        fun finding(how: String) {
+            planStops()
+            var asked = 0
+            v.sender = { _, abort ->
+                val k = asked++
+                when {
+                    k == 0 -> bayLegs.getJSONObject(0).getJSONObject("response").toString().toByteArray()
+                    how == "failed" -> throw IOException("Service unavailable (${bay.getJSONObject("errors").getJSONObject("noPath").getInt("status")})")
+                    else -> { abort.await(); throw IOException("cancelled") }
+                }
+            }
+            if (how == "cancelled") v.main.postDelayed({ v.cancelFinding() }, 1000)
+            v.findTrip(listOf(placeAt(0)) + v.stops.mapNotNull { it.place } + listOf(placeAt(3)), v.stops.map { it.stay })
+        }
+
         when (state) {
             "plan" -> {}
+            "plan-stops" -> planStops()
+            "plan-stops-full" -> planStops(4)
+            "plan-stops-error" -> {
+                planStops(2)
+                v.stops[1].place = null
+                v.stops[1].text = ""
+                screen.findFromGallery()
+            }
+            "consent-stops" -> { planStops(); screen.showConsentFromGallery("stops", "3") }
+            "plan-stops-finding" -> finding("finding")
+            "plan-stops-failed" -> finding("failed")
+            "plan-stops-cancelled" -> finding("cancelled")
+            "routes-stops" -> tripOf()
+            // One check for the whole trip, from the trip's own two shared files; the leg view lists its chosen option's reports.
+            "routes-stops-traffic" -> { tripOf(); stopsTraffic() }
+            "routes-stops-traffic-leg" -> { tripOf(); stopsTraffic(); v.openLeg(0) }
+            "routes-stops-leg" -> { tripOf(); v.openLeg(1) }
+            "routes-stops-leg-walk" -> { tripOf(walks = false); v.openLeg(1) }
+            "consent-walk-stop" -> { tripOf(walks = false); v.openLeg(1); screen.render(); screen.finalWalkFromGallery() }
+            "routes-stops-stopped" -> { followPart(1, NavCore.Stage.ROAD, "following"); v.stopByPerson() }
+            "consent-save-stops" -> { saved(); tripOf(); screen.render(); screen.saveFromGallery() }
+            "plan-saved-stops", "routes-saved-stops", "delete-confirm-stops" -> {
+                tripOf()
+                Saved.write(screen, v.tripRecord()!!)
+                v.closePlan()
+                v.refreshSaved()
+                if (state == "routes-saved-stops") v.openSaved()
+                if (state == "delete-confirm-stops") screen.confirmDeleteFromGallery()
+            }
+            "guide-stop-leg" -> followPart(0, NavCore.Stage.WALK, "following", count = 2)
+            "guide-stop-end" -> followPart(0, NavCore.Stage.WALK, "arrived")
+            "guide-stop-end-gap" -> followPart(1, NavCore.Stage.ROAD, "arrived")
+            "guide-stop-end-gap-long" -> followPart(1, NavCore.Stage.ROAD, "arrived", end = placeAt(3, names.getString("toLong")), stay = listOf(20, 20))
+            "guide-trip-arrived" -> followPart(2, NavCore.Stage.ROAD, "arrived")
+            "consent-reroute-stop" -> { followPart(1, NavCore.Stage.ROAD, "away"); screen.rerouteFromGallery() }
             "plan-matches" -> { v.toText = "Card"; v.fromText = ""; screen.typeInto("to") }
             // Landmarks from the built-in lists, ranked near the chosen start, with their credit.
             "plan-places" -> {
@@ -82,7 +227,7 @@ object Gallery {
             "consent-walk" -> { plan("walks"); screen.showConsentFromGallery("walk", "127") }
             "plan-saved" -> saved()
             "plan-offline-saved" -> saved(offline = true)
-            "consent-save" -> { saved(); plan("routes-2"); screen.showConsentFromGallery("save", v.saved?.name) }
+            "consent-save" -> { saved(); plan("routes-2"); screen.render(); screen.saveFromGallery() }
             "routes-saved" -> { saved(); v.openSaved() }
             "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
             "consent-traffic" -> { plan("routes-2"); screen.showConsentFromGallery("traffic", null) }

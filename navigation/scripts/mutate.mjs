@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
-import { bayLanes, bayWalks, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
+import { bayLanes, bayStops, bayWalks, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
 
 const rounds = Number(process.argv[2] ?? 1500)
 const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -103,6 +103,28 @@ const walked = (() => {
 })()
 assert.ok(walked.firstWalk && walked.walk, 'The fuzzed journey carries both walks')
 const stages = ['firstWalk', 'road', 'walk']
+// A saved trip with two stops, and plans for its legs, so trips, records and
+// parts are tried too.
+const stops = bayStops()
+const legPlans = () =>
+  stops.legs.map((leg) => {
+    const p = core.plan(leg.request, leg.response)
+    if (leg.firstWalk) {
+      p.walk(0, 'firstWalk', leg.firstWalk)
+      p.walk(0, 'walk', leg.walk)
+    }
+    return p
+  })
+const savedTrip = (() => {
+  const plans = legPlans()
+  const t = core.trip()
+  plans.forEach((p, i) => t.set(i, p, 0))
+  const out = t.record(stops.names, [15, 0], 0)
+  t.free()
+  for (const p of plans) p.free()
+  return out
+})()
+assert.equal(savedTrip.parts.length, 3, 'The fuzzed trip has three parts')
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
 const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows
 let directory = null
@@ -210,6 +232,80 @@ for (let i = 0; i < rounds; i++) {
     core.postcodeArea(pick(['CF99 1SN', '', 'ZZ', '\ud800', '9'.repeat(300)]))
     core.postcodeMatch(variant(pack), pick(['CF99 1SN', 'CF10', '', 'é']))
   })
+}
+
+// Trips: legs set in any place from any option, damaged stays, names and
+// records, and parts followed by stage.
+for (let i = 0; i < Math.ceil(rounds / 3); i++) {
+  const plans = legPlans()
+  await attempt('trip', () => {
+    const t = core.trip()
+    try {
+      for (let k = 0; k < 7; k++) attempt('trip set', () => t.set(pick([0, 1, 2, 3, 4, 5, 6, -1, 2 ** 31]), pick(plans), pick([0, 1, 2, -1, NaN, 2 ** 31])))
+      attempt('trip summary', () => t.summary(rand() < 0.6 ? variant([15, 0]) : pick(['', '[]', '[0,0,0,0]', JSON.stringify(Array(5000).fill(120)), '[1e999]', '[-0]'])))
+      attempt('trip record', () =>
+        t.record(rand() < 0.5 ? variant(stops.names) : JSON.stringify(rand() < 0.5 ? stops.names : Array(4000).fill('é'.repeat(50))), rand() < 0.7 ? variant([15, 0]) : '[15,0]', pick([0, 1, 2, 3, -1, 2 ** 31])))
+    } finally {
+      t.free()
+    }
+  })
+  for (const p of plans) p.free()
+  await attempt('saved trip summary', () => core.savedTripSummary(rand() < 0.9 ? variant(savedTrip) : JSON.stringify(savedTrip)))
+  await attempt('part', () => {
+    const g = core.guidePart(rand() < 0.9 ? variant(savedTrip) : JSON.stringify(savedTrip), pick([0, 1, 2, 3, -1, 2 ** 31]), pick(stages))
+    try {
+      g.info()
+      for (let k = 0; k < 4; k++) g.fix(pick([castle.lat, senedd.lat, NaN, 91]), pick([castle.lon, senedd.lon, Infinity]), pick([5, NaN]), pick([1000 * k, NaN]))
+      const ask = { from: castle, to: senedd, mode: pick(['walk', 'drive', 'boat']) }
+      attempt('part replace', () => g.replace(rand() < 0.3 ? variant(ask) : JSON.stringify(ask), variant(pick([bay.walk.response, bay.response]))))
+      g.info()
+    } finally {
+      g.free()
+    }
+  })
+}
+// Null handles and outsized inputs straight through the exports, which no
+// binding passes on.
+{
+  const { instance } = await WebAssembly.instantiate(wasm)
+  const raw = instance.exports
+  const read = (buf) => {
+    const view = new DataView(raw.memory.buffer)
+    const text = new TextDecoder().decode(new Uint8Array(raw.memory.buffer, view.getUint32(buf, true), view.getUint32(buf + 4, true)))
+    raw.nav_buffer_free(buf)
+    return JSON.parse(text)
+  }
+  // A trap here throws out of the script; an answer must be an error.
+  const refused = (label, buf) => {
+    assert.equal(typeof read(buf).error, 'string', label + ' is refused')
+    ordinary++
+  }
+  const put = (text) => {
+    const data = new TextEncoder().encode(text)
+    const ptr = raw.nav_alloc(data.length)
+    new Uint8Array(raw.memory.buffer, ptr, data.length).set(data)
+    return [ptr, data.length]
+  }
+  const trip = raw.nav_trip_new()
+  const [sp, sl] = put(JSON.stringify(Array(200000).fill(0)))
+  const [np, nl] = put(JSON.stringify(Array(200000).fill('Stop')))
+  const [rp, rl] = put(JSON.stringify({ ...savedTrip, parts: Array(5000).fill(savedTrip.parts[0]) }))
+  refused('null trip set', raw.nav_trip_set(0, 0, 0, 0))
+  refused('null plan set', raw.nav_trip_set(trip, 0, 0, 0))
+  refused('null trip summary', raw.nav_trip_summary(0, sp, sl))
+  refused('null trip record', raw.nav_trip_record(0, np, nl, sp, sl, 0))
+  refused('empty trip summary', raw.nav_trip_summary(trip, sp, sl))
+  refused('empty trip record', raw.nav_trip_record(trip, np, nl, sp, sl, 0))
+  refused('null input record', raw.nav_trip_record(trip, 0, 0, 0, 0, 0))
+  assert.equal(raw.nav_guide_open_part(rp, rl, 0, 1), 0, 'An outsized trip is refused')
+  assert.equal(raw.nav_guide_open_part(0, 0, 0, 1), 0, 'An empty trip is refused')
+  ordinary += 2
+  refused('part error', raw.nav_error())
+  refused('empty saved summary', raw.nav_trip_saved_summary(0, 0))
+  refused('outsized saved summary', raw.nav_trip_saved_summary(rp, rl))
+  raw.nav_trip_free(0)
+  raw.nav_trip_free(trip)
+  for (const [ptr, len] of [[sp, sl], [np, nl], [rp, rl]]) raw.nav_dealloc(ptr, len)
 }
 
 // Valid fixes in extreme sequences on a real journey.

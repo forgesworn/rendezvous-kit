@@ -714,7 +714,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         (trip.waiting ? 'Includes ' + duration(trip.waiting) + ' at stops.' : 'No time added at stops.') +
         (trip.hasGap ? ' Allow extra time for access.' : '')
     }
-    if (trip?.warnings?.includes('Toll')) status.textContent += ' Includes a toll.'
+    if (trip?.warnings?.includes('Tolls')) status.textContent += ' Includes a toll.'
     if (trip?.warnings?.includes('Rough surface')) status.textContent += ' Some surfaces may be rough.'
     if (trip?.ferry) status.textContent += ' Includes a ferry. Check sailings and fares.'
     if (trip && gaps(trip)?.some(Boolean)) status.textContent += ' ' + accessNote(gaps(trip))

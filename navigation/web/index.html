@@ -43,6 +43,18 @@
               <button id="here" type="button" class="secondary">Use my location</button>
               <button type="button" class="pick" data-field="from">Choose on the map</button>
             </div>
+            <section id="stops" class="stops" aria-labelledby="stops-title" hidden>
+              <div class="stops-head">
+                <h2 id="stops-title">Stops on the way</h2>
+                <span class="stops-slot"></span>
+              </div>
+              <ol id="stop-list" class="stop-list"></ol>
+            </section>
+            <div class="stops-actions">
+              <button id="add-stop" type="button" class="text">Add a stop</button>
+              <p id="stops-full" class="hint" hidden>Up to four stops.</p>
+              <button id="reverse" type="button" class="text" hidden>Reverse trip</button>
+            </div>
           </div>
           <div class="plan-b">
             <fieldset class="segments">
@@ -58,11 +70,13 @@
               <label class="chip"><input type="checkbox" name="avoid" value="ferries" /><span>Ferries</span></label>
             </fieldset>
             <button id="find" type="submit" class="primary">Find routes</button>
+            <button id="cancel-find" type="button" class="secondary" hidden>Cancel</button>
             <p id="status" class="status" role="status" aria-live="polite"></p>
             <div id="saved" class="card saved" hidden>
               <h2 id="saved-title">Saved route</h2>
               <p class="saved-name"><strong id="saved-name"></strong></p>
               <p id="saved-detail" class="hint"></p>
+              <p id="saved-offline" class="saved-offline" hidden></p>
               <div class="row">
                 <button id="open-saved" type="button" class="secondary">Open</button>
                 <button id="forget-saved" type="button" class="text danger">Delete</button>
@@ -78,6 +92,7 @@
               <ul>
                 <li>A postcode lookup sends only the area letters to <span class="host"></span>.</li>
                 <li>Finding routes sends your start and destination to <span class="host"></span>. If you set the start with Use my location, that start is your position.</li>
+                <li>A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.</li>
                 <li>A new route from where you are sends your current position and the destination.</li>
                 <li>Checking traffic downloads two shared files and sends nothing about your routes.</li>
                 <li>Searching the full place lists downloads two shared files and sends nothing about your search. They are kept only until you close this page.</li>
@@ -104,9 +119,16 @@
       <section id="routes" class="sheet" aria-labelledby="routes-title" hidden>
         <button id="back" type="button" class="secondary back">Back</button>
         <div class="routes-body">
-          <h2 id="routes-title">Routes to <span id="routes-to"></span></h2>
+          <h2 id="routes-title"><span id="routes-words"></span><span id="routes-to"></span></h2>
           <p id="routes-from" class="supporting"></p>
+          <p id="leg-line" class="hint" hidden></p>
           <p id="routes-status" class="status" role="status" aria-live="polite"></p>
+          <div id="trip-block" class="trip-block">
+            <p id="trip-totals" class="totals"><span id="trip-time" class="route-time" aria-hidden="true"></span> <span id="trip-km" class="route-distance" aria-hidden="true"></span><span id="trip-spoken" class="sr-only"></span></p>
+            <p id="trip-stays" class="hint"></p>
+            <p id="trip-ferry" class="hint"></p>
+            <ol id="leg-list" class="leg-list"></ol>
+          </div>
           <ol id="route-list" class="route-list"></ol>
           <section id="walks-section" class="walks" aria-labelledby="walks-title" hidden>
             <h3 id="walks-title">Walking</h3>
@@ -152,9 +174,11 @@
         </div>
         <div class="guide-bar">
           <p class="trip"><span id="eta"></span> <span id="left"></span></p>
-          <p id="arrival" class="trip arrival" hidden></p>
+          <p id="finish" class="trip finish" hidden></p>
           <button id="reroute" type="button" class="action" hidden>New route from here</button>
           <button id="next-stage" type="button" class="action" hidden></button>
+          <span id="next-desc" class="sr-only"></span>
+          <p id="arrival" class="trip arrival" hidden></p>
           <div class="controls">
             <button id="voice" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span><span>Voice</span></button>
             <button id="stop" type="button" class="stop">Stop</button>
@@ -163,6 +187,7 @@
       </section>
 
       <p id="guide-announce" class="sr-only" aria-live="polite"></p>
+      <p id="plan-announce" class="sr-only" aria-live="polite"></p>
 
       <dialog id="consent" aria-labelledby="consent-title">
         <form method="dialog">

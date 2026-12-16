@@ -41,6 +41,7 @@ final class ReplayTests: XCTestCase {
         }
         func plan(_ name: Substring) -> NavCore.Plan { open[String(name)] as! NavCore.Plan }
         func guide(_ name: Substring) -> NavCore.Guide { open[String(name)] as! NavCore.Guide }
+        func trip(_ name: Substring) -> NavCore.Trip { open[String(name)] as! NavCore.Trip }
         for (i, row) in lines.enumerated() {
             let f = row.split(separator: "\t", omittingEmptySubsequences: false)
             let line = i + 1
@@ -53,8 +54,14 @@ final class ReplayTests: XCTestCase {
             case "plan_journey": expect(line, try plan(f[1]).journey(UInt32(f[2])!, name: String(f[3])), f[4])
             case "plan_walk_request": expect(line, try plan(f[1]).walkRequest(UInt32(f[2])!, code: UInt32(f[3])!), f[4])
             case "plan_walk": expect(line, try plan(f[1]).walk(UInt32(f[2])!, code: UInt32(f[3])!, response: String(f[4])), f[5])
+            case "trip_new": made(line, f[1], f[2]) { try NavCore.trip() }
+            case "trip_set": expect(line, try trip(f[1]).set(UInt32(f[2])!, plan: plan(f[3]), index: UInt32(f[4])!), f[5])
+            case "trip_summary": expect(line, try trip(f[1]).summary(stays: String(f[2])), f[3])
+            case "trip_record": expect(line, try trip(f[1]).record(names: String(f[2]), stays: String(f[3]), index: UInt32(f[4])!), f[5])
+            case "trip_saved_summary": expect(line, NavCore.savedTripSummary(record: String(f[1])), f[2])
             case "guide_new": made(line, f[1], f[3]) { try NavCore.guide(journey: String(f[2])) }
             case "guide_open": made(line, f[1], f[4]) { try NavCore.guide(journey: String(f[2]), code: UInt32(f[3])!) }
+            case "guide_open_part": made(line, f[1], f[5]) { try NavCore.guide(record: String(f[2]), part: UInt32(f[3])!, code: UInt32(f[4])!) }
             case "guide_info": expect(line, try guide(f[1]).info(), f[2])
             case "guide_reroute": expect(line, try guide(f[1]).reroute(lat: n(2), lon: n(3)), f[4])
             case "guide_replace": expect(line, try guide(f[1]).replace(request: String(f[2]), response: String(f[3])), f[4])
@@ -65,7 +72,7 @@ final class ReplayTests: XCTestCase {
             case "directory_new":
                 made(line, f[1], f[6]) { try NavCore.directory(towns: Data(f[2].utf8), landmarks: Data(f[3].utf8), streets: hex(f[4]), complete: f[5] == "1") }
             case "directory_search": expect(line, try (open[String(f[1])] as! NavCore.Directory).search(String(f[2])), f[3])
-            case "plan_free", "guide_free", "towns_free", "directory_free": open.removeValue(forKey: String(f[1]))!.close()
+            case "plan_free", "trip_free", "guide_free", "towns_free", "directory_free": open.removeValue(forKey: String(f[1]))!.close()
             case "postcode_area": expect(line, NavCore.postcodeArea(String(f[1])), f[2])
             case "postcode_match": expect(line, NavCore.postcodeMatch(pack: String(f[1]), query: String(f[2])), f[3])
             default: return XCTFail("line \(line): unknown operation \(f[0])")

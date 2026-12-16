@@ -128,6 +128,9 @@ class GuidanceService : Service() {
             else -> g.distance
         }
 
+        /** The time line; on the way to a stop it names the stop: "Stop 1 about 15:32". */
+        private fun sub(g: GuideText) = Regex("^Arrive at stop (\\d+) about (.*)$").find(g.eta)?.let { "Stop ${it.groupValues[1]} about ${it.groupValues[2]}" } ?: g.eta
+
         private fun notification(context: Context): Notification {
             val g = Visit.guide
             val open = PendingIntent.getActivity(context, 0,
@@ -148,7 +151,7 @@ class GuidanceService : Service() {
                 .setColor(0xFF006D8F.toInt())
                 .setContentTitle(title(g))
                 .setContentText(g.turn)
-                .setSubText(g.eta)
+                .setSubText(sub(g))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_NAVIGATION)

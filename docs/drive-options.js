@@ -109,7 +109,7 @@ export function drivingOptions({ avoid, current, roads, points, stays, area, dur
         : duration(Math.abs(delta)) + (delta > 0 ? ' longer' : ' faster')
     $('key').hidden = !current
     const notes = ['Driving only. Excludes traffic, walks and stops.']
-    if (next.warnings.includes('Toll')) notes.push('Includes a toll.')
+    if (next.warnings.includes('Tolls')) notes.push('Includes a toll.')
     if (next.ferry) notes.push('Ferry times vary. Check sailings.')
     if (next.warnings.includes('Rough surface')) notes.push('Rough surface.')
     if (next.hasGap || next.gaps?.some(Boolean)) notes.push('Check access at route ends.')

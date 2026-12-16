@@ -2,6 +2,10 @@
 import assert from 'node:assert/strict'
 import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from '../web/glyphs.js'
 import { across, fitIsles, nearWords, projection, usableAcross } from '../web/picker.js'
+import { canReverse, describeTrip, finishIn, moveStop, reverseTrip, sentCount, startLabel, stayLabel, stayOptions, stopProblem, stoppedStatus, timeLinePrefix, tripStatus } from '../web/stops.js'
+import { loadCore } from '../web/core.js'
+import { bayStops } from './fixtures.mjs'
+import { readFileSync } from 'node:fs'
 
 const none = [0, 25, 30, 31, 32, 33, 34, 35, 36]
 for (let type = 0; type <= 38; type++) {
@@ -64,3 +68,144 @@ assert.equal(nearWords([]), '')
 assert.equal(nearWords(['Butetown']), 'Near Butetown')
 assert.equal(nearWords(['Butetown', 'Atlantic Wharf', 'Grangetown']), 'Near Butetown and Atlantic Wharf')
 console.log('Picker nearest names passed')
+
+// Stays are worded as the planner words them.
+assert.deepEqual(stayOptions.map(stayLabel), ['No stay', '5 min', '10 min', '15 min', '20 min', '25 min', '30 min', '45 min', '1 h', '1 h 30 min', '2 h'])
+assert.equal(stayLabel(75), '1 h 15 min')
+
+// reverseTrip: [A, s1(20), s2(0), B] becomes [B, s2(0), s1(20), A]; a position is never reversed into a destination.
+const [A, B] = [{ name: 'A' }, { name: 'B' }]
+const s1 = { place: { name: 's1' }, stay: 20 }
+const s2 = { place: { name: 's2' }, stay: 0 }
+assert.deepEqual(reverseTrip({ from: A, to: B, stops: [s1, s2] }), { from: B, to: A, stops: [s2, s1] })
+assert.equal(canReverse({ from: A, to: B }), true)
+assert.equal(canReverse({ from: { ...A, at: 1 }, to: B }), false, 'a position start cannot be reversed')
+assert.equal(canReverse({ from: A, to: null }), false)
+assert.equal(canReverse({ from: null, to: B }), false)
+// moveStop: the stay travels with the stop; the ends do not move.
+assert.deepEqual(moveStop([s1, s2], 1, -1), [s2, s1])
+assert.equal(moveStop([s1, s2], 0, -1).length, 2)
+const edge = [s1, s2]
+assert.equal(moveStop(edge, 0, -1), edge)
+assert.equal(moveStop(edge, 1, 1), edge)
+// Problems with stops are reported against the stop, from 1.
+const here = { lat: 51.48, lon: -3.18 }
+assert.deepEqual(stopProblem(here, [{ place: here }, { place: null }]), { index: 0, text: 'This is the same place as the one before it. Choose another, or remove it.' })
+assert.deepEqual(stopProblem(here, [{ place: { lat: 51.47, lon: -3.17 } }, { place: null }]), { index: 1, text: 'Choose stop 2 from the list, or remove it.' })
+assert.equal(stopProblem(here, [{ place: { lat: 51.47, lon: -3.17 } }]), null)
+// The count that ends every failure and cancel status.
+assert.equal(sentCount(2, 3), '2 of 3 requests were sent')
+assert.equal(sentCount(1, 3), '1 of 3 requests was sent')
+assert.equal(tripStatus('cancelled', { legs: 3, sent: 2 }), 'Cancelled. 2 of 3 requests were sent; the rest were not.')
+assert.equal(tripStatus('noRoute', { leg: 2, legs: 3, sent: 2, reason: 'No path' }), 'No route for leg 2 of 3: No path. 2 of 3 requests were sent.')
+assert.equal(tripStatus('unusable', { leg: 2, legs: 3, sent: 2 }), 'No usable route for leg 2 of 3. One of its points is too far from a road. 2 of 3 requests were sent.')
+assert.equal(tripStatus('lost', { leg: 1, legs: 2, sent: 1, host: 'h.example' }), 'Leg 1 of 2 could not reach h.example. 1 of 2 requests was sent.')
+assert.equal(tripStatus('offline', { leg: 1, legs: 2, sent: 1 }), 'You are offline. Finding a route needs a connection. 1 of 2 requests was sent.')
+assert.equal(startLabel(null, 3), 'Start')
+assert.equal(startLabel({ part: 1 }, 3), 'Start leg 2 of 3')
+console.log('Stops: stays, reverse, move, problems and counts passed')
+
+// Against the core on bayStops: the trip's words, and the time line prefix for each part and stage.
+const core = await loadCore(readFileSync(new URL('../web/core.wasm', import.meta.url)))
+const stops = bayStops()
+const bytes = (x) => new TextEncoder().encode(JSON.stringify(x))
+const plans = stops.legs.map((leg) => {
+  const plan = core.plan(leg.request, bytes(leg.response))
+  if (leg.firstWalk) plan.walk(0, 'firstWalk', bytes(leg.firstWalk))
+  if (leg.walk) plan.walk(0, 'walk', bytes(leg.walk))
+  return plan
+})
+const tripCore = core.trip()
+plans.forEach((plan, k) => tripCore.set(k, plan, 0))
+const summary = tripCore.summary([20, 0])
+const words = describeTrip(summary, { names: stops.names.slice(0, 3), choices: plans.map((p) => p.summary().length), selected: [0, 0, 0] })
+assert.equal(words.time, '40 min')
+assert.equal(words.distance, '7.0 km')
+assert.equal(words.stays, 'Includes 20 min of stays')
+assert.equal(words.ferry, 'Includes a ferry. Check its times before you go.')
+assert.equal(words.spoken, 'Trip, 40 min, 7.0 km, includes 20 min of stays')
+assert.deepEqual(
+  words.legs.map((l) => [l.time, l.detail, l.choice]),
+  [['10 min', '2.8 km · Stay 20 min', 'Route 1 of 2 · Change'], ['3 min', '1.1 km', 'Route 1 of 2 · Change'], ['7 min', '3.2 km', 'Directions']],
+)
+assert.deepEqual(words.legs[2].chips, ['Ferry', 'Tolls', 'Rough surface'])
+assert.equal(words.legs[1].lines[0], 'Unrouted · 66 m at start · 42 m at finish. Allow extra time.')
+assert.match(words.legs[0].label, /^Leg 1 of 3, to stop 1, Senedd\. 10 min, 2\.8 km\. Stay 20 min\. First walk/)
+// A traffic chip goes last, after the core's warnings, and changes no time, distance or total.
+const checked = describeTrip(summary, { names: stops.names.slice(0, 3), choices: [2, 2, 1], selected: [0, 0, 0], traffic: ['1 report nearby', null, 'No reports nearby'] })
+assert.deepEqual(checked.legs[2].chips, ['Ferry', 'Tolls', 'Rough surface', 'No reports nearby'])
+assert.deepEqual(checked.legs.map((l) => l.traffic), [true, false, true])
+assert.match(checked.legs[0].label, /1 report nearby\. Route 1 of 2\. Change\.$/)
+const bare = (w) => JSON.stringify([w.time, w.distance, w.stays, w.ferry, w.spoken, w.legs.map((l) => [l.name, l.time, l.detail, l.lines, l.choice])])
+assert.equal(bare(checked), bare(words), 'Traffic changes no figure')
+// Another option on leg 2 changes the leg and the totals, not the minutes.
+tripCore.set(1, plans[1], 1)
+const other = describeTrip(tripCore.summary([20, 0]), { names: stops.names, choices: [2, 2, 1], selected: [0, 1, 0] })
+assert.deepEqual([other.time, other.distance, other.legs[1].detail, other.legs[1].choice], ['40 min', '7.1 km', '1.2 km', 'Route 2 of 2 · Change'])
+tripCore.set(1, plans[1], 0)
+
+// timeLinePrefixForTrips: the prefix follows the core's own fields.
+const record = tripCore.record(stops.names, [20, 0], 0)
+const prefix = (part, stage) => {
+  const session = core.guidePart(record, part, stage)
+  try {
+    return timeLinePrefix(session.info())
+  } finally {
+    session.free()
+  }
+}
+// The finish line follows the core's own minutes after a stage, and is absent with a ferry ahead.
+assert.equal(finishIn({}, 5), null)
+assert.equal(finishIn({ afterMinutes: 27 }, 5), 32)
+const open = (part, stage) => {
+  const session = core.guidePart(record, part, stage)
+  try {
+    return session.info()
+  } finally {
+    session.free()
+  }
+}
+assert.equal(open(0, 'road').afterMinutes, undefined, 'A ferry ahead gives no minutes after')
+const dry = (leg) => ({ ...leg, response: JSON.parse(JSON.stringify(leg.response, (k, v) => (k === 'ferry' ? undefined : v))) })
+const tripDry = core.trip()
+stops.legs.forEach((leg, k) => tripDry.set(k, core.plan(dry(leg).request, bytes(dry(leg).response)), 0))
+const recordDry = tripDry.record(stops.names, [20, 0], 0)
+const dryInfo = (part) => {
+  const session = core.guidePart(recordDry, part, 'road')
+  try {
+    return session.info()
+  } finally {
+    session.free()
+  }
+}
+const dryTotals = core.savedTripSummary(recordDry)
+// Minutes after the first leg's road: its stay, then legs 2 and 3.
+assert.equal(dryInfo(0).afterMinutes, dryTotals.legs[0].stay + dryTotals.legs[1].minutes + dryTotals.legs[2].minutes)
+assert.equal(dryInfo(2).afterMinutes, 0, 'Nothing follows the last leg')
+assert.ok(Math.abs(dryInfo(0).minutes + dryInfo(0).afterMinutes - dryTotals.durationMinutes) <= 1, 'This stage plus what follows is the whole trip')
+// The saved trip is totalled from its record alone, and says what the live trip said.
+const liveWords = describeTrip(tripCore.summary([20, 0]), { names: stops.names, choices: [2, 2, 1], selected: [0, 0, 0] })
+const savedSummary = core.savedTripSummary(record)
+assert.deepEqual(describeTrip(savedSummary, { names: stops.names, choices: [1, 1, 1], selected: [0, 0, 0] }).legs.map((l) => [l.time, l.detail]), liveWords.legs.map((l) => [l.time, l.detail]))
+assert.equal(describeTrip(savedSummary, { names: stops.names, choices: [1, 1, 1], selected: [0, 0, 0] }).legs[0].choice, 'Directions', 'A saved trip offers no choice')
+assert.equal(prefix(0, 'firstWalk'), 'First walk ends about ')
+assert.equal(prefix(0, 'road'), 'Road route ends about ')
+assert.equal(prefix(0, 'walk'), 'Arrive at stop 1 about ')
+assert.equal(prefix(1, 'road'), 'Arrive at stop 2 about ')
+assert.equal(prefix(2, 'road'), 'Arrive about ')
+const two = core.guide(core.plan(stops.legs[2].request, bytes(stops.legs[2].response)).journey(0, 'Cardiff Castle'))
+assert.equal(timeLinePrefix(two.info()), 'Arrive about ', 'a two-point journey still arrives')
+two.free()
+// What Next opens is the core's: a stop names its part and stage, inside a part the next stage follows.
+const at = (part, stage) => {
+  const session = core.guidePart(record, part, stage)
+  const info = session.info()
+  session.free()
+  return [info.nextPart, info.nextStage, info.stop, info.stay]
+}
+assert.deepEqual(at(0, 'walk'), [1, 'road', 'Stop 1 of 2', 20])
+assert.deepEqual(at(1, 'road').slice(0, 3), [2, 'road', 'Stop 2 of 2'])
+assert.deepEqual(at(0, 'road').slice(0, 2), [undefined, undefined])
+assert.equal(stoppedStatus({ part: 1, parts: 3 }, false), 'Guidance stopped on leg 2 of 3. Location is off.')
+assert.equal(stoppedStatus({ part: 0, parts: 3 }, true), 'Guidance stopped at stop 1 of 2. Location is off.')
+console.log('Trip words and time line prefixes for trips passed')

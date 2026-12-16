@@ -7,7 +7,7 @@ package dev.forgesworn.navigation
  * holds. A failed call returns `{"error":"..."}`; a failed constructor throws
  * [IllegalArgumentException] with that JSON as its message.
  *
- * Plans, guides and directories are each locked while in use, so calls from
+ * Plans, trips, guides and directories are each locked while in use, so calls from
  * different threads are taken one at a time. Close each when finished.
  */
 object NavCore {
@@ -25,6 +25,17 @@ object NavCore {
     fun guide(journey: String, stage: Stage = Stage.ROAD): Guide = guide(journey, stage.code)
 
     internal fun guide(journey: String, code: Int): Guide = Guide(nGuideOpen(journey.utf8(), code))
+
+    /** Check a whole saved trip with stops, as JSON from [Trip.record], then follow one [stage] of part [part]. */
+    fun guidePart(record: String, part: Int, stage: Stage): Guide = guidePart(record, part, stage.code)
+
+    internal fun guidePart(record: String, part: Int, code: Int): Guide = Guide(nGuideOpenPart(record.utf8(), part, code))
+
+    /** A trip with stops, built from separately planned legs with [Trip.set]. */
+    fun trip(): Trip = Trip(nTripNew())
+
+    /** The totals and leg times of a saved trip with stops, as JSON from [Trip.record], in [Trip.summary]'s shape. */
+    fun savedTripSummary(record: String): String = text(nTripSavedSummary(record.utf8()))
 
     /** A journey's parts in travel order, as the core numbers them and names them in JSON. */
     enum class Stage(internal val code: Int, val key: String) {
@@ -76,6 +87,22 @@ object NavCore {
         @Synchronized fun journey(index: Int, name: String): String = text(nPlanJourney(live(), index, name.utf8()))
     }
 
+    class Trip internal constructor(handle: Long) : Owned(handle, ::nTripFree) {
+        /**
+         * Copy option [index] of [plan], with its checked walks, into leg [leg]: the next leg appends, an earlier
+         * one is replaced. Returns the summary with no stays.
+         */
+        fun set(leg: Int, plan: Plan, index: Int): String =
+            synchronized(this) { synchronized(plan) { text(nTripSet(live(), leg, plan.live(), index)) } }
+
+        /** Totals and each leg's times from minute 0, given the stays between legs as a JSON array of minutes. */
+        @Synchronized fun summary(stays: String): String = text(nTripSummary(live(), stays.utf8()))
+
+        /** The planner's saved trip (version 2), given each leg's destination name as a JSON array. */
+        @Synchronized fun record(names: String, stays: String, index: Int): String =
+            text(nTripRecord(live(), names.utf8(), stays.utf8(), index))
+    }
+
     class Guide internal constructor(handle: Long) : Owned(handle, ::nGuideFree) {
         @Synchronized fun info(): String = text(nGuideInfo(live()))
 
@@ -104,7 +131,7 @@ object NavCore {
 
     /** A core handle, released once. */
     abstract class Owned internal constructor(private var handle: Long, private val release: (Long) -> Unit) : AutoCloseable {
-        protected fun live(): Long {
+        internal fun live(): Long {
             check(handle != 0L) { "Released" }
             return handle
         }
@@ -126,8 +153,15 @@ object NavCore {
     @JvmStatic private external fun nPlanTraffic(plan: Long, snapshot: ByteArray, now: Double, source: Int): ByteArray
     @JvmStatic private external fun nPlanJourney(plan: Long, index: Int, name: ByteArray): ByteArray
     @JvmStatic private external fun nPlanFree(plan: Long)
+    @JvmStatic private external fun nTripNew(): Long
+    @JvmStatic private external fun nTripSet(trip: Long, leg: Int, plan: Long, index: Int): ByteArray
+    @JvmStatic private external fun nTripSummary(trip: Long, stays: ByteArray): ByteArray
+    @JvmStatic private external fun nTripRecord(trip: Long, names: ByteArray, stays: ByteArray, index: Int): ByteArray
+    @JvmStatic private external fun nTripSavedSummary(record: ByteArray): ByteArray
+    @JvmStatic private external fun nTripFree(trip: Long)
     @JvmStatic private external fun nGuideNew(journey: ByteArray): Long
     @JvmStatic private external fun nGuideOpen(journey: ByteArray, stage: Int): Long
+    @JvmStatic private external fun nGuideOpenPart(record: ByteArray, part: Int, stage: Int): Long
     @JvmStatic private external fun nGuideInfo(session: Long): ByteArray
     @JvmStatic private external fun nGuideReroute(session: Long, lat: Double, lon: Double): ByteArray
     @JvmStatic private external fun nGuideReplace(session: Long, request: ByteArray, response: ByteArray): ByteArray

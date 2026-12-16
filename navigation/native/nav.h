@@ -6,7 +6,7 @@
  * A failed call returns {"error":"..."}. A constructor that fails returns
  * NULL; call nav_error on the same thread, straight away, for the reason.
  *
- * Handles are not thread-safe. Use each plan, session and directory from one
+ * Handles are not thread-safe. Use each plan, trip, session and directory from one
  * thread at a time, and free it exactly once. The core performs no I/O and
  * reads no clock: times are milliseconds since the Unix epoch.
  *
@@ -30,6 +30,7 @@ typedef struct NavBuffer {
 } NavBuffer;
 
 typedef struct NavPlan NavPlan;
+typedef struct NavTrip NavTrip;
 typedef struct NavSession NavSession;
 typedef struct NavTowns NavTowns;
 typedef struct NavDirectory NavDirectory;
@@ -57,10 +58,30 @@ NavBuffer *nav_plan_traffic(const NavPlan *plan, const uint8_t *ptr, size_t len,
 NavBuffer *nav_plan_journey(const NavPlan *plan, uint32_t index, const uint8_t *ptr, size_t len);
 void nav_plan_free(NavPlan *plan);
 
+/* A trip with stops: each leg planned on its own (nav_route_request, then
+ * nav_plan_new), its chosen option copied in with nav_trip_set. At most five
+ * legs, all by one mode; leg == the number of legs appends, a lower one
+ * replaces. nav_trip_set replies with the summary for no stays.
+ * stays: a JSON array of whole minutes, 0 to 120, one between each pair of
+ * legs. names: a JSON array of each leg's destination name. */
+NavTrip *nav_trip_new(void);
+NavBuffer *nav_trip_set(NavTrip *trip, uint32_t leg, const NavPlan *plan, uint32_t index);
+NavBuffer *nav_trip_summary(const NavTrip *trip, const uint8_t *ptr, size_t len);
+/* The planner's saved trip {version: 2, index, stays, parts}, checked as
+ * nav_guide_open_part checks it. */
+NavBuffer *nav_trip_record(const NavTrip *trip, const uint8_t *names_ptr, size_t names_len, const uint8_t *stays_ptr, size_t stays_len, uint32_t index);
+/* The totals and leg times of a saved trip, in nav_trip_summary's shape,
+ * reckoned from the saved parts and the record's stays. */
+NavBuffer *nav_trip_saved_summary(const uint8_t *ptr, size_t len);
+void nav_trip_free(NavTrip *trip);
+
 /* Follow a saved journey (JSON from nav_plan_journey): its road, or with
  * nav_guide_open one stage (0 first walk, 1 road, 2 final walk). */
 NavSession *nav_guide_new(const uint8_t *ptr, size_t len);
 NavSession *nav_guide_open(const uint8_t *ptr, size_t len, uint32_t stage);
+/* Check a whole saved trip with stops (from nav_trip_record), then follow
+ * one stage of one part. nav_guide_open refuses such a trip. */
+NavSession *nav_guide_open_part(const uint8_t *ptr, size_t len, uint32_t part, uint32_t stage);
 NavBuffer *nav_guide_info(const NavSession *session);
 /* The request for a new route for this stage from a position, and the
  * router's answer to it followed in place when it still fits the journey. */

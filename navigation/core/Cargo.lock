@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "forgesworn-itinerary"
+version = "0.1.0"
+
+[[package]]
 name = "forgesworn-map"
 version = "0.10.0"
 
@@ -10,6 +14,7 @@ version = "0.10.0"
 name = "forgesworn-navigation"
 version = "0.1.0"
 dependencies = [
+ "forgesworn-itinerary",
  "forgesworn-map",
  "forgesworn-traffic",
 ]

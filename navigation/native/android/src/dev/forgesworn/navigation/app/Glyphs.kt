@@ -14,13 +14,16 @@ fun distance(m: Double) =
     if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
     else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
 
-/** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
-fun missedWay(start: Double, end: Double): String? = when {
-    start > 0 && end > 0 -> "Starts about ${distance(start)} from your start and ends about ${distance(end)} from the destination"
-    start > 0 -> "Starts about ${distance(start)} from your start"
-    end > 0 -> "Ends about ${distance(end)} from the destination"
+/** Where a route starts or ends away from the pins: straight-line distances, not the walk. A leg of a trip names its stops. */
+fun missedWay(start: Double, end: Double, from: String = "your start", to: String = "the destination"): String? = when {
+    start > 0 && end > 0 -> "Starts about ${distance(start)} from $from and ends about ${distance(end)} from $to"
+    start > 0 -> "Starts about ${distance(start)} from $from"
+    end > 0 -> "Ends about ${distance(end)} from $to"
     else -> null
 }
+
+/** The ends of leg [leg] of [legs] as a route card names them: the start, a stop by number, or the destination. */
+fun legEnds(leg: Int, legs: Int) = Pair(if (leg == 0) "your start" else "stop $leg", if (leg == legs - 1) "the destination" else "stop ${leg + 1}")
 
 /** The named places nearest the map picker's pin, in words: "Near Butetown and Atlantic Wharf". */
 fun nearWords(names: List<String>) = if (names.isEmpty()) "" else "Near " + names.take(2).joinToString(" and ")

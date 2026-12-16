@@ -113,16 +113,17 @@ extension UIViewController {
     /// Explain each kind of disclosure before its first use in this visit, in a sheet:
     /// title, lede, labelled facts, then a verb.
     /// A new route is asked about every time, so its answer is never kept.
-    func ask(_ trip: Trip, _ kind: String, _ arg: String? = nil, refused: @escaping () -> Void, then: @escaping () -> Void) {
+    func ask(_ trip: Trip, _ kind: String, _ arg: String? = nil, extra: [String: Any] = [:], refused: @escaping () -> Void, then: @escaping () -> Void) {
         let key = kind == "postcode" ? "\(kind):\(arg ?? "")" : kind
         let everyTime = everyTimeDisclosures.contains(kind)
         if !everyTime, trip.allowed.contains(key) { return then() }
-        present(ConsentSheet(disclosure(kind, arg), yes: { if !everyTime { trip.allowed.insert(key) }; then() }, no: refused), animated: true)
+        present(ConsentSheet(disclosure(kind, arg, extra: extra), yes: { if !everyTime { trip.allowed.insert(key) }; then() }, no: refused), animated: true)
     }
 }
 
 /// Disclosures asked about every time, whose answer is never kept.
-let everyTimeDisclosures: Set<String> = ["reroute", "save", "firstWalk", "walk"]
+/// A trip with stops is never covered by the route consent, and never covers it.
+let everyTimeDisclosures: Set<String> = ["reroute", "save", "firstWalk", "walk", "stops"]
 
 /// What each consent says: title, lede, labelled facts and the verb.
 struct Disclosure {
@@ -132,7 +133,9 @@ struct Disclosure {
     let verb: String
 }
 
-func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
+/// `extra` carries what a trip changes: `where` ("stop 2", "the destination" or "") for a walk check on a trip's leg,
+/// `replaces` and `stops` for a save.
+func disclosure(_ kind: String, _ arg: String?, extra: [String: Any] = [:]) -> Disclosure {
     let permission: [(String, String)] = CLLocationManager().authorizationStatus == .notDetermined ? [("Permission", "Your device asks for permission next.")] : []
     switch kind {
     case "postcode":
@@ -143,23 +146,34 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
                           facts: [("Sent to", "Nowhere now."), ("Later", "If you find routes from it, your position is sent as the start of that request."), ("Positioning", "iOS may also use nearby Wi-Fi to find it.")] + permission, verb: "Use location")
     case "route":
         return Disclosure(title: "Find routes online", lede: "Routes are calculated on a server.",
-                          facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, nothing else."),
+                          facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, how you travel and any roads to avoid. Nothing else."),
                                   ("The server sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
+    case "stops":
+        // `arg` is the number of legs, and so of requests.
+        return Disclosure(title: "Find routes with stops", lede: "Each leg of the trip is calculated on a server, one leg at a time.",
+                          facts: [("Sent to", Service.host),
+                                  ("What is sent", "\(arg ?? "0") requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else."),
+                                  ("The server sees", "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip."),
+                                  ("On this device", "Your stay times, and putting the legs together into one trip."),
+                                  ("If you cancel", "Legs already requested have been sent. The rest are not.")], verb: "Find routes")
     case "reroute":
-        // `arg` is "staged" when the journey has walks, so a new route runs to this part's end.
+        // `arg` is "staged" when the journey has walks or stops, so a new route runs to this part's end.
         let what = arg == "staged" ? "Your current position and where this part of the journey ends." : "Your current position and the destination."
         return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
                           facts: [("Sent to", Service.host), ("What is sent", what), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
     case "firstWalk", "walk":
-        // `arg` is the straight-line gap in metres.
+        // `arg` is the straight-line gap in metres. On a trip's leg, `where` names where the leg ends:
+        // "stop 2", or "the destination" on the last leg; "" for a single route.
         let first = kind == "firstWalk"
         let gap = distance(Double(arg ?? "") ?? 0)
+        let leg = extra["where"] as? String
+        let stop = leg.flatMap { $0.hasPrefix("stop") ? $0 : nil }
         return Disclosure(title: first ? "Check the first walk" : "Check the final walk",
-                          lede: first ? "The road route starts about \(gap) from your start, in a straight line." : "The road route ends about \(gap) from the destination, in a straight line.",
+                          lede: first ? "The road route starts about \(gap) from your start, in a straight line." : "The road route ends about \(gap) from \(stop ?? "the destination"), in a straight line.",
                           facts: [("Sent to", Service.host),
-                                  ("What is sent", first ? "Your start and where the road route begins, nothing else." : "Where the road route ends and your destination, nothing else."),
+                                  ("What is sent", first ? "Your start and where the road route begins, nothing else." : "Where the road route ends and \(stop ?? "your destination"), nothing else."),
                                   ("The server sees", "Your IP address and these two points."),
-                                  ("Then", "A walk that reaches both points is added to this route. Check parking and access.")], verb: "Check walk")
+                                  ("Then", "A walk that reaches both points is added to this \(leg == nil ? "route" : "leg"). Check parking and access.")], verb: "Check walk")
     case "traffic":
         return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
                           facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),
@@ -169,10 +183,14 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
                           facts: [("Sent to", Service.host), ("What is sent", "Nothing about your search. Two shared files, the same for everyone, 16 MB in all."), ("The server sees", "Your IP address."),
                                   ("On this device", "The lists are kept in memory while the app runs, and never saved.")], verb: "Download")
     case "save":
-        // `arg` is the name of the route already saved, when there is one.
+        // `arg` is the name of the route already saved, when there is one. For a trip, `stops` is its number
+        // of stops; `replaces` names what is saved, whatever it is.
+        let stops = extra["stops"] as? Int
+        let replaces = extra["replaces"] as? String
         return Disclosure(title: "Save for offline use", lede: "",
                           facts: [("Kept on", "This device, until you delete it."), ("Not backed up", "The app leaves it out of device backups.")]
-                              + (arg.map { [("Replaces", "Your saved route to \($0)")] } ?? [])
+                              + (stops.map { [("Includes", "Your start, \($0) \($0 == 1 ? "stop" : "stops") and destination, the stay times, and the chosen route for each leg.")] } ?? [])
+                              + (replaces.map { [("Replaces", $0)] } ?? arg.map { [("Replaces", "Your saved route to \($0)")] } ?? [])
                               + [("Not covered", "A different route still needs a connection.")], verb: "Save")
     default:
         return Disclosure(title: "Follow with your location", lede: "Your position guides you turn by turn.",

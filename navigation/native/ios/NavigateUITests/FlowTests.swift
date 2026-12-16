@@ -510,3 +510,560 @@ final class FlowTests: XCTestCase {
         pass("Delete asks first: Cancel keeps the file, Delete removes it")
     }
 }
+
+/**
+ * Trips with stops, against the same mocked service: the stops consent asked every time and apart from the
+ * route consent, one request for each leg with only its leg's two points, a failing leg and a cancel with
+ * their counts, routes and legs, guidance across the legs with location off at each stop until Next, and a
+ * saved trip that opens with the service unreachable.
+ */
+final class TripFlowTests: XCTestCase {
+    private let env = ProcessInfo.processInfo.environment
+    private let app = XCUIApplication()
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    private func setting(_ name: String) throws -> String {
+        try XCTUnwrap(env[name], "\(name) is missing: run this test through scripts/ios-app.mjs")
+    }
+
+    private func received() throws -> [[String: Any]] {
+        let data = try Data(contentsOf: URL(string: try setting("NAV_MOCK") + "__calls")!)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+    }
+
+    /// The route requests so far that are not walk checks, as the service parsed them.
+    private func legRequests() throws -> [[String: Any]] {
+        try received().compactMap { call -> [String: Any]? in
+            guard call["path"] as? String == "/rendezvous/api/route", let text = call["body"] as? String,
+                  let body = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], body["costing"] as? String != "pedestrian" else { return nil }
+            return body
+        }
+    }
+
+    private func ask(_ path: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: URL(string: try setting("NAV_MOCK") + path)!)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    private func shot(_ name: String) throws {
+        let folder = URL(fileURLWithPath: try setting("NAV_SCREENS"))
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+    }
+
+    private func pass(_ text: String) { print("  ok  " + text) }
+
+    private func text(_ fragment: String) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
+    }
+
+    private func wait(_ element: XCUIElement, _ what: String, _ seconds: TimeInterval = 15) {
+        if element.waitForExistence(timeout: seconds) { return }
+        try? shot("failed")
+        XCTFail("Timed out waiting for " + what)
+    }
+
+    private func fix(_ point: [Double]) {
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: point[0], longitude: point[1]),
+            altitude: 10, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        Thread.sleep(forTimeInterval: 1.1)
+    }
+
+    override func setUp() { continueAfterFailure = false }
+
+    /// The trip's four points: the start, two stops, the destination.
+    private func pins() throws -> [[Double]] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try setting("NAV_STOPS").utf8)) as? [[Double]])
+    }
+
+    /// A place as the typed coordinates are named.
+    private func name(_ pin: [Double]) -> String { String(format: "%.5f, %.5f", pin[0], pin[1]) }
+
+    /// A tap scrolls its element into view itself; this only waits for it to exist.
+    private func scrollTo(_ element: XCUIElement) {
+        wait(element, "an element to tap")
+    }
+
+    /// Type a pin's coordinates into a field and take the match for them.
+    private func choose(_ id: String, _ pin: [Double]) {
+        let field = app.textFields[id]
+        wait(field, "the field " + id)
+        scrollTo(field)
+        field.tap()
+        if field.buttons["Clear text"].exists { field.buttons["Clear text"].tap() }
+        field.typeText("\(pin[0]),\(pin[1])")
+        let match = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Typed coordinates'")).firstMatch
+        wait(match, "the match for " + id)
+        match.tap()
+    }
+
+    private func stay(_ n: Int, _ minutes: String) {
+        let button = app.buttons["stay-\(n)"]
+        scrollTo(button)
+        button.tap()
+        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", minutes)).firstMatch
+        wait(item, "the stay " + minutes)
+        item.tap()
+    }
+
+    /// The start, destination and two stops, with a stay of 20 minutes at the first.
+    private func fillTrip() throws {
+        let p = try pins()
+        choose("to", p[3])
+        choose("from", p[0])
+        app.buttons["add-stop"].tap()
+        choose("stop-1", p[1])
+        stay(1, "20 min")
+        scrollTo(app.buttons["add-stop"])
+        app.buttons["add-stop"].tap()
+        choose("stop-2", p[2])
+    }
+
+    private func find() {
+        let button = app.buttons["find"]
+        scrollTo(button)
+        button.tap()
+    }
+
+    private func consent(_ title: String, _ yes: Bool?) {
+        wait(app.staticTexts["consent-title"], "the consent " + title)
+        XCTAssertEqual(app.staticTexts["consent-title"].label, title)
+        if let yes { app.buttons[yes ? "consent-yes" : "consent-no"].tap() }
+    }
+
+    private func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
+
+    func testTripWithStops() throws {
+        let p = try pins()
+        let track = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: try setting("NAV_TRACK")))) as? [String: [[Double]]])
+        // The single route test ran before this one: count only what this test sends.
+        let base = try legRequests().count
+        app.launch()
+        wait(app.textFields["to"], "the plan screen")
+
+        // With no stops the plan is as calm as it was: Add a stop, and nothing else of the stops.
+        XCTAssertTrue(app.buttons["add-stop"].exists)
+        XCTAssertFalse(app.staticTexts["Stops on the way"].exists || app.buttons["reverse"].exists, "No stops, no section and no reverse")
+        // The route first asked for is the trip's first leg, as a single route, so the mock answers it as it answers that leg.
+        choose("to", p[1])
+        choose("from", p[0])
+        XCTAssertTrue(app.buttons["reverse"].exists, "Both ends chosen, so a trip can be reversed")
+        pass("with no stops the plan shows only Add a stop, and Reverse trip once both points are chosen")
+
+        // Order A: a two-point route first, so its consent is held for the visit.
+        find()
+        consent("Find routes online", true)
+        wait(text("Routes to "), "the single route")
+        XCTAssertEqual(try legRequests().count - base, 1, "One request for one route")
+        back()
+        wait(app.textFields["to"], "the plan screen again")
+        choose("to", p[3])
+
+        // Stops, in order, each with its own stay; a stop's stay moves with it, and Reverse keeps every stay with its place.
+        app.buttons["add-stop"].tap()
+        choose("stop-1", p[1])
+        stay(1, "20 min")
+        app.buttons["add-stop"].tap()
+        choose("stop-2", p[2])
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[1]))
+        XCTAssertEqual(app.buttons["stay-1"].value as? String, "20 min")
+        XCTAssertEqual(app.buttons["stay-2"].value as? String, "No stay")
+        XCTAssertFalse(app.buttons["up-1"].isEnabled, "The first stop cannot move earlier")
+        XCTAssertFalse(app.buttons["down-2"].isEnabled, "The last stop cannot move later")
+        try shot("trip-1-plan-stops")
+        app.buttons["down-1"].tap()
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[2]), "Stop 1 moved later")
+        XCTAssertEqual(app.buttons["stay-2"].value as? String, "20 min", "The stay moved with it")
+        XCTAssertEqual(app.buttons["stay-1"].value as? String, "No stay")
+        app.buttons["up-2"].tap()
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[1]), "Stop 2 moved earlier, back where it was")
+        XCTAssertEqual(app.buttons["stay-1"].value as? String, "20 min")
+        scrollTo(app.buttons["reverse"])
+        app.buttons["reverse"].tap()
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[2]), "Reversed: the stops run the other way")
+        XCTAssertEqual(app.buttons["stay-2"].value as? String, "20 min", "Each stay stays with its place")
+        app.buttons["reverse"].tap()
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[1]))
+        XCTAssertEqual(app.buttons["stay-1"].value as? String, "20 min")
+        // A third, empty stop is an error under its own field and sends nothing; removing it clears the way.
+        scrollTo(app.buttons["add-stop"])
+        app.buttons["add-stop"].tap()
+        let sentBefore = try received().count
+        find()
+        wait(text("Choose stop 3 from the list, or remove it."), "the empty stop's error")
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "No question is asked about a trip that cannot be found")
+        scrollTo(app.buttons["remove-3"])
+        app.buttons["remove-3"].tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.textFields["stop-3"])
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "Removing a stop takes its row away")
+        XCTAssertEqual(try received().count, sentBefore, "Nothing was sent")
+        pass("stops are numbered in travel order with their stays; a stop moves with its stay, Reverse keeps each stay with its place, and an empty stop is an error under its field")
+
+        // The trip is asked about every time, apart from the route consent, which it neither uses nor satisfies.
+        find()
+        consent("Find routes with stops", nil)
+        let what = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "What is sent: 3 requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else.")).firstMatch
+        XCTAssertTrue(what.exists, "The consent says what is sent, for three legs")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'The server sees: Your IP address and the points of each request. Requests from one IP address can be linked'")).firstMatch.exists, "The consent says the requests can be linked")
+        try shot("trip-2-consent")
+        let asked = try legRequests().count
+        app.buttons["consent-no"].tap()
+        wait(text("No request sent. Routes need a connection to "), "the refusal")
+        XCTAssertEqual(try legRequests().count, asked, "Refusing the trip sends nothing")
+        find()
+        consent("Find routes with stops", false)
+        pass("the stops consent is asked every time, apart from the route consent that was already given; refusing it sends nothing")
+
+        // A leg the router cannot plan: the count says how many requests were sent, and no third starts.
+        _ = try ask("__trip?fail=1")
+        let beforeFail = try legRequests().count
+        find()
+        consent("Find routes with stops", true)
+        wait(text("No route for leg 2 of 3"), "the failed leg")
+        XCTAssertEqual(text("No route for leg 2 of 3").label, "No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.")
+        XCTAssertEqual(try legRequests().count, beforeFail + 2, "Two requests, and no third after the failure")
+        XCTAssertTrue(app.buttons["find"].exists && !app.buttons["cancel-find"].exists, "Find routes is back")
+        XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[1]), "The stops keep their values")
+        XCTAssertFalse(text("No request sent").exists)
+        _ = try ask("__trip?fail=-1")
+        pass("a failing leg says how many requests were sent and starts no more")
+
+        // Cancelling while leg 2 is pending: the request in flight counts as sent, the rest never start.
+        _ = try ask("__trip?hold=1")
+        let beforeCancel = try legRequests().count
+        find()
+        consent("Find routes with stops", true)
+        wait(text("Finding leg 2 of 3"), "leg 2 pending")
+        wait(app.buttons["cancel-find"], "Cancel in place of Find routes")
+        XCTAssertFalse(app.buttons["find"].exists, "Cancel replaces Find routes while finding")
+        let pending = NSPredicate { _, _ in ((try? self.legRequests().count) ?? 0) == beforeCancel + 2 }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pending, object: nil)], timeout: 15), .completed, "Leg 1 answered and leg 2 requested")
+        try shot("trip-3-finding")
+        app.buttons["cancel-find"].tap()
+        wait(text("Cancelled. 2 of 3 requests were sent; the rest were not."), "the cancelled status")
+        XCTAssertTrue(app.buttons["find"].exists, "Find routes is back")
+        _ = try ask("__trip?release=1")
+        let passed = NSPredicate { _, _ in ((try? self.ask("__trip?"))?["passed"] as? Bool) == true }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: passed, object: nil)], timeout: 15), .completed, "The held answer was sent")
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(try legRequests().count, beforeCancel + 2, "Still two requests after the pending answer arrives")
+        _ = try ask("__trip?hold=-1")
+        pass("Cancel aborts the leg in flight and starts no more; the count says two were sent, and stays two")
+
+        // Found: one request for each leg, in travel order, one at a time, each with only its own two points.
+        _ = try ask("__trip?reset=1")
+        let beforeFound = try legRequests().count
+        find()
+        consent("Find routes with stops", true)
+        wait(app.buttons["leg-3"], "the trip's routes")
+        let sent = try legRequests().dropFirst(beforeFound)
+        XCTAssertEqual(sent.count, 3, "One request for each leg")
+        for (k, body) in sent.enumerated() {
+            let at = (body["locations"] as? [[String: Double]] ?? []).map { [$0["lat"] ?? 0, $0["lon"] ?? 0] }
+            XCTAssertEqual(at.count, 2, "Leg \(k + 1) carries two points")
+            for (got, want) in zip(at, [p[k], p[k + 1]]) {
+                XCTAssertEqual(got[0], want[0], accuracy: 1e-5, "Leg \(k + 1) carries only its own two points")
+                XCTAssertEqual(got[1], want[1], accuracy: 1e-5, "Leg \(k + 1) carries only its own two points")
+            }
+        }
+        XCTAssertEqual(try ask("__trip?")["peak"] as? Int, 1, "One at a time")
+        XCTAssertEqual(app.staticTexts["trip-heading"].label, "Trip to " + name(p[3]))
+        XCTAssertTrue(text("From " + name(p[0]) + " · 2 stops · Car").exists)
+        pass("a trip sends exactly one request for each leg, one at a time and in travel order, each with only its own two points")
+
+        // Each leg is one button; leg 1 offers both walks, and the trip takes them in.
+        let legs = (1...3).map { app.buttons["leg-\($0)"] }
+        XCTAssertEqual(legs.map { $0.label.hasPrefix("Leg \(legs.firstIndex(of: $0)! + 1) of 3") }, [true, true, true], "Each leg is a button named by its place in the trip")
+        legs[0].tap()
+        wait(app.buttons["check-first-walk"], "leg 1's first walk offer")
+        XCTAssertTrue(app.buttons["check-walk"].exists, "The first leg offers both walks")
+        app.buttons["check-first-walk"].tap()
+        consent("Check the first walk", nil)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'is added to this leg.' OR label CONTAINS 'added to this leg.'")).firstMatch.exists, "The walk is added to this leg")
+        app.buttons["consent-yes"].tap()
+        wait(text("First walk added."), "the first walk")
+        app.buttons["check-walk"].tap()
+        consent("Check the final walk", nil)
+        XCTAssertTrue(text("from stop 1, in a straight line.").exists, "The final walk names the stop")
+        app.buttons["consent-yes"].tap()
+        wait(text("Final walk added."), "the final walk")
+        XCTAssertTrue(text("In this trip: ").label.hasSuffix(", with walks"))
+        back()
+        wait(app.buttons["leg-1"], "the trip again")
+        let words = { (id: String) in self.app.staticTexts[id].label }
+        XCTAssertEqual([words("trip-time"), words("trip-distance"), words("trip-stays")], ["40 min", "7.0 km", "Includes 20 min of stays"], "The totals are the core's, with the walks")
+        XCTAssertTrue(app.staticTexts["trip-ferry"].exists)
+        XCTAssertEqual(app.otherElements["trip-totals"].label, "Trip, 40 min, 7.0 km, includes 20 min of stays")
+        XCTAssertTrue(legs[0].label.hasPrefix("Leg 1 of 3, to stop 1, \(name(p[1])). 10 min, 2.8 km. Stay 20 min. First walk · 161 m · 2 min · Final walk · 156 m · 2 min. "), legs[0].label)
+        XCTAssertEqual(legs[1].label, "Leg 2 of 3, to stop 2, \(name(p[2])). 3 min, 1.1 km. Unrouted · 66 m at start · 42 m at finish. Allow extra time. Route 1 of 2. Change.")
+        XCTAssertEqual(legs[2].label, "Leg 3 of 3, to the destination, \(name(p[3])). 7 min, 3.2 km. Ferry, Tolls, Rough surface. Directions.")
+        try shot("trip-4-routes")
+        pass("the trip shows the core's totals and one button for each leg, with every word in its name")
+
+        // Traffic on the trip: one check for the whole trip, the two shared files and no request for any leg; each leg
+        // is judged by its own plan, and nothing the reports say changes a time, a total or a choice.
+        _ = try ask("__trip?bulletin=1")
+        // The single route test checked traffic too: count only what this trip asks for.
+        let allTraffic = { try self.received().compactMap { $0["path"] as? String }.filter { $0.contains("/traffic/") } }
+        let trafficBase = try allTraffic().count
+        let trafficFiles = { Array(try allTraffic().dropFirst(trafficBase)).sorted() }
+        let beforeTraffic = (legs.map(\.label), [words("trip-time"), words("trip-distance"), words("trip-stays")], app.otherElements["trip-totals"].label)
+        let legCalls = try legRequests().count
+        wait(app.buttons["check-traffic"], "the trip's traffic check")
+        XCTAssertEqual(app.staticTexts["traffic-note"].label, "Optional. Official reports for Wales and road works in Scotland.")
+        app.buttons["check-traffic"].tap()
+        consent("Check traffic reports", false)
+        wait(text("Not checked. Routes are compared without reports."), "the refusal")
+        XCTAssertEqual(try trafficFiles(), [], "Refusing fetched nothing")
+        XCTAssertFalse(legs.contains { $0.label.contains("report") }, "Refusing put no chip on any leg")
+        app.buttons["check-traffic"].tap()
+        consent("Check traffic reports", true)
+        wait(text("Reports are advisory and never change a route time."), "the reports' note")
+        XCTAssertEqual(try trafficFiles(), ["/rendezvous/traffic/scotland-v1.json", "/rendezvous/traffic/wales-v1.json"], "Exactly the two shared files, once")
+        XCTAssertEqual(try legRequests().count, legCalls, "No request for any leg")
+        XCTAssertTrue(legs[0].label.contains(" 1 report nearby. Route 1 of "), "Leg 1's first option has the works: " + legs[0].label)
+        XCTAssertEqual(legs[1].label, "Leg 2 of 3, to stop 2, \(name(p[2])). 3 min, 1.1 km. Unrouted · 66 m at start · 42 m at finish. Allow extra time. No reports nearby. Route 1 of 2. Change.")
+        XCTAssertEqual(legs[2].label, "Leg 3 of 3, to the destination, \(name(p[3])). 7 min, 3.2 km. Ferry, Tolls, Rough surface, 1 report nearby. Directions.", "The traffic chip comes last")
+        XCTAssertEqual(app.buttons["check-traffic"].label, "Check again")
+        XCTAssertEqual(([words("trip-time"), words("trip-distance"), words("trip-stays")], app.otherElements["trip-totals"].label) == (beforeTraffic.1, beforeTraffic.2), true, "Times, distances and totals are as before")
+        for (k, label) in beforeTraffic.0.enumerated() {
+            XCTAssertEqual([", 1 report nearby", ", No reports nearby", " 1 report nearby.", " No reports nearby."].reduce(legs[k].label) { $0.replacingOccurrences(of: $1, with: "") }, label, "Leg \(k + 1) says nothing else differently")
+        }
+        try shot("trip-4b-traffic")
+        // Leg 1's view lists the report on its chosen option only, with a chip on each option.
+        legs[0].tap()
+        wait(text("Reports on this leg"), "leg 1's reports")
+        XCTAssertFalse(app.buttons["check-traffic"].exists, "The check is on the trip screen only")
+        XCTAssertTrue(text("Bute Street: lane closed for resurfacing").exists)
+        XCTAssertFalse(text("Dock Road: broken-down vehicle").exists, "Leg 3's incident is not on leg 1")
+        XCTAssertEqual(app.buttons.containing(NSPredicate(format: "label ENDSWITH '1 report nearby'")).count, 1, "Only the first option has the report")
+        XCTAssertGreaterThanOrEqual(app.buttons.containing(NSPredicate(format: "label ENDSWITH 'No reports nearby'")).count, 1)
+        try shot("trip-4c-traffic-leg")
+        back()
+        wait(app.buttons["leg-1"], "the trip again")
+        // Checking again asks nothing (once a visit), fetches the two files again and still sends nothing for a leg.
+        app.buttons["check-traffic"].tap()
+        let again = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Check again' AND enabled == true"), object: app.buttons["check-traffic"])
+        XCTAssertEqual(XCTWaiter.wait(for: [again], timeout: 15), .completed)
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "The consent holds for the visit")
+        XCTAssertEqual(try trafficFiles().count, 4, "The second check fetched the two files again")
+        XCTAssertEqual(try legRequests().count, legCalls, "Still no request for any leg")
+        pass("a car trip offers one traffic check: refusing sends nothing, accepting fetches the two shared files once and no leg, each leg's chip is of its own chosen option and comes last, a leg lists its reports, and no figure changes")
+        _ = try ask("__trip?bulletin=0")
+
+        // Leg 2: the final walk only, naming the stop; a choice goes back into the trip.
+        legs[1].tap()
+        wait(app.buttons["check-walk"], "leg 2's final walk offer")
+        XCTAssertFalse(app.buttons["check-first-walk"].exists, "A later leg offers no first walk")
+        XCTAssertEqual(app.staticTexts["leg-line"].label, "In this trip: 3 min · 1.1 km")
+        // The leg opens at its top, and its gap line names its own ends: stop 1 and stop 2, not the start and destination.
+        XCTAssertTrue(app.staticTexts["Leg 2 of 3"].isHittable, "The leg's heading is in view")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Starts about 70 m from stop 1 and ends about 40 m from stop 2'")).firstMatch.exists, "Leg 2's card names its ends")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'from your start' OR label CONTAINS[c] 'from the destination'")).firstMatch.exists)
+        let beforeWalk = try received().count
+        app.buttons["check-walk"].tap()
+        consent("Check the final walk", nil)
+        XCTAssertTrue(text("The road route ends about 40 m from stop 2, in a straight line.").exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'What is sent: Where the road route ends and stop 2, nothing else.'")).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'A walk that reaches both points is added to this leg. Check parking and access.'")).firstMatch.exists)
+        try shot("trip-5-consent-walk-stop")
+        app.buttons["consent-no"].tap()
+        wait(text("No request sent."), "the refusal")
+        XCTAssertEqual(try received().count, beforeWalk, "Refusing the walk sends nothing")
+        let options = app.buttons.matching(NSPredicate(format: "label MATCHES '^[0-9]+ min, .*'"))
+        XCTAssertEqual(options.count, 2, "Two options on leg 2")
+        options.element(boundBy: 1).tap()
+        XCTAssertEqual(app.staticTexts["leg-line"].label, "In this trip: 3 min · 1.2 km")
+        back()
+        wait(app.buttons["leg-2"], "the trip after the choice")
+        XCTAssertTrue(legs[1].label.contains("1.2 km") && legs[1].label.hasSuffix("Route 2 of 2. Change."), legs[1].label)
+        XCTAssertEqual([words("trip-time"), words("trip-distance")], ["40 min", "7.1 km"], "The totals follow the choice")
+        legs[1].tap()
+        wait(app.buttons["start-leg"], "leg 2 again")
+        options.element(boundBy: 0).tap()
+        XCTAssertEqual(app.staticTexts["leg-line"].label, "In this trip: 3 min · 1.1 km")
+        back()
+        wait(app.buttons["leg-3"], "the trip again")
+        XCTAssertEqual(words("trip-distance"), "7.0 km")
+        legs[2].tap()
+        wait(app.buttons["start-leg"], "leg 3")
+        XCTAssertFalse(app.buttons["check-walk"].exists || app.buttons["check-first-walk"].exists, "No gap, no walk offer")
+        back()
+        wait(app.buttons["leg-3"], "the trip once more")
+        pass("a later leg offers the final walk only, naming its stop; a choice in a leg updates its row and the totals")
+
+        // Guidance across the legs. Leg 1: first walk, road, final walk to the first stop.
+        fix(track["firstWalk"]?.first ?? p[0])
+        XCTAssertEqual(app.buttons["start"].label, "Start")
+        app.buttons["start"].tap()
+        consent("Follow with your location", true)
+        let allow = springboard.alerts.buttons["Allow While Using App"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        wait(app.buttons["Stop"], "guidance on leg 1")
+        wait(text("First walk ends about "), "the first walk's time line")
+        for point in track["firstWalk"] ?? [] { fix(point) }
+        let next = app.buttons["next-stage"]
+        wait(next, "Next after the first walk")
+        XCTAssertEqual(next.label, "Next · Drive")
+        next.tap()
+        wait(text("Road route ends about "), "the road, with a final walk to follow")
+        for point in track["road"] ?? [] { fix(point) }
+        wait(app.buttons["Next · Final walk"], "Next after the road")
+        next.tap()
+        wait(text("Arrive at stop 1 about "), "the last stage of a part that ends at a stop")
+        XCTAssertFalse(app.staticTexts["finish"].exists, "No finish time while a ferry is ahead")
+        // Past the walk's first turn the Then row is the arrival, which the core names: stop 1, not the destination.
+        let finalWalk = track["finalWalk"] ?? []
+        for point in finalWalk.prefix(8) { fix(point) }
+        // The core names the stop at the end of a leg: in the Then row it is "stop 1", not "your destination".
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'You have arrived at stop 1.'")).firstMatch, "the Then row naming stop 1")
+        XCTAssertFalse(text("You have arrived at your destination.").exists, "A leg that ends at a stop never says destination")
+        for point in finalWalk.dropFirst(8) { fix(point) }
+        let turn = { (start: String) in self.app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH %@", start)).firstMatch }
+        wait(turn("Stop 1 of 2. Planned stay 20 minutes."), "the stop's own note")
+        XCTAssertEqual(next.label, "Next · " + name(p[2]))
+        XCTAssertTrue(app.buttons["Stop"].exists && !app.buttons["Done"].exists, "A stop is not an arrival")
+        XCTAssertFalse(text(" left").exists || text("Arrive at stop").exists, "No ETA at a stop")
+        try shot("trip-6-stop-end")
+        // Location is off at the stop: positions on leg 2 change nothing until Next.
+        for point in (track["leg2"] ?? []).prefix(3) { fix(point) }
+        XCTAssertTrue(turn("Stop 1 of 2. Planned stay 20 minutes.").exists, "Location is off at a stop")
+        XCTAssertFalse(turn("Turn left.").exists)
+        next.tap()
+        wait(turn("Turn left."), "leg 2 opened by Next")
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "The follow consent holds for the visit")
+        wait(text("Arrive at stop 2 about "), "leg 2's time line")
+        pass("guidance across leg 1 follows its stages to the stop; at the stop location is off until Next, which opens leg 2 with no new question")
+
+        // Stop on the road: Start comes back to this leg; Stop at a stop: Start goes on to the next.
+        for point in (track["leg2"] ?? []).prefix(3) { fix(point) }
+        app.buttons["Stop"].tap()
+        wait(text("Guidance stopped on leg 2 of 3. Location is off."), "the stopped status")
+        XCTAssertEqual(app.buttons["start"].label, "Start leg 2 of 3")
+        fix((track["leg2"] ?? [p[1]])[0])
+        app.buttons["start"].tap()
+        wait(text("Arrive at stop 2 about "), "leg 2 again")
+        for point in track["leg2"] ?? [] { fix(point) }
+        wait(turn("Road route ends here. The pin is about "), "the road's end at stop 2")
+        XCTAssertTrue(turn("Road route ends here. The pin is about ").label.hasSuffix("Check access. Stop 2 of 2."), "The core's own note for a road that ends short")
+        XCTAssertEqual(next.label, "Next · " + name(p[3]))
+        try shot("trip-7-stop-end-gap")
+        app.buttons["Stop"].tap()
+        wait(text("Guidance stopped at stop 2 of 2. Location is off."), "the stopped-at-stop status")
+        XCTAssertEqual(app.buttons["start"].label, "Start leg 3 of 3")
+        fix((track["leg3"] ?? [p[2]])[0])
+        app.buttons["start"].tap()
+        wait(text("Arrive about "), "the last leg arrives at the destination")
+        for point in track["leg3"] ?? [] { fix(point) }
+        wait(app.staticTexts["Arrived"], "arrival at the destination")
+        app.buttons["Done"].tap()
+        wait(text("You arrived. Location is off."), "the arrival status")
+        XCTAssertEqual(app.buttons["start"].label, "Start", "After Done, Start begins again")
+        pass("Stop remembers where Start resumes: the leg in progress, or the next one from a stop; the last leg arrives, and Done resets it")
+
+        // Start from a leg's own screen, then Stop: back on the trip, resuming at that leg, and the trip's choices intact.
+        legs[1].tap()
+        wait(app.buttons["start-leg"], "leg 2 again")
+        fix((track["leg2"] ?? [p[1]])[0])
+        app.buttons["start-leg"].tap()
+        XCTAssertFalse(app.staticTexts["consent-title"].exists, "The follow consent holds for the visit")
+        wait(app.buttons["Stop"], "guidance started from leg 2")
+        app.buttons["Stop"].tap()
+        wait(app.buttons["leg-3"], "the trip screen after Stop")
+        XCTAssertFalse(app.buttons["start-leg"].exists, "Stop lands on the trip, not on the leg")
+        wait(text("Guidance stopped on leg 2 of 3. Location is off."), "the stopped status")
+        XCTAssertEqual(app.buttons["start"].label, "Start leg 2 of 3")
+        legs[0].tap()
+        wait(app.buttons["start-leg"], "leg 1 after the stop")
+        XCTAssertTrue(app.staticTexts["leg-line"].label.hasPrefix("In this trip: 10 min · 2.8 km"), app.staticTexts["leg-line"].label)
+        back()
+        wait(app.buttons["leg-3"], "the trip again")
+        XCTAssertEqual([words("trip-time"), words("trip-distance")], ["40 min", "7.0 km"], "The totals are as they were")
+        pass("Start from a leg's screen, then Stop, returns to the trip with Start leg 2 of 3, and its legs and totals are intact")
+
+        // Saving a trip: asked every time, kept out of backups, and opened later with the service unreachable.
+        let beforeSave = try received().count
+        app.buttons["save"].tap()
+        consent("Save for offline use", nil)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Includes: Your start, 2 stops and destination, the stay times, and the chosen route for each leg.'")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Replaces'")).firstMatch.exists, "Nothing is replaced when nothing is saved")
+        app.buttons["consent-no"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false, "Refusing the save writes nothing")
+        app.buttons["save"].tap()
+        consent("Save for offline use", true)
+        wait(text("Saved on this device. Open it from the start screen"), "the saved status")
+        let kept = try ask("__saved")
+        XCTAssertEqual([kept["exists"] as? Bool, kept["excluded"] as? Bool], [true, true], "The trip is saved, out of backups")
+        XCTAssertEqual(try received().count, beforeSave, "Saving sends nothing")
+        back()
+        wait(app.buttons["open-saved"], "the saved card")
+        XCTAssertEqual(app.buttons["open-saved"].label, "Open saved trip to " + name(p[3]))
+        XCTAssertTrue(text("Car · 2 stops · saved ").exists)
+        _ = try ask("__down")
+        let offline = try received().count
+        app.terminate()
+        app.launch()
+        wait(app.buttons["open-saved"], "the saved trip after a cold start")
+        XCTAssertEqual(try received().count, offline, "Launching with a saved trip asks nothing of the network")
+        app.buttons["open-saved"].tap()
+        wait(app.buttons["leg-3"], "the saved trip opened")
+        XCTAssertEqual([words("trip-time"), words("trip-distance"), words("trip-stays")], ["40 min", "7.0 km", "Includes 20 min of stays"], "The saved trip's totals are the core's, as they were")
+        XCTAssertTrue(legs[1].label.hasSuffix("Allow extra time. Directions."), "A saved leg has no choice: " + legs[1].label)
+        XCTAssertFalse(app.buttons["save"].exists, "A saved trip is not saved again")
+        XCTAssertTrue(text("Saved trip. Traffic reports are not stored with it.").exists)
+        try shot("trip-8-saved")
+        fix(track["firstWalk"]?.first ?? p[0])
+        app.buttons["start"].tap()
+        consent("Follow with your location", true)
+        wait(app.buttons["Stop"], "guidance on the saved trip")
+        wait(text("First walk ends about "), "the saved trip's first walk")
+        app.buttons["Stop"].tap()
+        wait(text("Guidance stopped on leg 1 of 3. Location is off."), "back on the saved trip")
+        XCTAssertEqual(try received().count, offline, "Opening and following the saved trip sent nothing")
+        back()
+        wait(app.buttons["delete-saved"], "the saved card again")
+        app.buttons["delete-saved"].tap()
+        let confirm = app.alerts["Delete the saved trip?"]
+        wait(confirm, "the delete confirmation")
+        XCTAssertTrue(confirm.staticTexts.containing(NSPredicate(format: "label == %@", "The trip to \(name(p[3])), with its 2 stops, is removed from this device.")).firstMatch.exists)
+        confirm.buttons["Delete"].tap()
+        wait(text("Saved trip deleted from this device."), "the deletion status")
+        XCTAssertEqual(try ask("__saved")["exists"] as? Bool, false)
+        _ = try ask("__up")
+        pass("a saved trip opens on a cold start with the service unreachable, totals as before; Start guides it, and Delete says what goes")
+
+        // Order B, in a fresh visit: the trip first, then a route without stops asks its own question.
+        app.terminate()
+        app.launch()
+        wait(app.textFields["to"], "the plan screen, a new visit")
+        try fillTrip()
+        find()
+        consent("Find routes with stops", true)
+        wait(app.buttons["leg-3"], "the trip, found first in this visit")
+        back()
+        wait(app.textFields["to"], "the plan after the trip")
+        XCTAssertEqual(app.textFields["stop-2"].value as? String, name(p[2]), "The stops are still there")
+        scrollTo(app.buttons["remove-2"])
+        app.buttons["remove-2"].tap()
+        scrollTo(app.buttons["remove-1"])
+        app.buttons["remove-1"].tap()
+        XCTAssertFalse(app.staticTexts["Stops on the way"].exists, "No stops, no section")
+        let sentB = try received().count
+        find()
+        consent("Find routes online", false)
+        wait(text("No request sent."), "the refusal")
+        XCTAssertEqual(try received().count, sentB, "The trip's consent did not answer the route's")
+        // A start from the device's position can never be reversed into a destination.
+        fix(p[0])
+        let here = app.buttons["Use my location"]
+        scrollTo(here)
+        here.tap()
+        consent("Use your location", true)
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        let named = NSPredicate(format: "value BEGINSWITH 'Your location at '")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: named, object: app.textFields["from"])], timeout: 15), .completed, "The start names its time")
+        XCTAssertFalse(app.buttons["reverse"].exists, "A location start is never reversed")
+        pass("the route consent and the stops consent never answer each other, in either order; a location start cannot be reversed")
+    }
+}
