@@ -121,7 +121,7 @@ private func sentence(_ text: String) -> String {
     return ".!?".contains(last) ? text : text + "."
 }
 
-enum TripFailure { case cancelled, noRoute, unusable, lost, offline }
+enum TripFailure { case cancelled, noRoute, service, unusable, lost, offline }
 
 /// What the status says once a leg has failed or the traveller has cancelled; it always ends with the count.
 func tripStatus(_ kind: TripFailure, leg: Int, legs: Int, sent: Int, host: String, reason: String = "") -> String {
@@ -129,6 +129,7 @@ func tripStatus(_ kind: TripFailure, leg: Int, legs: Int, sent: Int, host: Strin
     switch kind {
     case .cancelled: return "Cancelled. \(sentCount(sent, legs)); the rest were not."
     case .noRoute: return "No route for leg \(leg) of \(legs): \(sentence(reason)) \(count)"
+    case .service: return "Leg \(leg) of \(legs): \(sentence(reason)) \(count)"
     case .unusable: return "No usable route for leg \(leg) of \(legs). One of its points is too far from a road. \(count)"
     case .lost: return "Leg \(leg) of \(legs) could not reach \(host). \(count)"
     case .offline: return "You are offline. Finding a route needs a connection. \(count)"

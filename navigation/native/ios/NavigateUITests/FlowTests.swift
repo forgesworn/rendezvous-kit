@@ -68,7 +68,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         wait(app.textFields["to"], "the plan screen")
         XCTAssertFalse(springboard.alerts.firstMatch.exists, "No permission prompt at launch")
-        XCTAssertTrue(app.staticTexts["privacy"].label.contains("from \(host) only"), "The app was built for the mocked service")
+        XCTAssertTrue(app.staticTexts["privacy"].label.contains("your service, \(host), only"), "The app was seeded with the mocked service")
         XCTAssertEqual(try received().count, 0, "Nothing is requested at launch")
         try shot("1-plan")
         pass("launch shows the plan screen with no request and no location prompt")
@@ -248,9 +248,9 @@ final class FlowTests: XCTestCase {
         offer.tap()
         wait(app.staticTexts["consent-title"], "the new-route consent, asked again")
         app.buttons["consent-yes"].tap()
-        wait(text("No new route"), "the failed new route")
+        wait(text(" had a problem (503). Try again later."), "the failed new route, in the service error words")
         for point in track["again"] ?? [] { fix(point) }
-        XCTAssertTrue(text("No new route").exists, "The failure stays over the next position")
+        XCTAssertTrue(text(" had a problem (503). Try again later.").exists, "The failure stays over the next position")
         XCTAssertTrue(app.buttons["Stop"].exists, "Guidance carries on after a failure")
         offer.tap()
         wait(app.staticTexts["consent-title"], "the new-route consent, asked every time")
@@ -638,6 +638,8 @@ final class TripFlowTests: XCTestCase {
         let track = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: try setting("NAV_TRACK")))) as? [String: [[Double]]])
         // The single route test ran before this one: count only what this test sends.
         let base = try legRequests().count
+        let mock = try setting("NAV_MOCK")
+        let host = try XCTUnwrap(URL(string: mock)?.host).appending(":\(URL(string: mock)!.port!)")
         app.launch()
         wait(app.textFields["to"], "the plan screen")
 
@@ -704,7 +706,7 @@ final class TripFlowTests: XCTestCase {
         consent("Find routes with stops", nil)
         let what = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "What is sent: 3 requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else.")).firstMatch
         XCTAssertTrue(what.exists, "The consent says what is sent, for three legs")
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'The server sees: Your IP address and the points of each request. Requests from one IP address can be linked'")).firstMatch.exists, "The consent says the requests can be linked")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Whoever runs this service sees: Your IP address and the points of each request. Requests from one IP address can be linked'")).firstMatch.exists, "The consent says the requests can be linked")
         try shot("trip-2-consent")
         let asked = try legRequests().count
         app.buttons["consent-no"].tap()
@@ -720,7 +722,7 @@ final class TripFlowTests: XCTestCase {
         find()
         consent("Find routes with stops", true)
         wait(text("No route for leg 2 of 3"), "the failed leg")
-        XCTAssertEqual(text("No route for leg 2 of 3").label, "No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.")
+        XCTAssertEqual(text("No route for leg 2 of 3").label, "No route for leg 2 of 3: \(host) refused this request (400). 2 of 3 requests were sent.")
         XCTAssertEqual(try legRequests().count, beforeFail + 2, "Two requests, and no third after the failure")
         XCTAssertTrue(app.buttons["find"].exists && !app.buttons["cancel-find"].exists, "Find routes is back")
         XCTAssertEqual(app.textFields["stop-1"].value as? String, name(p[1]), "The stops keep their values")

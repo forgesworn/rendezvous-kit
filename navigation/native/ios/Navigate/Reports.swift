@@ -19,6 +19,19 @@ let reportSources = [
     ReportSource(core: .scotland, area: "Scotland", file: "traffic/scotland-v1.json", limit: 4 << 20, label: "Scottish road works", stale: "are out of date"),
 ]
 
+/// The traffic sources the connected service offers.
+func trafficSources() -> [ReportSource] {
+    reportSources.filter { Service.offered($0.core == .wales ? "trafficWales" : "trafficScotland") }
+}
+
+/// What the traffic note says before anything is checked, by what the service offers.
+func trafficHint() -> String {
+    let sources = trafficSources().map(\.core)
+    if sources.contains(.wales), !sources.contains(.scotland) { return "Optional. Official reports for Wales." }
+    if sources.contains(.scotland), !sources.contains(.wales) { return "Optional. Road works in Scotland." }
+    return Trip.trafficPrompt
+}
+
 /// What was fetched from one source: its bytes, or why there are none.
 final class Held {
     var bytes: String?

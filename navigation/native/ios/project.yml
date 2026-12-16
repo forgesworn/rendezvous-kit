@@ -15,8 +15,13 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
-    # The service the app calls. Override on the xcodebuild command line.
-    NAV_SERVICE: https://dl.forgesworn.dev/rendezvous/
+    # No service is built in. A test or check build names one to start with (the build script
+    # passes it in an xcconfig file); a public build leaves all three empty.
+    NAV_SEED_SERVICE: ""
+    NAV_SEED_KEY: ""
+    NAV_LOOPBACK: ""
+    # Where the setup guide is read, opened in the system browser.
+    NAV_GUIDE_URL: https://github.com/forgesworn/rendezvous-kit/blob/main/navigation/docs/own-service.md
     # Seconds until a start from the device's position is refused, and away
     # until a new visit; the UI test builds with shorter ones.
     NAV_STALE_START: "300"

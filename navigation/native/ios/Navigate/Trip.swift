@@ -293,7 +293,7 @@ final class Trip {
     // MARK: Traffic reports
 
     /// Forget the reports and anything still on its way. Called before the plan they were matched to is closed.
-    func clearTraffic(note: String = Trip.trafficPrompt) {
+    func clearTraffic(note: String = trafficHint()) {
         trafficRound += 1
         rejudge?.cancel()
         rejudge = nil
@@ -301,6 +301,18 @@ final class Trip {
         trafficNote = note
         trafficBusy = false
         NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+    }
+
+    /// Forget what was answered, downloaded or matched for a service that has gone or changed.
+    func dropServiceData() {
+        allowed.removeAll()
+        if fullLists != "idle" {
+            fullLists = "idle"
+            fullListsError = ""
+            // The lists are released where searches run, so none meets a released list.
+            work.async { [self] in places = nil }
+        }
+        if plan != nil || itinerary != nil { clearTraffic() }
     }
 
     /// Say something under the traffic section, without touching the reports.
@@ -320,10 +332,11 @@ final class Trip {
         trafficBusy = true
         trafficNote = "Checking…"
         NotificationCenter.default.post(name: Trip.trafficChanged, object: self)
+        let sources = trafficSources()
         Task { @MainActor [self] in
             let got = await Task.detached { () async -> [Result<String, Error>] in
                 var out: [Result<String, Error>] = []
-                for source in reportSources {
+                for source in sources {
                     do { out.append(.success(String(decoding: try await Service.request(source.file, limit: source.limit, timeout: 15), as: UTF8.self))) }
                     catch { out.append(.failure(error)) }
                 }
@@ -332,7 +345,7 @@ final class Trip {
             // Answers for routes that have gone, or a newer check, are dropped.
             guard round == trafficRound, (itinerary ?? plan) === asked else { return }
             var held: [ReportSource: Held] = [:]
-            for (source, result) in zip(reportSources, got) {
+            for (source, result) in zip(sources, got) {
                 switch result {
                 case let .success(text): held[source] = Held(bytes: text)
                 case let .failure(error): held[source] = Held(error: "\(source.label) unavailable: \(error.localizedDescription)")

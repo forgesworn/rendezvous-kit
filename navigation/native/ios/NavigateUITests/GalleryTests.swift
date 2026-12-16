@@ -55,7 +55,7 @@ final class GalleryTests: XCTestCase {
         case "plan-stops-full": return app.staticTexts["stops-full"]
         case "plan-stops-error": return text("label CONTAINS 'Choose stop 2 from the list, or remove it.'")
         case "plan-stops-finding": return text("label CONTAINS 'Finding leg 2 of 3'")
-        case "plan-stops-failed": return text("label CONTAINS 'No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.'")
+        case "plan-stops-failed": return text("label CONTAINS 'No route for leg 2 of 3: nav.example.org refused this request (400). 2 of 3 requests were sent.'")
         case "plan-stops-cancelled": return text("label CONTAINS 'Cancelled. 2 of 3 requests were sent; the rest were not.'")
         case "routes-stops", "routes-saved-stops": return app.buttons["leg-3"]
         case "routes-stops-leg", "routes-stops-leg-walk": return app.buttons["start-leg"]

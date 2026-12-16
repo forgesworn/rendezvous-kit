@@ -26,6 +26,16 @@ enum Gallery {
         let routes = data["routes"] as! [String: [String: Any]]
         let fixes = data["fixes"] as! [String: [[String: Any]]]
         guard let planScreen = navigation.viewControllers.first as? PlanController else { return }
+        // The gallery shows fixtures: a service at an example host, held in memory and never stored.
+        let serviceData = data["service"] as! [String: Any]
+        func serviceInfo(_ which: String) -> ServiceInfo {
+            try! ServiceRules.readInfo(JSONSerialization.data(withJSONObject: serviceData[which]!), host: "nav.example.org")
+        }
+        func connectedAs(_ which: String, host: String = "nav.example.org") {
+            Service.inject(URL(string: "https://\(host)/rendezvous/"), "fixture-key-do-not-use-00000000000000000000", serviceInfo(which), serviceData["now"] as! Double)
+        }
+        connectedAs("full")
+        planScreen.renderService()
         trip.mode = "drive"
         trip.seam = nil
         trip.allowed.removeAll()

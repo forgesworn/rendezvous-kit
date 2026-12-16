@@ -3,9 +3,15 @@
 // the source of Navigate.xcodeproj; when XcodeGen is installed the project is
 // regenerated from it first, so the committed copy stays current.
 //
-//   node navigation/scripts/ios-app.mjs [--service URL] [--check [--gallery]]
+//   node navigation/scripts/ios-app.mjs [--release | --service URL] [--check [--gallery]]
 //
-// --service sets the routing and data service (default none).
+// With no options this is a public build: Release configuration, no service built in,
+// and the person connects one inside the app, over HTTPS only. --service URL, or the
+// untracked navigation/local/service.json (address and key), makes a test build that
+// seeds that service once on its first launch, in the Debug configuration. --release
+// builds the Release configuration and refuses both, so a release never carries a
+// service or a key. The seed travels in an xcconfig file under native/build, never on
+// a command line or in the project.
 // Without --check it builds for iPhone, unsigned. --check runs the UI test on
 // the booted simulator IOS_SIMULATOR names, and only that one: it drives the
 // app from search to arrival against a mocked service on this Mac, then
@@ -27,6 +33,8 @@ import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, ca
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
+import { everything, fixtureKey, info as serviceInfo, keyed, partial, rotatedKey } from './service-fixtures.mjs'
+import { localService } from './local-service.mjs'
 
 const here = fileURLToPath(new URL('..', import.meta.url))
 const ios = resolve(here, 'native/ios')
@@ -35,9 +43,14 @@ const args = process.argv.slice(2)
 const check = args.includes('--check')
 const gallery = args.includes('--gallery')
 if (gallery && !check) throw Error('--gallery runs only with --check')
+const release = args.includes('--release')
 const named = args.indexOf('--service') >= 0 ? args[args.indexOf('--service') + 1] : undefined
-if (args.length !== Number(check) + Number(gallery) + (named === undefined ? 0 : 2)) throw Error('usage: ios-app.mjs [--service URL] [--check [--gallery]]')
-if (check && named) throw Error('--check uses its own mocked service')
+if (args.length !== Number(check) + Number(gallery) + Number(release) + (named === undefined ? 0 : 2)) throw Error('usage: ios-app.mjs [--release | --service URL] [--check [--gallery]]')
+if (check && (named || release)) throw Error('--check uses its own mocked service and a Debug build')
+// A release carries no service and no key: neither --service nor the untracked file is allowed beside it.
+if (release && (named !== undefined || existsSync(resolve(here, 'local/service.json')))) {
+  throw Error('A release build carries no service. Remove --service, and move navigation/local/service.json aside, then build again.')
+}
 const BUNDLE = 'dev.forgesworn.navigation.placeholder'
 const sim = process.env.IOS_SIMULATOR
 if (check && !sim) throw Error('Set IOS_SIMULATOR to the booted simulator to check on')
@@ -71,6 +84,30 @@ const stopsFix = bayStops()
 const stopsCore = await loadCore(readFileSync(resolve(here, 'web/core.wasm')))
 const legPaths = stopsFix.legs.map((l) => stopsCore.plan(l.request, JSON.stringify(l.response)).summary()[0].path)
 const tripMock = { fail: null, hold: null, inflight: 0, peak: 0, bulletin: false }
+// The mocked service answers as the real front door does: the exact key, else 401 before anything else.
+const mockState = { key: fixtureKey, features: everything, infoStatus: 200, redirectTo: null }
+// A second service on localhost (another host), answering with its own key, and a listener that a redirect would
+// name: it must never be contacted.
+const otherState = { key: rotatedKey, status: 200 }
+const otherCalls = []
+let other
+let third = 0
+let thirdServer
+const featureSets = { full: everything, partial, none: {} }
+// The service's own file, and whether the Keychain holds a key, as the simulator keeps them in the app's container.
+const storedService = () => {
+  try {
+    const container = execFileSync('xcrun', ['simctl', 'get_app_container', sim, BUNDLE, 'data'], { encoding: 'utf8' }).trim()
+    const support = join(container, 'Library/Application Support')
+    const file = join(support, 'service.json')
+    const held = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+    const probe = existsSync(join(support, 'service-probe.json')) ? JSON.parse(readFileSync(join(support, 'service-probe.json'), 'utf8')) : {}
+    const attrs = existsSync(file) ? execFileSync('xattr', ['-l', file], { encoding: 'utf8' }) : ''
+    return { address: held.address ?? null, info: held.info != null, seeded: held.seeded ?? false, excluded: attrs.includes('com_apple_backup_excludeItem'), keychain: probe.keychain ?? null, leaksKey: existsSync(file) && readFileSync(file, 'utf8').includes('fixture-key') }
+  } catch (e) {
+    return { error: String(e.message) }
+  }
+}
 // The saved file is read as the simulator keeps it: under the app's data container, in Application Support.
 const savedFile = () => {
   try {
@@ -93,6 +130,19 @@ if (check) {
     if (req.url === '/__calls') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(calls))
     // Control for the UI test: the service refuses every request while it is down.
     if (req.url === '/__down' || req.url === '/__up') return (down = req.url === '/__down'), res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
+    // The service the app keeps: its address, whether the Keychain holds a key (never the key), and its backup flag.
+    if (req.url === '/__stored') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(storedService()))
+    // Control for the service steps: /__service?key=rotated|fixture&features=full|partial|none&info=401&redirect=1|0
+    if (req.url.startsWith('/__service')) {
+      const q = new URL(req.url, 'http://mock').searchParams
+      if (q.has('key')) mockState.key = q.get('key') === 'rotated' ? rotatedKey : fixtureKey
+      if (q.has('features')) mockState.features = featureSets[q.get('features')]
+      if (q.has('info')) mockState.infoStatus = Number(q.get('info'))
+      if (q.has('redirect')) mockState.redirectTo = q.get('redirect') === '1' ? 'http://localhost:' + thirdServer.address().port + '/x' : null
+      if (q.has('other')) otherState.status = Number(q.get('other'))
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ third, other: otherCalls.length }))
+    }
+    if (req.url === '/__other') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(otherCalls))
     // The saved route's file in the app's own folder, and whether it is excluded from backups.
     if (req.url === '/__saved') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(savedFile()))
     // Control for the trip test: /__trip?fail=1 refuses leg 2 (-1 stops), ?hold=1 keeps leg 2's answer back, ?release lets it go, ?reset clears the peak.
@@ -106,8 +156,15 @@ if (check) {
       if (q.has('bulletin')) tripMock.bulletin = q.get('bulletin') === '1'
       return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ peak: tripMock.peak, passed: tripMock.hold?.passed ?? null }))
     }
-    calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    const entry = { path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString(), authorized: keyed(req.headers, mockState.key) }
+    calls.push(entry)
     if (down) return req.socket.destroy()
+    if (!entry.authorized) return res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end()
+    if (mockState.redirectTo && (req.url === '/rendezvous/api/route' || req.url === '/rendezvous/info.json')) return res.writeHead(302, { Location: mockState.redirectTo }).end()
+    if (req.url === '/rendezvous/info.json' && req.method === 'GET')
+      return mockState.infoStatus === 200
+        ? res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(serviceInfo({ features: mockState.features })))
+        : res.writeHead(mockState.infoStatus).end()
     // The two shared traffic files, as the planner serves them.
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
     if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(tripMock.bulletin ? bayStopsBulletin(Date.now() - 60000) : bulletin(Date.now() - 60000))
@@ -146,14 +203,20 @@ if (check) {
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  // Another service, on another host name: it answers /rendezvous/info.json for its own key only.
+  other = createServer((req, res) => {
+    otherCalls.push({ path: req.url, authorized: keyed(req.headers, otherState.key) })
+    if (!keyed(req.headers, otherState.key) || otherState.status === 401) return res.writeHead(401).end()
+    if (req.url === '/rendezvous/info.json') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(serviceInfo({ name: 'Other', features: partial })))
+    res.writeHead(404).end()
+  })
+  await new Promise((done) => other.listen(0, done))
+  thirdServer = createServer((req, res) => (third++, res.writeHead(200).end()))
+  await new Promise((done) => thirdServer.listen(0, done))
 }
-const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? ''
-{
-  const url = new URL(service)
-  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
-  if ((url.protocol !== 'https:' && !local) || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/'))
-    throw Error('Use an HTTPS service URL ending in /, without credentials')
-}
+// What the first launch seeds: the check's mocked service with the fixture key, a test build's own service, or
+// nothing at all (a public build carries no service).
+const seed = check ? { address: 'http://127.0.0.1:' + server.address().port + '/rendezvous/', key: fixtureKey } : release ? null : localService(named)
 
 // The core for iPhone and the simulator, with local paths remapped.
 run('node', [resolve(here, 'scripts/native.mjs'), 'ios'])
@@ -166,13 +229,30 @@ for (const file of ['project.pbxproj', 'xcshareddata/xcschemes/Navigate.xcscheme
   if (leaks.length) throw Error(path + ' names local paths: ' + leaks.join(', '))
 }
 mkdirSync(out, { recursive: true })
-// The check's build counts 10 seconds as an old start and 8 away as a long absence.
-const limits = check ? ['NAV_STALE_START=10', 'NAV_IDLE_VISIT=8'] : []
-const xcodebuild = ['-project', join(ios, 'Navigate.xcodeproj'), '-scheme', 'Navigate', '-derivedDataPath', join(out, 'derived'), 'NAV_SERVICE=' + service, ...limits]
+// The check's build counts 10 seconds as an old start and 8 away as a long absence. The seed (and, for the check,
+// the loopback flag) goes in an xcconfig file, so an address and key are never on a command line or in the project.
+// `//` starts a comment in an xcconfig, and `$()` breaks it up.
+const setting = (value) => value.replaceAll('//', '/$()/')
+const config = [
+  ...(seed ? ['NAV_SEED_SERVICE = ' + setting(seed.address), 'NAV_SEED_KEY = ' + seed.key] : []),
+  ...(check ? ['NAV_LOOPBACK = YES', 'NAV_STALE_START = 10', 'NAV_IDLE_VISIT = 8'] : []),
+  ...(process.env.GUIDE_URL ? ['NAV_GUIDE_URL = ' + setting(process.env.GUIDE_URL)] : []),
+]
+const xcconfig = join(out, 'service.xcconfig')
+writeFileSync(xcconfig, config.join('\n') + '\n', { mode: 0o600 })
+// A seeded (test or check) build is Debug; a public or release build is Release, which cannot read a seed at all.
+const configuration = seed ? 'Debug' : 'Release'
+const xcodebuild = ['-project', join(ios, 'Navigate.xcodeproj'), '-scheme', 'Navigate', '-configuration', configuration, '-derivedDataPath', join(out, 'derived'), '-xcconfig', xcconfig]
 
 if (!check) {
   run('xcodebuild', ['build', ...xcodebuild, '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'CODE_SIGNING_ALLOWED=NO', '-quiet'])
-  console.log('iOS app: built for iPhone, unsigned, calling ' + service)
+  // What the build carries, read back from its own Info.plist: the key is never printed.
+  const plist = join(out, 'derived/Build/Products', configuration + '-iphoneos/Navigate.app/Info.plist')
+  const read = (key) => { try { return execFileSync('plutil', ['-extract', key, 'raw', '-o', '-', plist], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch { return null } }
+  const carried = { service: read('NavigationSeedService'), key: read('NavigationSeedKey'), loopback: read('NavigationLoopback'), localNetworking: read('NSAppTransportSecurity') }
+  if (!seed) assert.ok(!carried.service && !carried.key, 'A public or release build carries no service and no key')
+  assert.ok(!carried.loopback && carried.localNetworking === null, 'Only the check build allows plain http to this device')
+  console.log('iOS app: built for iPhone, unsigned, ' + configuration + ', ' + (seed ? 'seeds its own service once' : 'no service built in'))
   process.exit(0)
 }
 
@@ -224,6 +304,11 @@ const runTests = (only, destination, extra = {}) => new Promise((done, fail) => 
         ...process.env,
         ...extra,
         TEST_RUNNER_NAV_MOCK: 'http://127.0.0.1:' + server.address().port + '/',
+        // Another service on another host name, and the listener a redirect names.
+        TEST_RUNNER_NAV_OTHER: 'http://localhost:' + other.address().port + '/rendezvous/',
+        TEST_RUNNER_NAV_THIRD: String(thirdServer.address().port),
+        TEST_RUNNER_NAV_KEY: fixtureKey,
+        TEST_RUNNER_NAV_KEY_ROTATED: rotatedKey,
         TEST_RUNNER_NAV_TO: `${senedd.lat},${senedd.lon}`,
         TEST_RUNNER_NAV_FROM: `${castle.lat},${castle.lon}`,
         TEST_RUNNER_NAV_WALK_TO: `${walks.request.to.lat},${walks.request.to.lon}`,
@@ -313,7 +398,7 @@ try {
     assert.equal(c.method, 'GET')
     assert.equal(c.body, '')
     const { host: h, ...fixed } = c.headers
-    assert.deepEqual(fixed, { 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }, 'Only fixed headers are sent')
+    assert.deepEqual(fixed, { authorization: 'Bearer ' + fixtureKey, 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }, 'Only fixed headers are sent')
   }
   console.log('  ok  the report files carry no body and only fixed headers')
   // The new route: from the last position to the route's end, by the same mode, with no alternatives.
@@ -338,6 +423,7 @@ try {
   // Every header, pinned: none may vary with the device, its language or its user.
   const { host, 'content-length': length, ...headers } = sent[0].headers
   assert.deepEqual(headers, {
+    authorization: 'Bearer ' + fixtureKey,
     'content-type': 'application/json',
     'cache-control': 'no-cache',
     connection: 'keep-alive',
@@ -373,7 +459,7 @@ try {
     assert.equal(made.length, legs.length + 2, 'Plus the two walk checks, and nothing else asked the router')
     // Each leg carries its own two points and what a single route carries, with the same fixed headers; runs of legs are in order.
     const singleKeys = Object.keys(JSON.parse(sent[0].body)).sort().join()
-    const fixed = { 'content-type': 'application/json', 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }
+    const fixed = { authorization: 'Bearer ' + fixtureKey, 'content-type': 'application/json', 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }
     let expected = 0
     for (const { c, body } of legs) {
       const k = legOf(body)
@@ -386,6 +472,24 @@ try {
     }
     console.log('  ok  the trip sent ' + legs.length + ' leg requests, each with its own two points and only fixed headers, in travel order (' + made.length + ' route requests with the walk checks)')
   }
+  // The service setting, on a fresh install so nothing is seeded, and sliced by what the mock has logged so far.
+  simctl('uninstall', sim, BUNDLE)
+  simctl('privacy', sim, 'reset', 'all', BUNDLE)
+  const beforeService = calls.length
+  const service = await runTests('ServiceFlowTests', sim)
+  writeFileSync(join(out, 'service.log'), service.text)
+  for (const line of service.text.split('\n')) if (line.startsWith('  ok  ')) console.log(line)
+  if (service.status !== 0) {
+    const failures = service.text.split('\n').filter((l) => /error:|failed|Timed out/.test(l)).slice(0, 12)
+    throw Error('The service test failed:\n' + failures.join('\n') + '\nFull log: native/build/ios-app/service.log')
+  }
+  // The key is only ever in the Authorization header: never in a URL, a path or a body, in any test.
+  for (const c of calls) {
+    assert.ok(!c.path.includes('fixture-key') && !c.body.includes('fixture-key'), 'The key is never in a URL or a body')
+    assert.ok(c.authorized || c.path === '/rendezvous/info.json' || c.path === '/rendezvous/api/route', 'Only a refused key was ever turned away')
+  }
+  assert.ok(calls.slice(0, beforeService).every((c) => c.authorized && c.headers.authorization === 'Bearer ' + fixtureKey), 'Every request of the journeys carried the key')
+  console.log('  ok  every request carries the key in its header, and the key is in no URL or body')
   if (gallery) await runGallery()
   console.log('iOS app check: passes on simulator ' + sim)
 } finally {
@@ -393,4 +497,6 @@ try {
   simctl('ui', sim, 'appearance', /^(light|dark)$/.test(wasAppearance) ? wasAppearance : 'light')
   simctl('location', sim, 'clear')
   server.close()
+  other.close()
+  thirdServer.close()
 }

@@ -2,27 +2,241 @@ import AVFoundation
 import Compression
 import CoreLocation
 import Foundation
+import Security
 
 // Platform services for the iOS host, as web/host.js is for the web: the
 // chosen service, device location and on-device voices. Nothing here keeps a
 // position, a search or a route history.
 
-/** The routing and data service, fixed when the app is built from the NAV_SERVICE build setting. */
+/**
+ * The service this app is connected to: its address, key and what it last said
+ * about itself. All of it is set at run time by the person, or once from a test
+ * build's seed, and kept on this device only. The address and what the service
+ * said live in a file that is left out of backups; the key is in the Keychain,
+ * this device only and never synchronised. The key is never logged, drawn in full
+ * or put in a URL. A public build has none.
+ */
 enum Service {
-    static let base: URL = {
-        let value = Bundle.main.object(forInfoDictionaryKey: "NavigationService") as? String ?? ""
-        guard let url = URL(string: value), let scheme = url.scheme, let host = url.host else { fatalError("Bad service URL") }
-        let local = scheme == "http" && ["127.0.0.1", "localhost"].contains(host)
-        precondition((scheme == "https" || local) && url.user == nil && url.password == nil && url.query == nil && url.fragment == nil,
-                     "Use an HTTPS service without credentials.")
-        return url
+    private static let lock = NSLock()
+    private static var storedBase: URL?
+    private static var storedKey: String?
+    private static var storedInfo: ServiceInfo?
+    private static var storedChecked = 0.0
+    private static var storedRefused = false
+    private static var started = false
+    /// The gallery shows fixtures held in memory, so a state never reaches the person's own settings.
+    private static var injected = false
+
+    static var base: URL? { lock.withLock { storedBase } }
+    static var key: String? { lock.withLock { storedKey } }
+    /// What the service last said about itself; nil before the first check.
+    static var info: ServiceInfo? { lock.withLock { storedInfo } }
+    /// When `info` was read, in milliseconds since 1970; 0 before the first check.
+    static var checked: Double { lock.withLock { storedChecked } }
+    static var connected: Bool { lock.withLock { storedBase != nil && storedKey != nil } }
+    static var host: String { base.map(ServiceRules.hostOf) ?? "" }
+
+    /// Set when the service answered 401 or 403 to the key held; cleared by the next good answer.
+    static var refused: Bool {
+        get { lock.withLock { storedRefused } }
+        set { lock.withLock { storedRefused = newValue } }
+    }
+
+    /// Plain http to this device itself: the check build alone. A public or test build never allows it.
+    static let loopback: Bool = {
+        #if DEBUG
+        return Bundle.main.object(forInfoDictionaryKey: "NavigationLoopback") as? String == "YES"
+        #else
+        return false
+        #endif
     }()
 
-    static var host: String { base.host.map { $0 + (base.port.map { ":\($0)" } ?? "") } ?? "" }
+    /// Where the setup guide is read; empty hides the link.
+    static let guideURL = Bundle.main.object(forInfoDictionaryKey: "NavigationGuideURL") as? String ?? ""
+
+    // MARK: Storage
+
+    private struct Stored: Codable {
+        var seeded = false
+        var address: String?
+        var checked: Double?
+        var info: ServiceInfo?
+    }
+
+    private static func folder() -> URL? {
+        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    }
+
+    private static func file() -> URL? { folder()?.appendingPathComponent("service.json") }
+
+    private static func read() -> Stored {
+        guard let url = file(), let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return Stored() }
+        return stored
+    }
+
+    private static func write(_ stored: Stored) {
+        guard var url = file(), let data = try? JSONEncoder().encode(stored) else { return }
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    // MARK: Keychain
+
+    private static func keyQuery() -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "navigation.service", kSecAttrAccount as String: "key"]
+    }
+
+    /// Replace the key: this device only, after the first unlock, never synchronised.
+    private static func storeKey(_ secret: String) -> Bool {
+        var wipe = keyQuery()
+        wipe[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        SecItemDelete(wipe as CFDictionary)
+        var add = keyQuery()
+        add[kSecValueData as String] = Data(secret.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrSynchronizable as String] = false
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func loadKey() -> String? {
+        var query = keyQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func deleteKey() {
+        var wipe = keyQuery()
+        wipe[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        SecItemDelete(wipe as CFDictionary)
+    }
+
+    /// The check build writes whether a key is held, for its harness to read from outside; it is never the key.
+    private static func probe() {
+        guard loopback, let url = folder()?.appendingPathComponent("service-probe.json") else { return }
+        var query = keyQuery()
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        let held = SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        try? Data("{\"keychain\":\(held)}".utf8).write(to: url, options: .atomic)
+    }
+
+    // MARK: State
+
+    /// Read what is stored. On the first run of a test or check build only, its seed becomes the service, as if paired.
+    static func start(seed: Bool = true) {
+        let begin = lock.withLock { () -> Bool in
+            if started || injected { return false }
+            started = true
+            return true
+        }
+        guard begin else { return }
+        var stored = read()
+        if !stored.seeded {
+            stored.seeded = true
+            write(stored)
+            #if DEBUG
+            if seed, let address = Bundle.main.object(forInfoDictionaryKey: "NavigationSeedService") as? String, !address.isEmpty,
+               let secret = Bundle.main.object(forInfoDictionaryKey: "NavigationSeedKey") as? String, !secret.isEmpty,
+               let url = URL(string: address), ServiceRules.isKey(secret) {
+                keep(url, secret, nil, 0)
+            }
+            #endif
+            if !connected { deleteKey() }
+            probe()
+            return
+        }
+        guard let address = stored.address, let url = URL(string: address), let secret = loadKey(), ServiceRules.isKey(secret) else {
+            // An address without its key, or a key without its address (the Keychain outlives a reinstall), is nothing.
+            clear()
+            return
+        }
+        lock.withLock {
+            storedBase = url
+            storedKey = secret
+            storedInfo = stored.info
+            storedChecked = stored.checked ?? 0
+        }
+        probe()
+    }
+
+    /// Make `url` with `secret` the service, replacing any other, and keep it.
+    @discardableResult
+    static func keep(_ url: URL, _ secret: String, _ details: ServiceInfo?, _ at: Double) -> Bool {
+        guard ServiceRules.isKey(secret), storeKey(secret) else { return false }
+        var stored = read()
+        stored.seeded = true
+        stored.address = url.absoluteString
+        stored.info = details
+        stored.checked = at
+        write(stored)
+        lock.withLock {
+            storedBase = url
+            storedKey = secret
+            storedInfo = details
+            storedChecked = at
+            storedRefused = false
+        }
+        probe()
+        return true
+    }
+
+    /// Record a fresh answer from the service already connected.
+    static func refresh(_ details: ServiceInfo, _ at: Double) {
+        var stored = read()
+        stored.info = details
+        stored.checked = at
+        write(stored)
+        lock.withLock {
+            storedInfo = details
+            storedChecked = at
+        }
+    }
+
+    /// Remove the address, key and everything cached from the service. A forgotten service does not come back from a seed.
+    static func clear() {
+        lock.withLock {
+            storedBase = nil
+            storedKey = nil
+            storedInfo = nil
+            storedChecked = 0
+            storedRefused = false
+        }
+        write(Stored(seeded: true))
+        deleteKey()
+        probe()
+    }
+
+    #if DEBUG
+    /// The gallery's state: fixtures held in memory only, never stored, and never replaced by a seed.
+    static func inject(_ url: URL?, _ secret: String?, _ details: ServiceInfo?, _ at: Double = 0) {
+        lock.withLock {
+            injected = true
+            storedBase = url
+            storedKey = secret
+            storedInfo = details
+            storedChecked = at
+            storedRefused = false
+        }
+    }
+    #endif
+
+    /// Whether the service offers `feature` as of its last check: routes always, the rest only when it said so.
+    static func offers(_ feature: String) -> Bool { info?.offers(feature) == true }
+
+    /// Whether a feature may be used: connected, and either not yet checked or offered when checked.
+    static func offered(_ feature: String) -> Bool { connected && (info == nil || offers(feature)) }
+
+    // MARK: Requests
 
     /// No connection, or the service could not be reached or did not answer.
     struct Offline: LocalizedError {
         let message: String
+        /// `.unreachable` or `.timeout`.
+        var kind: ServiceKind = .unreachable
         var errorDescription: String? { message }
     }
 
@@ -39,16 +253,32 @@ enum Service {
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        // A fixed language rather than the device's list, which would set it apart.
+        // A fixed language rather than the device's list, which would set it apart. The key is set on each request, never here.
         config.httpAdditionalHeaders = ["User-Agent": "Navigate", "Accept-Language": "en"]
         return URLSession(configuration: config, delegate: Bounded.shared, delegateQueue: nil)
     }()
 
-    /// A bounded response from the service, within `timeout` in all.
+    /// A bounded response from the connected service, within `timeout` in all. See `fetch`.
     static func request(_ path: String, body: String? = nil, limit: Int = 4 << 20, timeout: TimeInterval = 20) async throws -> Data {
-        var request = URLRequest(url: URL(string: path, relativeTo: base)!.absoluteURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        guard let url = base, let secret = key else { throw ServiceRules.failure(.unreachable, host: "The service") }
+        return try await fetch(url, secret, path, body: body, limit: limit, timeout: timeout)
+    }
+
+    /**
+     * A bounded response from the service at `url` with its `secret`, within `timeout` in all. The key
+     * travels in the Authorization header of this request only. No cookies, no redirects, no cache.
+     */
+    static func fetch(_ url: URL, _ secret: String, _ path: String, body: String? = nil, limit: Int = 4 << 20, timeout: TimeInterval = 20) async throws -> Data {
+        let host = ServiceRules.hostOf(url)
+        let target = URL(string: path, relativeTo: url)!.absoluteURL
+        // The one place a request is made: plain http only to loopback in the check build.
+        guard target.scheme == "https" || (loopback && target.scheme == "http" && ["127.0.0.1", "localhost"].contains(target.host ?? "")) else {
+            throw ServiceRules.failure(.https)
+        }
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         request.setValue("Navigate", forHTTPHeaderField: "User-Agent")
         request.setValue("en", forHTTPHeaderField: "Accept-Language")
+        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpMethod = "POST"
             request.httpBody = Data(body.utf8)
@@ -59,32 +289,47 @@ enum Service {
         let deadline = DispatchWorkItem { Bounded.shared.expire(task) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
         defer { deadline.cancel() }
+        let context = Bounded.Context(url: url, host: host, target: target, info: path.hasSuffix("info.json"))
         // A cancelled task ends its transfer too, so a trip that is cancelled stops the leg in flight.
         return try await withTaskCancellationHandler {
-            try await Bounded.shared.fetch(task, limit: limit)
+            try await Bounded.shared.fetch(task, limit: limit, context: context)
         } onCancel: {
             Bounded.shared.abandon(task)
         }
     }
 
-    /// What a refused answer says: a router's refusal is a failure of the answer, not of the connection.
-    static func refusal(_ status: Int) -> Failed {
-        Failed(message: status == 429 ? "The service is busy. Try again in a minute." : "Service unavailable (\(status)).")
+    /// What a refused answer says, by its status. A router's own refusal is a failure of the answer, not of the connection.
+    static func refusal(_ status: Int) -> ServiceFailure {
+        ServiceRules.failure(ServiceRules.statusKind(status, info: false), host: host, status: status)
     }
 
     /// Collects a response up to its limit, refuses redirects and maps failures to messages.
     private final class Bounded: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         static let shared = Bounded()
-        private let lock = NSLock()
-        private var pending: [Int: (limit: Int, data: Data, done: CheckedContinuation<Data, Error>)] = [:]
 
-        func fetch(_ task: URLSessionDataTask, limit: Int) async throws -> Data {
+        struct Context {
+            let url: URL
+            let host: String
+            let target: URL
+            let info: Bool
+        }
+
+        private let lock = NSLock()
+        private var pending: [Int: (limit: Int, data: Data, context: Context, done: CheckedContinuation<Data, Error>)] = [:]
+
+        func fetch(_ task: URLSessionDataTask, limit: Int, context: Context) async throws -> Data {
             try await withCheckedThrowingContinuation { done in
                 lock.lock()
-                pending[task.taskIdentifier] = (limit, Data(), done)
+                pending[task.taskIdentifier] = (limit, Data(), context, done)
                 lock.unlock()
                 task.resume()
             }
+        }
+
+        private func context(_ task: URLSessionTask) -> Context? {
+            lock.lock()
+            defer { lock.unlock() }
+            return pending[task.taskIdentifier]?.context
         }
 
         /// Cancelled by the caller: answer now and cancel the transfer.
@@ -95,7 +340,8 @@ enum Service {
 
         /// Past its deadline: answer now and cancel the transfer.
         func expire(_ task: URLSessionTask) {
-            finish(task, .failure(Offline(message: "The service did not answer in time.")))
+            let host = context(task)?.host ?? ""
+            finish(task, .failure(Offline(message: ServiceRules.text(.timeout, host: host), kind: .timeout)))
             task.cancel()
         }
 
@@ -116,11 +362,26 @@ enum Service {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             lock.lock()
             let limit = pending[dataTask.taskIdentifier]?.limit ?? 0
+            let known = pending[dataTask.taskIdentifier]?.context
             lock.unlock()
-            if !(200..<300).contains(status) {
-                finish(dataTask, .failure(Service.refusal(status)))
+            guard let known else { return completionHandler(.cancel) }
+            let current = Service.base?.absoluteString == known.url.absoluteString
+            if (300..<400).contains(status) {
+                // The target is read to say where the request would have gone; it is never contacted.
+                let there = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location")
+                    .flatMap { URL(string: $0, relativeTo: known.target) }.map { ServiceRules.hostOf($0.absoluteURL) }
+                let failure = there.flatMap { $0.isEmpty || $0 == known.host ? nil : $0 }.map { ServiceRules.failure(.redirectOther, host: known.host, target: $0) }
+                    ?? ServiceRules.failure(.redirect, host: known.host)
+                finish(dataTask, .failure(failure))
                 return completionHandler(.cancel)
             }
+            if !(200..<300).contains(status) {
+                let kind = ServiceRules.statusKind(status, info: known.info)
+                if kind == .key, current { Service.refused = true }
+                finish(dataTask, .failure(ServiceRules.failure(kind, host: known.host, status: status, address: known.url.absoluteString)))
+                return completionHandler(.cancel)
+            }
+            if current { Service.refused = false }
             if response.expectedContentLength > limit {
                 finish(dataTask, .failure(Failed(message: "Response too large")))
                 return completionHandler(.cancel)
@@ -143,8 +404,16 @@ enum Service {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             if let error {
-                let timedOut = (error as? URLError)?.code == .timedOut
-                return finish(task, .failure(Offline(message: timedOut ? "The service did not answer in time." : "The service cannot be reached.")))
+                let host = context(task)?.host ?? ""
+                switch (error as? URLError)?.code {
+                case .serverCertificateUntrusted?, .serverCertificateHasBadDate?, .serverCertificateHasUnknownRoot?, .serverCertificateNotYetValid?,
+                     .secureConnectionFailed?, .clientCertificateRejected?, .clientCertificateRequired?:
+                    return finish(task, .failure(ServiceRules.failure(.certificate, host: host)))
+                case .timedOut?:
+                    return finish(task, .failure(Offline(message: ServiceRules.text(.timeout, host: host), kind: .timeout)))
+                default:
+                    return finish(task, .failure(Offline(message: ServiceRules.text(.unreachable, host: host))))
+                }
             }
             lock.lock()
             let data = pending[task.taskIdentifier]?.data ?? Data()

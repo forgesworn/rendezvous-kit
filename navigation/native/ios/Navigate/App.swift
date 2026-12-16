@@ -2,7 +2,20 @@ import CoreLocation
 import UIKit
 
 @main
-final class AppDelegate: UIResponder, UIApplicationDelegate {}
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if DEBUG
+        // The gallery holds fixtures in memory and never reads or seeds a stored service.
+        if UserDefaults.standard.string(forKey: "NavGallery") != nil {
+            Service.inject(nil, nil, nil)
+            return true
+        }
+        #endif
+        // The service is read before anything can ask for it. A check build can start with none seeded.
+        Service.start(seed: !(Service.loopback && UserDefaults.standard.bool(forKey: "NavNoSeed")))
+        return true
+    }
+}
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -114,7 +127,8 @@ extension UIViewController {
     /// title, lede, labelled facts, then a verb.
     /// A new route is asked about every time, so its answer is never kept.
     func ask(_ trip: Trip, _ kind: String, _ arg: String? = nil, extra: [String: Any] = [:], refused: @escaping () -> Void, then: @escaping () -> Void) {
-        let key = kind == "postcode" ? "\(kind):\(arg ?? "")" : kind
+        // A remembered answer is for one service: the host is part of its key.
+        let key = ServiceRules.consentKey(Service.host, kind, kind == "postcode" ? arg ?? "" : nil)
         let everyTime = everyTimeDisclosures.contains(kind)
         if !everyTime, trip.allowed.contains(key) { return then() }
         present(ConsentSheet(disclosure(kind, arg, extra: extra), yes: { if !everyTime { trip.allowed.insert(key) }; then() }, no: refused), animated: true)
@@ -123,7 +137,7 @@ extension UIViewController {
 
 /// Disclosures asked about every time, whose answer is never kept.
 /// A trip with stops is never covered by the route consent, and never covers it.
-let everyTimeDisclosures: Set<String> = ["reroute", "save", "firstWalk", "walk", "stops"]
+let everyTimeDisclosures: Set<String> = ["reroute", "save", "firstWalk", "walk", "stops", "connect"]
 
 /// What each consent says: title, lede, labelled facts and the verb.
 struct Disclosure {
@@ -140,27 +154,27 @@ func disclosure(_ kind: String, _ arg: String?, extra: [String: Any] = [:]) -> D
     switch kind {
     case "postcode":
         return Disclosure(title: "Look up postcode area \(arg ?? "")", lede: "Your full postcode is matched on this device, from a list for its area.",
-                          facts: [("Sent to", Service.host), ("What is sent", "Only the area letters, \(arg ?? "")."), ("The server sees", "Your IP address and the area.")], verb: "Look up")
+                          facts: [("Sent to", Service.host), ("What is sent", "Only the area letters, \(arg ?? "")."), ("Whoever runs this service sees", "Your IP address and the area.")], verb: "Look up")
     case "location":
         return Disclosure(title: "Use your location", lede: "Your position is read once, to set the start.",
                           facts: [("Sent to", "Nowhere now."), ("Later", "If you find routes from it, your position is sent as the start of that request."), ("Positioning", "iOS may also use nearby Wi-Fi to find it.")] + permission, verb: "Use location")
     case "route":
         return Disclosure(title: "Find routes online", lede: "Routes are calculated on a server.",
                           facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, how you travel and any roads to avoid. Nothing else."),
-                                  ("The server sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
+                                  ("Whoever runs this service sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
     case "stops":
         // `arg` is the number of legs, and so of requests.
         return Disclosure(title: "Find routes with stops", lede: "Each leg of the trip is calculated on a server, one leg at a time.",
                           facts: [("Sent to", Service.host),
                                   ("What is sent", "\(arg ?? "0") requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else."),
-                                  ("The server sees", "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip."),
+                                  ("Whoever runs this service sees", "Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip."),
                                   ("On this device", "Your stay times, and putting the legs together into one trip."),
                                   ("If you cancel", "Legs already requested have been sent. The rest are not.")], verb: "Find routes")
     case "reroute":
         // `arg` is "staged" when the journey has walks or stops, so a new route runs to this part's end.
         let what = arg == "staged" ? "Your current position and where this part of the journey ends." : "Your current position and the destination."
         return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
-                          facts: [("Sent to", Service.host), ("What is sent", what), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
+                          facts: [("Sent to", Service.host), ("What is sent", what), ("Whoever runs this service sees", "Your IP address and where you are now.")], verb: "Find new route")
     case "firstWalk", "walk":
         // `arg` is the straight-line gap in metres. On a trip's leg, `where` names where the leg ends:
         // "stop 2", or "the destination" on the last leg; "" for a single route.
@@ -172,15 +186,28 @@ func disclosure(_ kind: String, _ arg: String?, extra: [String: Any] = [:]) -> D
                           lede: first ? "The road route starts about \(gap) from your start, in a straight line." : "The road route ends about \(gap) from \(stop ?? "the destination"), in a straight line.",
                           facts: [("Sent to", Service.host),
                                   ("What is sent", first ? "Your start and where the road route begins, nothing else." : "Where the road route ends and \(stop ?? "your destination"), nothing else."),
-                                  ("The server sees", "Your IP address and these two points."),
+                                  ("Whoever runs this service sees", "Your IP address and these two points."),
                                   ("Then", "A walk that reaches both points is added to this \(leg == nil ? "route" : "leg"). Check parking and access.")], verb: "Check walk")
     case "traffic":
-        return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
-                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),
-                                  ("On this device", "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.")], verb: "Check reports")
+        let wales = trafficSources().contains { $0.core == .wales }
+        let scotland = trafficSources().contains { $0.core == .scotland }
+        let kept = wales && scotland ? "Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end."
+            : wales ? "Matching reports to your routes. Welsh reports expire after 20 minutes." : "Matching reports to your routes. Each Scottish entry expires when its works end."
+        return Disclosure(title: "Check traffic reports", lede: wales && scotland ? "Two shared files, the same for everyone." : "One shared file, the same for everyone.",
+                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("Whoever runs this service sees", "Your IP address."),
+                                  ("On this device", kept)], verb: "Check reports")
+    case "connect":
+        // `arg` is "{new host}|{old host}", the old one empty when no service is set.
+        let host = (arg ?? "").components(separatedBy: "|").first ?? ""
+        let old = (arg ?? "").components(separatedBy: "|").dropFirst().joined(separator: "|")
+        return Disclosure(title: "Connect to \(host)", lede: "Routes you find will be calculated by this service.",
+                          facts: [("Sent to", host), ("What is sent now", "One request with your service key, to read what the service offers."),
+                                  ("Whoever runs this service sees", "Your IP address now. Later, the points of each route you ask for, and when. Choose a service you run, or one run by someone you trust."),
+                                  ("On this device", "The address and key, until you forget the service. The key is not shown again in full.")]
+                              + (old.isEmpty ? [] : [("Replaces", "Your current service, \(old). Questions you answered for it are asked again.")]), verb: "Connect")
     case "lists":
         return Disclosure(title: "Download the full place lists", lede: "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
-                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your search. Two shared files, the same for everyone, 16 MB in all."), ("The server sees", "Your IP address."),
+                          facts: [("Sent to", Service.host), ("What is sent", "Nothing about your search. Two shared files, the same for everyone, 16 MB in all."), ("Whoever runs this service sees", "Your IP address."),
                                   ("On this device", "The lists are kept in memory while the app runs, and never saved.")], verb: "Download")
     case "save":
         // `arg` is the name of the route already saved, when there is one. For a trip, `stops` is its number

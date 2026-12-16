@@ -34,19 +34,33 @@
 		<string>location</string>
 		<string>audio</string>
 	</array>
-	<key>NavigationService</key>
-	<string>$(NAV_SERVICE)</string>
+	<!-- A test or check build starts with the service its build named, once; a public build leaves these empty. -->
+	<key>NavigationSeedService</key>
+	<string>$(NAV_SEED_SERVICE)</string>
+	<key>NavigationSeedKey</key>
+	<string>$(NAV_SEED_KEY)</string>
+	<!-- YES only in the check build, which may talk plain HTTP to this device itself. -->
+	<key>NavigationLoopback</key>
+	<string>$(NAV_LOOPBACK)</string>
+	<key>NavigationGuideURL</key>
+	<string>$(NAV_GUIDE_URL)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Used only to reach your own navigation service when it is on your home network.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Pairing link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>evenway</string>
+			</array>
+		</dict>
+	</array>
 	<key>NavigationStaleStart</key>
 	<string>$(NAV_STALE_START)</string>
 	<key>NavigationIdleVisit</key>
 	<string>$(NAV_IDLE_VISIT)</string>
-	<!-- Allows plain HTTP to local network names as well as this device. Service.base is
-	     the real guard: it accepts only HTTPS, or HTTP to 127.0.0.1 or localhost. -->
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIApplicationSceneManifest</key>

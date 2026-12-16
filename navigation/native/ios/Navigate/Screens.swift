@@ -92,6 +92,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     private let modes = UISegmentedControl(items: ["Car", "Bike", "On foot"])
     private var find: UIButton!
     private let statusLine = status()
+    /// What the footer says about who is sent what, by whether a service is connected.
+    private let privacyNote = label("", style: .footnote, quiet: true)
     private var pending: [UITextField: DispatchWorkItem] = [:]
     /// Bumped whenever a field is typed in or set, so a late answer cannot overwrite a newer choice.
     private var edits: [UITextField: Int] = [:]
@@ -177,8 +179,9 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         driveOptions.isHidden = trip.mode != "drive"
         find = primaryButton("Find routes") { [unowned self] in findRoutes() }
         find.accessibilityIdentifier = "find"
-        let note = label("Postcodes, routes, traffic reports and the full place lists are requested from \(Service.host) only after you agree, and each request shows \(Service.host) your IP address. No account, ads, analytics or tracking.", style: .footnote, quiet: true)
+        let note = privacyNote
         note.accessibilityIdentifier = "privacy"
+        renderService()
         for e in [toError, fromError] { e.textColor = Palette.danger; e.isHidden = true }
         let fromHeading = heading("From")
         splitHeading.accessibilityTraits = .header
@@ -261,6 +264,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             center.addObserver(forName: Trip.savedChanged, object: trip, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 renderSaved()
+                renderService()
             },
             center.addObserver(forName: Trip.expired, object: trip, queue: .main) { [weak self] _ in
                 // A long absence may have dropped a location start.
@@ -272,6 +276,18 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     }
 
     private var observers: [NSObjectProtocol] = []
+
+    /// The footer's privacy line follows the service: the host when connected, else nothing is sent.
+    func renderService() {
+        privacyNote.text = Service.connected
+            ? "Routes and other online features come from your service, \(Service.host), only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking."
+            : "No service is connected, so nothing is sent. No account, ads, analytics or tracking."
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        renderService()
+    }
 
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -717,7 +733,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     func findRoutes() {
         guard points() != nil else { return }
         if !rows.isEmpty { return findTrip() }
-        ask(trip, "route", refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.host)." }) { [unowned self] in
+        ask(trip, "route", refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.connected ? Service.host : "your service")." }) { [unowned self] in
             // The points may have changed, or aged, while the question was open.
             guard let (from, to) = points() else { return }
             let mode = trip.mode
@@ -744,6 +760,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                         open(plan, to: to, from: from, mode: mode)
                     case let .failure(error as Service.Offline):
                         statusLine.text = "\(error.message) Finding a route needs a connection."
+                    case let .failure(error as ServiceFailure) where error.kind != .refused:
+                        statusLine.text = error.message
                     case let .failure(error):
                         statusLine.text = "No route: \(reason(error))"
                     }
@@ -773,7 +791,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             return
         }
         let n = rows.count + 1
-        ask(trip, "stops", String(n), refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.host)." }) { [unowned self] in
+        ask(trip, "stops", String(n), refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.connected ? Service.host : "your service")." }) { [unowned self] in
             // The points and stops may have changed, or aged, while the question was open.
             guard let (from, to) = points(), finding == nil else { return }
             guard rows.count + 1 == n, stopProblem(from: from, rows.map(\.stop)) == nil else { return statusLine.text = "The stops changed. Find routes again." }
@@ -820,9 +838,13 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                     bytes = try await answer(body)
                 } catch {
                     if find.ended { return }
-                    message = error is Service.Offline
-                        ? tripStatus(offline ? .offline : .lost, leg: k + 1, legs: n, sent: find.sent, host: host)
-                        : tripStatus(.noRoute, leg: k + 1, legs: n, sent: find.sent, host: host, reason: reason(error))
+                    if error is Service.Offline {
+                        message = tripStatus(offline ? .offline : .lost, leg: k + 1, legs: n, sent: find.sent, host: host)
+                    } else if let failure = error as? ServiceFailure, failure.kind != .refused {
+                        message = tripStatus(.service, leg: k + 1, legs: n, sent: find.sent, host: host, reason: failure.message)
+                    } else {
+                        message = tripStatus(.noRoute, leg: k + 1, legs: n, sent: find.sent, host: host, reason: reason(error))
+                    }
                     break
                 }
                 if find.ended { return }
@@ -1085,25 +1107,30 @@ final class PrivacyController: UIViewController {
             return h
         }
         func bullets(_ lines: [String]) -> [UIView] { lines.map { label("•  " + $0) } }
-        let host = Service.host
+        // The connected host, or "your service" when there is none.
+        let svc = Service.connected ? Service.host : "your service"
         var rows: [UIView] = [heading("Privacy and data", .title1)]
         rows += [heading("What this app never does"), label("No account, advertising, analytics or tracking. No identifiers that follow you. No cloud voices: directions are spoken only by a voice on this device.")]
         rows += [heading("What leaves this device, and when"), label("You are asked first. Saying no sends nothing.")]
         rows += bullets([
-            "A postcode lookup sends only the area letters to \(host).",
-            "Finding routes sends your start and destination to \(host). If you set the start with Use my location, that start is your position.",
+            "A postcode lookup sends only the area letters to \(svc).",
+            "Finding routes sends your start and destination to \(svc). If you set the start with Use my location, that start is your position.",
             "A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.",
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
             "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
             "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
-            "Every request shows \(host) your IP address.",
+            "Every request carries your service key and shows \(svc) your IP address. Whoever runs it can see each request.",
+            "Your service key is sent only to your service, with every request. It is not a device ID: every device paired with the service uses the same key.",
+            "This app sends nothing to its makers. They run no service for it.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route or trip you save stays on this device until you delete it. The app leaves it out of device backups.",
+            "The service address and key stay on this device until you forget the service, and are left out of device backups.",
         ])
         rows += [heading("Data")]
         rows += bullets([
-            "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
+            "Road routes are calculated by your service, with Valhalla, from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
+            "Your service lists its own data and dates under Your service.",
             "Town names and postcodes from GeoNames, CC BY 4.0.",
             "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
@@ -2050,6 +2077,7 @@ final class RoutesController: UIViewController, GuideReturn {
                 guard let self else { return }
                 if let error {
                     statusLine.text = (error as? Service.Offline).map { "\($0.message) Checking a walk needs a connection." }
+                        ?? (error as? ServiceFailure).flatMap { $0.kind == .refused ? nil : $0.message }
                         ?? "Could not confirm a walking connection. Check access across the \(distance(gap)) gap."
                 } else {
                     walked(stage)
@@ -2890,6 +2918,7 @@ final class GuideController: UIViewController {
         switch outcome {
         case let .success(details): took(details)
         case let .failure(error as Service.Offline): show("\(error.message) Head back to the route; a new one needs a connection.", until: .distantFuture)
+        case let .failure(error as ServiceFailure) where error.kind != .refused: show(error.message, until: .distantFuture)
         case let .failure(error) where reason(error) == "No suitable replacement":
             show("No new route that keeps to this journey. Head back to the route.", until: .distantFuture)
         case let .failure(error): show("No new route: \(reason(error))", until: .distantFuture)
