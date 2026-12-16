@@ -8,9 +8,11 @@ import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
 import { ValhallaEngine, GuidanceCues } from '../../docs/lib/index.js'
 import { accessNote, journeyFor, prepareGuide, roadEnd } from '../../docs/guidance.js'
-import { checkedWalk, prepareWalk, remainingGaps, walkingKm, walkingMinutes, walkingNotes, walkingRequest } from '../../docs/approach.js'
+import { checkedWalk, prepareWalk, remainingGaps, walkingKm, walkingMinutes, walkingNotes, walkingRequest, walkTime } from '../../docs/approach.js'
 import { matchingDrives } from '../../docs/drive.js'
 import { combineParts, legTimes } from '../../docs/stops.js'
+import { arrivalPlan } from '../../docs/arrival.js'
+import { schedule } from '../../docs/lib/itinerary-kit.js'
 import { journeyChoices } from '../../docs/choices.js'
 import { alertsNear, loadTraffic, parseBulletin } from '../../docs/traffic-data.js'
 import { towns, postcode, fromPack, centreRadius } from '../../docs/places.js'
@@ -816,6 +818,57 @@ function plannerSummary(selected, stays) {
     })),
   })
 }
+// A saved trip as the planner's arrival board reckons it: docs/arrival.js
+// timing(), copied because it is not exported. Where the board times the
+// whole trip (no ferry), its own times must agree. The planner keeps no
+// saved distance, so each part is measured as the core measures a saved
+// journey: along the road's shape, plus each walk's saved distanceKm.
+const timingOf = (part) => {
+  let road = 0
+  for (let i = 0; i < part.steps.length - 1; i++) road += part.steps[i].minutes
+  road = Math.ceil(road - 1e-9)
+  const total = walkTime(part.firstWalk) + road + walkTime(part.walk)
+  return { road, last: walkTime(part.walk), total, ferry: part.steps.some((s) => s.ferry) }
+}
+let boardChecks = 0
+function plannerSaved({ parts, stays }) {
+  const timings = parts.map(timingOf)
+  const { duration, legs } = schedule(timings.map((t) => t.total), stays)
+  const ferry = timings.some((t) => t.ferry)
+  const board = arrivalPlan(parts, stays, 0)(0, 'firstWalk', walkTime(parts[0].firstWalk))
+  assert.equal(!board, ferry, 'The arrival board times every trip without a ferry')
+  if (board) {
+    assert.equal(board.finish / 60000, duration, 'arrival board finish')
+    assert.deepEqual(board.times.map(([a, b]) => [a / 60000, b / 60000]), legs, 'arrival board legs')
+    boardChecks++
+  }
+  const gaps = (p) => remainingGaps(p, [p.startGap ?? 0, p.endGap ?? 0])
+  const km = parts.map((p) => prepareGuide(p).track.lengthMetres / 1000 + walkingKm(p))
+  return plain({
+    durationMinutes: duration,
+    distanceKm: km.reduce((sum, k) => sum + k, 0),
+    waiting: stays.reduce((sum, n) => sum + n, 0),
+    ferry,
+    hasGap: parts.some((p) => gaps(p).some(Boolean)),
+    warnings: ferry ? ['Ferry'] : [],
+    legs: parts.map((p, i) => ({
+      depart: legs[i][0],
+      arrive: legs[i][1],
+      minutes: legs[i][1] - legs[i][0],
+      km: km[i],
+      stay: stays[i],
+      warnings: timings[i].ferry ? ['Ferry'] : [],
+      detour: false,
+      walks: walkingNotes(p) || undefined,
+      access: accessNote(gaps(p)) || undefined,
+    })),
+  })
+}
+// Compare two summaries with their lengths apart, then the lengths within `km`.
+const kmFree = (summary) => ({ ...summary, distanceKm: 0, legs: summary.legs.map((leg) => ({ ...leg, km: 0 })) })
+let savedChecks = 0,
+  worstMinutes = 0,
+  worstMetres = 0
 const stayChoices = [0, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
 const built = []
 const covered = new Set()
@@ -892,6 +945,30 @@ for (let n = 0; n < 90; n++) {
   const record = t.record(names, stays, index)
   assert.deepEqual(record, plain({ version: 2, index, stays, parts: selected.map((s) => s.journey) }), 'trip ' + n + ' record')
   assert.equal(plannerOpenTrip(structuredClone(record)), 'ok', 'trip ' + n + ' opens in the planner')
+  // The saved trip's summary follows the planner's rule for a saved trip.
+  const savedSummary = core.savedTripSummary(record)
+  const savedExpected = plannerSaved(structuredClone(record))
+  assert.deepEqual(kmFree(savedSummary), kmFree(savedExpected), 'trip ' + n + ' saved summary')
+  close(savedSummary.distanceKm, savedExpected.distanceKm, 'trip ' + n + ' saved km')
+  savedSummary.legs.forEach((leg, i) => close(leg.km, savedExpected.legs[i].km, 'trip ' + n + ' saved leg km'))
+  // Against the live trip: each leg's minutes are the router's time rounded
+  // up, against its manoeuvres' times summed and rounded up past 1e-9; the
+  // fixtures' router times are those sums, so a leg can differ by a minute
+  // only where the sum falls within float noise of a whole minute. A length
+  // is the router's against the decoded shape's: the shape is encoded to a
+  // millionth of a degree, which moves each point by under 7 cm. Along a
+  // road that only shortens or lengthens it by the ends' moves, plus
+  // second-order amounts at the corners, so a leg differs by well under 0.5 m.
+  // Only a ferry is kept among the warnings.
+  savedSummary.legs.forEach((leg, i) => {
+    const live = expected.legs[i]
+    worstMinutes = Math.max(worstMinutes, Math.abs(leg.minutes - live.minutes))
+    worstMetres = Math.max(worstMetres, Math.abs(leg.km - live.km) * 1000)
+    assert.deepEqual(leg.warnings, live.warnings.filter((w) => w === 'Ferry'))
+    assert.deepEqual([leg.walks, leg.access, leg.stay], [live.walks, live.access, live.stay])
+  })
+  assert.deepEqual([savedSummary.ferry, savedSummary.hasGap, savedSummary.waiting], [expected.ferry, expected.hasGap, expected.waiting])
+  savedChecks++
   built.push({ record, names, stays, mode })
   for (const part of record.parts) byMode[mode].push(part)
   t.free()
@@ -1026,6 +1103,7 @@ assert.equal(coreOpenTrip({ ...built[0].record, parts: [null, ...built[0].record
 const stageKeys = (journey) => [journey.firstWalk && 'firstWalk', 'road', journey.walk && 'walk'].filter(Boolean)
 const stagePath = (journey, stage) => (stage === 'road' ? journey : journey[stage]).path
 let partStages = 0,
+  afterChecks = 0,
   stops = 0,
   stopReroutes = 0
 for (const { record, names, stays } of built) {
@@ -1038,6 +1116,11 @@ for (const { record, names, stays } of built) {
       const info = g.info()
       const expected = { ...single.info(), part: i, parts: count }
       single.free()
+      // The minutes after this stage to the trip's end, as arrivalPlan gives
+      // them with nothing left of the stage; none when any part has a ferry.
+      const anyFerry = record.parts.some((p) => p.steps.some((s) => s.ferry))
+      expected.afterMinutes = anyFerry ? undefined : arrivalPlan(record.parts, stays, i)(0, stage, 0).finish / 60000
+      if (!anyFerry) afterChecks++
       if (stage === keys.at(-1) && i + 1 < count) {
         const stop = 'Stop ' + (i + 1) + ' of ' + (count - 1)
         const words = stop + '.' + (stays[i] ? ' Planned stay ' + stays[i] + ' minutes.' : '')
@@ -1064,6 +1147,7 @@ for (const { record, names, stays } of built) {
           const answer = { trip: trip([[here.lat, here.lon], mid, end], turns, { speed: speeds[ask.mode] }).trip }
           const after = g.replace(ask, answer)
           assert.equal(after.rerouted, true)
+          assert.equal(after.afterMinutes, info.afterMinutes, 'A new route keeps the minutes after the stage')
           assert.equal(after.part, i)
           const rerouted = stage === 'road' && (journey.endGap || after.endGap)
           assert.equal(after.endNote, rerouted ? 'Road route ends near the original stop. Check access to the pin. ' + words : words, 'endNote after a new route')
@@ -1081,6 +1165,15 @@ for (const { record, names, stays } of built) {
   if (!record.parts[0].firstWalk) assert.throws(() => core.guidePart(record, 0, 'firstWalk'), /^Error: No such stage$/)
 }
 assert.ok(stopReroutes >= 20, 'New routes at stops')
+assert.ok(boardChecks > 30 && afterChecks > 100, 'Trips the arrival board times')
+// The measured bounds against the live trip (see above).
+assert.ok(worstMinutes <= 1, 'A saved leg is within a minute of the live one: ' + worstMinutes)
+assert.ok(worstMetres <= 0.5, 'A saved leg is within 0.5 m of the router\'s length: ' + worstMetres)
+console.log(
+  savedChecks, 'saved trip summaries agree with the arrival board\'s reckoning (' + boardChecks + ' timed by arrivalPlan itself);',
+  'against the live trip, legs differ by at most', worstMinutes, 'min and', worstMetres.toFixed(2), 'm;',
+  afterChecks, 'part stages give the minutes after them as arrivalPlan does',
+)
 console.log(
   built.length, 'trips with stops (' + stopLegs + ' legs, ' + stopWalks + ' checked walks, ' + replaced + ' replaced legs) agree with combineParts and legTimes;',
   damagedTrips.length, 'saved trips agree with openItinerary (' + [...tripRefusals].map(([k, v]) => v + ' ' + k).join(', ') + ');',

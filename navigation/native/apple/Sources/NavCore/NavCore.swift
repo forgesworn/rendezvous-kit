@@ -54,6 +54,12 @@ public enum NavCore {
         Trip(try made(nav_trip_new()), release: { nav_trip_free($0) })
     }
 
+    /// The totals and leg times of a saved trip with stops, as JSON from ``Trip/record(names:stays:index:)``,
+    /// in ``Trip/summary(stays:)``'s shape.
+    public static func savedTripSummary(record: String) -> String {
+        bytes(record) { take(nav_trip_saved_summary($0, $1)) }
+    }
+
     /// Index the fixed town directory.
     public static func towns(rows: String) throws -> Towns {
         Towns(try made(bytes(rows) { nav_towns_new($0, $1) }), release: { nav_towns_free($0) })

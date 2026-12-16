@@ -47,6 +47,7 @@ fun main(args: Array<String>) {
             "trip_set" -> expect(line, handle<NavCore.Trip>(f[1]).set(f[2].toInt(), handle<NavCore.Plan>(f[3]), f[4].toInt()), f[5])
             "trip_summary" -> expect(line, handle<NavCore.Trip>(f[1]).summary(f[2]), f[3])
             "trip_record" -> expect(line, handle<NavCore.Trip>(f[1]).record(f[2], f[3], f[4].toInt()), f[5])
+            "trip_saved_summary" -> expect(line, NavCore.savedTripSummary(f[1]), f[2])
             "guide_new" -> made(line, f[1], f[3]) { NavCore.guide(f[2]) }
             "guide_open" -> made(line, f[1], f[4]) { NavCore.guide(f[2], f[3].toInt()) }
             "guide_open_part" -> made(line, f[1], f[5]) { NavCore.guidePart(f[2], f[3].toInt(), f[4].toInt()) }

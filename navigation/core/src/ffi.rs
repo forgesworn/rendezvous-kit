@@ -374,6 +374,20 @@ pub unsafe extern "C" fn nav_trip_record(
     })())
 }
 
+/// The totals and leg times of a saved trip with stops (from
+/// `nav_trip_record`), checked as `nav_guide_open_part` checks it, in
+/// `nav_trip_summary`'s shape with the record's own stays. A saved journey
+/// keeps only its step times and shape, so each part is reckoned as the
+/// planner's arrival board reckons it (docs/arrival.js timing) and measured
+/// along its road's shape plus its walks' saved lengths.
+///
+/// # Safety
+/// The input must be a readable byte range.
+#[no_mangle]
+pub unsafe extern "C" fn nav_trip_saved_summary(ptr: *const u8, len: usize) -> *mut NavBuffer {
+    reply(parse(input(ptr, len)).and_then(|v| read_record(&v)?.summary()))
+}
+
 /// Release a trip and the legs copied into it.
 ///
 /// # Safety

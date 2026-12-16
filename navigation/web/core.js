@@ -121,6 +121,10 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
         free: h.free,
       }
     },
+    /** The totals and leg times of a saved trip with stops (version 2), in a trip summary's shape. */
+    savedTripSummary(record) {
+      return take(call(x.nav_trip_saved_summary, [record]))
+    },
     /** Prepare to follow one stage of a saved journey ('firstWalk', 'road'
      * or 'walk'; the road by default). Free it when guidance stops. */
     guide(journey, stage = 'road') {

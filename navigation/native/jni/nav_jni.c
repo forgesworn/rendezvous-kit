@@ -162,6 +162,14 @@ JNIEXPORT jbyteArray JNICALL FN(nTripRecord)(JNIEnv *env, jclass cls, jlong trip
   return out;
 }
 
+JNIEXPORT jbyteArray JNICALL FN(nTripSavedSummary)(JNIEnv *env, jclass cls, jbyteArray record) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, record, &a) ? take(env, nav_trip_saved_summary(IN(a))) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
 JNIEXPORT void JNICALL FN(nTripFree)(JNIEnv *env, jclass cls, jlong trip) {
   (void)env, (void)cls;
   nav_trip_free(HANDLE(NavTrip, trip));

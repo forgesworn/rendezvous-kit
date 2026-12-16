@@ -265,6 +265,7 @@ int main(int argc, char **argv) {
     else if (IS("trip_summary") && n == 4) output("trip_summary", nav_trip_summary(find(f[1], 'r'), bytes(f[2]), f[2].len), f[3]);
     else if (IS("trip_record") && n == 6)
       output("trip_record", nav_trip_record(find(f[1], 'r'), bytes(f[2]), f[2].len, bytes(f[3]), f[3].len, (uint32_t)number(f[4])), f[5]);
+    else if (IS("trip_saved_summary") && n == 3) output("trip_saved_summary", nav_trip_saved_summary(bytes(f[1]), f[1].len), f[2]);
     else if (IS("trip_free") && n == 2) nav_trip_free(find(f[1], 'r')), drop(f[1]);
     else if (IS("guide_new") && n == 4) made("guide_new", f[1], 'g', nav_guide_new(bytes(f[2]), f[2].len), f[3]);
     else if (IS("guide_open") && n == 5) made("guide_open", f[1], 'g', nav_guide_open(bytes(f[2]), f[2].len, (uint32_t)number(f[3])), f[4]);

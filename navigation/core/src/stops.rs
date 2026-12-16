@@ -67,6 +67,123 @@ impl Leg {
     }
 }
 
+/// What the summary shows of one leg, live or saved.
+pub struct Facts {
+    /// Whole minutes, the walks included.
+    pub minutes: f64,
+    pub km: f64,
+    pub warnings: Vec<&'static str>,
+    /// The gaps still unchecked (remainingGaps).
+    pub gaps: [u32; 2],
+    /// walkingNotes.
+    pub walks: String,
+}
+
+impl Leg {
+    fn facts(&self) -> Facts {
+        Facts { minutes: self.minutes(), km: self.km(), warnings: self.route.warnings.clone(), gaps: self.gaps(), walks: self.walk_notes() }
+    }
+}
+
+/// docs/arrival.js timing(): a saved part's whole minutes, as the planner's
+/// arrival board reckons a saved trip. A saved journey keeps only its step
+/// times, so the road is the sum of every step's minutes but the last,
+/// rounded up past floating-point noise; each walk is rounded up on its own.
+pub struct Timing {
+    pub first: f64,
+    pub road: f64,
+    pub last: f64,
+    pub ferry: bool,
+}
+
+impl Timing {
+    pub fn of(part: &Stages) -> Timing {
+        let steps = &part.road.journey.steps;
+        let road = steps[..steps.len() - 1].iter().fold(0., |sum, s| sum + s.minutes);
+        Timing {
+            first: part.first_walk.as_ref().map_or(0., |w| walk_time(w.minutes)),
+            road: (road - 1e-9).ceil(),
+            last: part.walk.as_ref().map_or(0., |w| walk_time(w.minutes)),
+            ferry: steps.iter().any(|s| s.ferry),
+        }
+    }
+    pub fn total(&self) -> f64 {
+        self.first + self.road + self.last
+    }
+}
+
+/// A saved part as the summary shows it: the planner's whole minutes
+/// (Timing), and the core's saved-journey length (the road's shape, as
+/// nav_guide_info's `metres`, plus each walk's saved distanceKm). Only a
+/// ferry survives in a saved journey, so it is the only warning.
+pub fn saved_facts(part: &Stages) -> Facts {
+    let timing = Timing::of(part);
+    let road = &part.road.journey;
+    let walk = |w: &Option<crate::walks::Walk>| w.as_ref().map_or(0., |w| w.km);
+    let notes: Vec<String> = [(&part.first_walk, Stage::FirstWalk), (&part.walk, Stage::Walk)]
+        .iter()
+        .filter_map(|(w, stage)| w.as_ref().map(|w| walk_note(w.km, w.minutes, *stage)))
+        .collect();
+    Facts {
+        minutes: timing.total(),
+        km: part.road.length_metres() / 1000. + (walk(&part.first_walk) + walk(&part.walk)),
+        warnings: if timing.ferry { vec!["Ferry"] } else { Vec::new() },
+        gaps: [
+            if part.first_walk.is_some() { 0 } else { road.start_gap.unwrap_or(0) },
+            if part.walk.is_some() { 0 } else { road.end_gap.unwrap_or(0) },
+        ],
+        walks: notes.join(" · "),
+    }
+}
+
+/// combineParts and legTimes with no clock: the trip starts at minute 0.
+pub fn summary(legs: &[Facts], stays: &[u32]) -> Result<Value, &'static str> {
+    let invalid = "Invalid itinerary";
+    let travel = legs
+        .iter()
+        .map(|leg| if (0. ..=u32::MAX as f64).contains(&leg.minutes) { Ok(leg.minutes as u32) } else { Err(invalid) })
+        .collect::<Result<Vec<u32>, _>>()?;
+    let timed = schedule(&travel, stays, None).ok_or(invalid)?;
+    let mut warnings: Vec<&str> = Vec::new();
+    for leg in legs {
+        for w in &leg.warnings {
+            if !warnings.contains(w) {
+                warnings.push(w);
+            }
+        }
+    }
+    let strings = |list: &[&str]| Value::Arr(list.iter().map(|w| Value::Str(w.to_string())).collect());
+    let rows = legs
+        .iter()
+        .enumerate()
+        .map(|(i, leg)| {
+            let (depart, arrive) = timed.legs[i];
+            let access = access_note(leg.gaps);
+            obj(vec![
+                ("depart", num(depart as f64)),
+                ("arrive", num(arrive as f64)),
+                ("minutes", num((arrive - depart) as f64)),
+                ("km", num(leg.km)),
+                ("stay", stays.get(i).map(|s| Value::Num(*s as f64))),
+                ("warnings", Some(strings(&leg.warnings))),
+                // Marked areas are refused by this core (guide.rs), so no leg has one.
+                ("detour", flag(false)),
+                ("walks", (!leg.walks.is_empty()).then(|| Value::Str(leg.walks.clone()))),
+                ("access", (!access.is_empty()).then_some(Value::Str(access))),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("durationMinutes", num(timed.duration as f64)),
+        ("distanceKm", num(legs.iter().fold(0., |sum, leg| sum + leg.km))),
+        ("waiting", num(stays.iter().map(|s| f64::from(*s)).sum())),
+        ("ferry", flag(legs.iter().any(|leg| leg.warnings.contains(&"Ferry")))),
+        ("hasGap", flag(legs.iter().any(|leg| leg.gaps.iter().any(|g| *g > 0)))),
+        ("warnings", Some(strings(&warnings))),
+        ("legs", Some(Value::Arr(rows))),
+    ]))
+}
+
 /// guidance.js accessNote for the gaps still unchecked.
 pub fn access_note(gaps: [u32; 2]) -> String {
     let parts: Vec<String> = [(gaps[0], "at start"), (gaps[1], "at finish")]
@@ -113,60 +230,7 @@ impl Trip {
 
     /// combineParts and legTimes with no clock: the trip starts at minute 0.
     pub fn summary(&self, stays: &[u32]) -> Result<Value, &'static str> {
-        let invalid = "Invalid itinerary";
-        let travel = self
-            .legs
-            .iter()
-            .map(|leg| {
-                let m = leg.minutes();
-                if m.is_finite() && (0. ..=u32::MAX as f64).contains(&m) {
-                    Ok(m as u32)
-                } else {
-                    Err(invalid)
-                }
-            })
-            .collect::<Result<Vec<u32>, _>>()?;
-        let timed = schedule(&travel, stays, None).ok_or(invalid)?;
-        let mut warnings: Vec<&str> = Vec::new();
-        for leg in &self.legs {
-            for w in &leg.route.warnings {
-                if !warnings.contains(w) {
-                    warnings.push(w);
-                }
-            }
-        }
-        let strings = |list: &[&str]| Value::Arr(list.iter().map(|w| Value::Str(w.to_string())).collect());
-        let legs = self
-            .legs
-            .iter()
-            .enumerate()
-            .map(|(i, leg)| {
-                let (depart, arrive) = timed.legs[i];
-                let walks = leg.walk_notes();
-                let access = access_note(leg.gaps());
-                obj(vec![
-                    ("depart", num(depart as f64)),
-                    ("arrive", num(arrive as f64)),
-                    ("minutes", num((arrive - depart) as f64)),
-                    ("km", num(leg.km())),
-                    ("stay", stays.get(i).map(|s| Value::Num(*s as f64))),
-                    ("warnings", Some(strings(&leg.route.warnings))),
-                    // Marked areas are refused by this core (guide.rs), so no leg has one.
-                    ("detour", flag(false)),
-                    ("walks", (!walks.is_empty()).then_some(Value::Str(walks))),
-                    ("access", (!access.is_empty()).then_some(Value::Str(access))),
-                ])
-            })
-            .collect();
-        Ok(obj(vec![
-            ("durationMinutes", num(timed.duration as f64)),
-            ("distanceKm", num(self.legs.iter().fold(0., |sum, leg| sum + leg.km()))),
-            ("waiting", num(stays.iter().map(|s| f64::from(*s)).sum())),
-            ("ferry", flag(self.legs.iter().any(|leg| leg.route.warnings.contains(&"Ferry")))),
-            ("hasGap", flag(self.legs.iter().any(|leg| leg.gaps().iter().any(|g| *g > 0)))),
-            ("warnings", Some(strings(&warnings))),
-            ("legs", Some(Value::Arr(legs))),
-        ]))
+        summary(&self.legs.iter().map(Leg::facts).collect::<Vec<_>>(), stays)
     }
 
     /// The planner's itinerary (docs/direct.js openPart): `{version: 2,
@@ -207,6 +271,13 @@ pub struct Itinerary {
     pub names: Vec<String>,
 }
 
+impl Itinerary {
+    /// The saved trip's totals and leg times, in nav_trip_summary's shape.
+    pub fn summary(&self) -> Result<Value, &'static str> {
+        summary(&self.parts.iter().map(saved_facts).collect::<Vec<_>>(), &self.stays)
+    }
+}
+
 /// openItinerary: the record's shape first ("Invalid trip"), then each part
 /// in order as openJourney prepares it, with one mode for every part
 /// ("Invalid trip mode"). The first error is the planner's.
@@ -245,17 +316,30 @@ pub struct Place {
     pub next: Option<(String, Stage)>,
     /// The road's planned gap at its end, kept across new routes.
     pub end_gap: Option<u32>,
+    /// From the end of each stage of this part to the end of the trip, in
+    /// whole minutes (arrival.js arrivalPlan with nothing left of the
+    /// current stage), or none when any part crosses by ferry.
+    pub after: Option<[f64; 3]>,
 }
 
 impl Place {
     pub fn new(itinerary: &Itinerary, part: usize) -> Place {
         let next = itinerary.parts.get(part + 1).map(|t| (itinerary.names[part + 1].clone(), t.stages()[0]));
+        let timings: Vec<Timing> = itinerary.parts.iter().map(Timing::of).collect();
+        let fits = |n: f64| (0. ..=u32::MAX as f64).contains(&n);
+        let after = (!timings.iter().any(|t| t.ferry) && timings.iter().all(|t| fits(t.total()))).then(|| {
+            let later = itinerary.stays[part..].iter().map(|s| f64::from(*s)).sum::<f64>()
+                + timings[part + 1..].iter().map(Timing::total).sum::<f64>();
+            let this = &timings[part];
+            [this.road + this.last + later, this.last + later, later]
+        });
         Place {
             part,
             parts: itinerary.parts.len(),
             stay: itinerary.stays.get(part).copied().unwrap_or(0),
             next,
             end_gap: itinerary.parts[part].road.journey.end_gap,
+            after,
         }
     }
 
@@ -267,6 +351,12 @@ impl Place {
     pub fn fields(&self, trip: &Stages, stage: Stage, rerouted: bool, fields: &mut Vec<(&'static str, Option<Value>)>) {
         fields.push(("part", num(self.part as f64)));
         fields.push(("parts", num(self.parts as f64)));
+        let at = match stage {
+            Stage::FirstWalk => 0,
+            Stage::Road => 1,
+            Stage::Walk => 2,
+        };
+        fields.push(("afterMinutes", self.after.map(|after| Value::Num(after[at]))));
         let Some((name, first)) = &self.next else { return };
         if trip.stages().last() != Some(&stage) {
             return;

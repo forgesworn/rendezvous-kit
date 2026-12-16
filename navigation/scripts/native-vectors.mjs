@@ -357,6 +357,22 @@ guideOpenPart('version-3', { ...itinerary, version: 3 }, 0, 'road')
 guideOpenPart('mixed', { ...itinerary, parts: [itinerary.parts[0], { ...itinerary.parts[1], mode: 'walk' }, itinerary.parts[2]] }, 0, 'road')
 guideOpenPart('empty-part', '', 0, 'road')
 guideOpen('whole-trip', saved, 'road')
+// A saved trip's totals, and the minutes after each stage of a trip with no ferry.
+const tripSavedSummary = (input) => record('trip_saved_summary', input, take(call(x.nav_trip_saved_summary, [field(input)])))
+tripSavedSummary(saved)
+tripSavedSummary({ ...itinerary, version: 3 })
+tripSavedSummary('')
+const noFerry = JSON.stringify({ version: 2, index: 0, stays: [15], parts: itinerary.parts.slice(0, 2) })
+tripSavedSummary(noFerry)
+JSON.parse(noFerry).parts.forEach((part, i) => {
+  for (const stage of ['firstWalk', 'road', 'walk']) {
+    if (stage !== 'road' && !part[stage]) continue
+    const name = 'after' + i + '-' + stage
+    guideOpenPart(name, noFerry, i, stage)
+    guideInfo(name)
+    free('guide_free', name, x.nav_guide_free)
+  }
+})
 assert.equal(handles.size, 0, 'Every handle is released: ' + [...handles.keys()])
 
 const text = lines.join('\n') + '\n'

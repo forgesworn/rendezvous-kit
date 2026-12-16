@@ -34,6 +34,9 @@ object NavCore {
     /** A trip with stops, built from separately planned legs with [Trip.set]. */
     fun trip(): Trip = Trip(nTripNew())
 
+    /** The totals and leg times of a saved trip with stops, as JSON from [Trip.record], in [Trip.summary]'s shape. */
+    fun savedTripSummary(record: String): String = text(nTripSavedSummary(record.utf8()))
+
     /** A journey's parts in travel order, as the core numbers them and names them in JSON. */
     enum class Stage(internal val code: Int, val key: String) {
         FIRST_WALK(0, "firstWalk"), ROAD(1, "road"), WALK(2, "walk");
@@ -154,6 +157,7 @@ object NavCore {
     @JvmStatic private external fun nTripSet(trip: Long, leg: Int, plan: Long, index: Int): ByteArray
     @JvmStatic private external fun nTripSummary(trip: Long, stays: ByteArray): ByteArray
     @JvmStatic private external fun nTripRecord(trip: Long, names: ByteArray, stays: ByteArray, index: Int): ByteArray
+    @JvmStatic private external fun nTripSavedSummary(record: ByteArray): ByteArray
     @JvmStatic private external fun nTripFree(trip: Long)
     @JvmStatic private external fun nGuideNew(journey: ByteArray): Long
     @JvmStatic private external fun nGuideOpen(journey: ByteArray, stage: Int): Long

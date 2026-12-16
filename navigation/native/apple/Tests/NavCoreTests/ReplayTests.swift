@@ -58,6 +58,7 @@ final class ReplayTests: XCTestCase {
             case "trip_set": expect(line, try trip(f[1]).set(UInt32(f[2])!, plan: plan(f[3]), index: UInt32(f[4])!), f[5])
             case "trip_summary": expect(line, try trip(f[1]).summary(stays: String(f[2])), f[3])
             case "trip_record": expect(line, try trip(f[1]).record(names: String(f[2]), stays: String(f[3]), index: UInt32(f[4])!), f[5])
+            case "trip_saved_summary": expect(line, NavCore.savedTripSummary(record: String(f[1])), f[2])
             case "guide_new": made(line, f[1], f[3]) { try NavCore.guide(journey: String(f[2])) }
             case "guide_open": made(line, f[1], f[4]) { try NavCore.guide(journey: String(f[2]), code: UInt32(f[3])!) }
             case "guide_open_part": made(line, f[1], f[5]) { try NavCore.guide(record: String(f[2]), part: UInt32(f[3])!, code: UInt32(f[4])!) }

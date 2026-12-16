@@ -250,6 +250,7 @@ for (let i = 0; i < Math.ceil(rounds / 3); i++) {
     }
   })
   for (const p of plans) p.free()
+  await attempt('saved trip summary', () => core.savedTripSummary(rand() < 0.9 ? variant(savedTrip) : JSON.stringify(savedTrip)))
   await attempt('part', () => {
     const g = core.guidePart(rand() < 0.9 ? variant(savedTrip) : JSON.stringify(savedTrip), pick([0, 1, 2, 3, -1, 2 ** 31]), pick(stages))
     try {
@@ -300,6 +301,8 @@ for (let i = 0; i < Math.ceil(rounds / 3); i++) {
   assert.equal(raw.nav_guide_open_part(0, 0, 0, 1), 0, 'An empty trip is refused')
   ordinary += 2
   refused('part error', raw.nav_error())
+  refused('empty saved summary', raw.nav_trip_saved_summary(0, 0))
+  refused('outsized saved summary', raw.nav_trip_saved_summary(rp, rl))
   raw.nav_trip_free(0)
   raw.nav_trip_free(trip)
   for (const [ptr, len] of [[sp, sl], [np, nl], [rp, rl]]) raw.nav_dealloc(ptr, len)

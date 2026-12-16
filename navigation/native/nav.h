@@ -70,6 +70,9 @@ NavBuffer *nav_trip_summary(const NavTrip *trip, const uint8_t *ptr, size_t len)
 /* The planner's saved trip {version: 2, index, stays, parts}, checked as
  * nav_guide_open_part checks it. */
 NavBuffer *nav_trip_record(const NavTrip *trip, const uint8_t *names_ptr, size_t names_len, const uint8_t *stays_ptr, size_t stays_len, uint32_t index);
+/* The totals and leg times of a saved trip, in nav_trip_summary's shape,
+ * reckoned from the saved parts and the record's stays. */
+NavBuffer *nav_trip_saved_summary(const uint8_t *ptr, size_t len);
 void nav_trip_free(NavTrip *trip);
 
 /* Follow a saved journey (JSON from nav_plan_journey): its road, or with
