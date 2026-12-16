@@ -12,6 +12,7 @@ pub mod geo;
 pub mod guide;
 pub mod lanes;
 mod name_fold;
+pub mod pairing;
 pub mod places;
 pub mod route;
 pub mod search;

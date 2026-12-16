@@ -5,6 +5,7 @@
 
 use crate::guide::{cue_for, fix_json, Cues, Guide, Journey};
 use crate::json::{self, obj, parse, Value};
+use crate::pairing::pairing;
 use crate::places::{coordinates, from_pack, postcode_area, Towns};
 use crate::route::{decode_routes, journey_json, summary, Point, Request, Route};
 use crate::walks::{check_walk, read_trip, replacement, reroute_request, stage_fields, trip_json, walk_fields, walk_request, Stage, Trip as Stages};
@@ -729,6 +730,16 @@ pub unsafe extern "C" fn nav_directory_free(directory: *mut Directory) {
 #[no_mangle]
 pub unsafe extern "C" fn nav_postcode_area(ptr: *const u8, len: usize) -> *mut NavBuffer {
     reply(text(ptr, len).map(|q| postcode_area(q).map_or(Value::Null, Value::Str)))
+}
+
+/// Read a pairing link, hand-off link or bare key into `{"service","key"}`.
+/// `loopback` lets plain http through for 127.0.0.1 and localhost only.
+///
+/// # Safety
+/// The text must be readable.
+#[no_mangle]
+pub unsafe extern "C" fn nav_pairing(ptr: *const u8, len: usize, loopback: bool) -> *mut NavBuffer {
+    reply(text(ptr, len).and_then(|t| pairing(t, loopback)))
 }
 
 /// Match a full postcode inside a downloaded area pack.

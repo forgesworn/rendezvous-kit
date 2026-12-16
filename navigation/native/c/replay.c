@@ -291,6 +291,7 @@ int main(int argc, char **argv) {
       output("directory_search", nav_directory_search(find(f[1], 'd'), bytes(f[2]), f[2].len), f[3]);
     else if (IS("directory_free") && n == 2) nav_directory_free(find(f[1], 'd')), drop(f[1]);
     else if (IS("postcode_area") && n == 3) output("postcode_area", nav_postcode_area(bytes(f[1]), f[1].len), f[2]);
+    else if (IS("pairing") && n == 4) output("pairing", nav_pairing(bytes(f[2]), f[2].len, f[1].len == 1 && f[1].text[0] == '1'), f[3]);
     else if (IS("postcode_match") && n == 4) output("postcode_match", nav_postcode_match(bytes(f[1]), f[1].len, bytes(f[2]), f[2].len), f[3]);
     else {
       fprintf(stderr, "line %ld: unknown operation %.*s with %d fields\n", line_number, (int)f[0].len, f[0].text, n);

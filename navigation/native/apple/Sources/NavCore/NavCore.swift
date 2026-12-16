@@ -77,6 +77,11 @@ public enum NavCore {
         bytes(query) { take(nav_postcode_area($0, $1)) }
     }
 
+    /// Read a pairing link, hand-off link or bare key into `{"service","key"}`.
+    public static func pairing(_ text: String, loopback: Bool = false) -> String {
+        bytes(text) { take(nav_pairing($0, $1, loopback)) }
+    }
+
     public static func postcodeMatch(pack: String, query: String) -> String {
         bytes(pack) { p, pl in bytes(query) { take(nav_postcode_match(p, pl, $0, $1)) } }
     }

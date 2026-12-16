@@ -227,6 +227,10 @@ for (let i = 0; i < rounds; i++) {
       d.free()
     }
   })
+  await attempt('pairing', () => {
+    core.pairing(trickyText(), true)
+    core.pairing(pick(['https://a.b/#pair=' + 'x'.repeat(43), 'evenway://pair#key=&service=%', 'https://a.b/#pair=\ud800', 'http://127.0.0.1/#' + '&'.repeat(500)]), false)
+  })
   await attempt('postcode', () => {
     core.postcodeArea(trickyText())
     core.postcodeArea(pick(['CF99 1SN', '', 'ZZ', '\ud800', '9'.repeat(300)]))

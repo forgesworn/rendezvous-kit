@@ -59,6 +59,9 @@ object NavCore {
 
     fun postcodeArea(query: String): String = text(nPostcodeArea(query.utf8()))
 
+    /** Read a pairing link, hand-off link or bare key into `{"service","key"}`; [loopback] lets plain http through for 127.0.0.1 and localhost. */
+    fun pairing(text: String, loopback: Boolean = false): String = text(nPairing(text.utf8(), loopback))
+
     fun postcodeMatch(pack: String, query: String): String = text(nPostcodeMatch(pack.utf8(), query.utf8()))
 
     enum class TrafficSource(internal val code: Int) { WALES(0), SCOTLAND(1) }
@@ -176,4 +179,5 @@ object NavCore {
     @JvmStatic private external fun nDirectoryFree(directory: Long)
     @JvmStatic private external fun nPostcodeArea(query: ByteArray): ByteArray
     @JvmStatic private external fun nPostcodeMatch(pack: ByteArray, query: ByteArray): ByteArray
+    @JvmStatic private external fun nPairing(text: ByteArray, loopback: Boolean): ByteArray
 }
