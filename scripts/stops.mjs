@@ -1,10 +1,10 @@
 // All service calls are intercepted. The stop text, dwell times and deadline stay in the tab.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 let server = await startPreview()
-const base = 'https://dl.forgesworn.dev/rendezvous/api/'
+let base = server.site + 'rendezvous/api/'
 const browser = await chromium.launch()
 try {
   for (const [width, height] of [
@@ -50,7 +50,7 @@ try {
     await context.route('**/*', async (route) => {
       const req = route.request(),
         url = req.url()
-      if (url.startsWith(server.site)) return route.continue()
+      if ((url.startsWith(server.site) && !url.startsWith(server.site + 'rendezvous/'))) return route.continue()
       if (![base + 'route', base + 'sources_to_targets'].includes(url)) {
         unexpected.push(url)
         return route.abort()
@@ -123,6 +123,7 @@ try {
             document.querySelector('#sheet').scrollWidth <= document.querySelector('#sheet').clientWidth + 1,
         ),
       )
+    await pair(page)
     await page.goto(server.site + '#route')
     await set('from', '51.51, -0.13')
     await set('to', '51.51, -0.10')
@@ -298,7 +299,10 @@ try {
     assert.deepEqual(errors, [])
     assert.deepEqual(unexpected, [])
     await context.close()
-    if (width === 1280) server = await startPreview()
+    if (width === 1280) {
+      server = await startPreview()
+      base = server.site + 'rendezvous/api/'
+    }
     console.log(width, 'multi-stop search, consent, order, stays, choices and guidance passed')
   }
 } finally {

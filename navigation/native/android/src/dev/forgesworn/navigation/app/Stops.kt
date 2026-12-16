@@ -65,6 +65,7 @@ fun tripStatus(kind: String, leg: Int, legs: Int, sent: Int, host: String, reaso
         "cancelled" -> "Cancelled. ${sentCount(sent, legs)}; the rest were not."
         "noRoute" -> "No route for leg $leg of $legs: ${sentence(reason)} $count"
         "unusable" -> "No usable route for leg $leg of $legs. One of its points is too far from a road. $count"
+        "service" -> "Leg $leg of $legs: ${sentence(reason)} $count"
         "lost" -> "Leg $leg of $legs could not reach $host. $count"
         "offline" -> "You are offline. Finding a route needs a connection. $count"
         else -> error(kind)

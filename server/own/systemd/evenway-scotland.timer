@@ -1,0 +1,10 @@
+[Unit]
+Description=Fetch the Scottish Road Works Register export twice a day
+
+[Timer]
+OnCalendar=*-*-* 02:40,14:40 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

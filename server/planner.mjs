@@ -11,6 +11,9 @@ import { laneResponse } from './lanes.mjs'
 import { routeRequest, extractBox } from './limits.mjs'
 const run = promisify(execFile)
 const archive = process.env.ARCHIVE
+// Defaults keep the single-box deployment unchanged; the own-service bundle sets both.
+const valhalla = process.env.VALHALLA_URL || 'http://127.0.0.1:18572'
+const listenHost = process.env.LISTEN_HOST || '127.0.0.1'
 const sessions = new Map()
 let active = 0,
   batches = 0,
@@ -65,6 +68,8 @@ const server = createServer(async (req, res) => {
     return fail(404)
   const batch = req.url === '/tiles'
   const area = req.url === '/extract'
+  // Extracting a map area needs the go-pmtiles tool and an archive; without them there is none to offer.
+  if (area && !archive) return fail(404)
   const ip = req.headers['x-real-ip'] || 'local'
   // Map downloads have their own allowance. Leave capacity for directions.
   if (active >= 6 || (area && extracting) || (batch && batches >= 2)) return fail(429)
@@ -105,7 +110,7 @@ const server = createServer(async (req, res) => {
     // The first five destinations were already charged at admission.
     if (request.targets?.length > 5 && !admit(ip, Math.ceil(request.targets.length / 5) - 1)) return fail(429)
     const body = JSON.stringify(request)
-    const out = await fetch('http://127.0.0.1:18572' + req.url, {
+    const out = await fetch(valhalla + req.url, {
       method: 'POST',
       body,
       headers: { 'content-type': 'application/json' },
@@ -135,4 +140,4 @@ const server = createServer(async (req, res) => {
 })
 server.requestTimeout = 10000
 server.headersTimeout = 5000
-server.listen(18571, '127.0.0.1')
+server.listen(18571, listenHost)

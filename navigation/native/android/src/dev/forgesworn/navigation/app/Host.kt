@@ -34,19 +34,163 @@ import org.json.JSONTokener
 // the chosen service, device location and on-device voices. Nothing here
 // keeps a position, a search or a route history.
 
-/** The routing and data service, fixed when the app is built. */
+/**
+ * The service this app is connected to: its address, key and what it last said
+ * about itself. All of it is set at run time by the person, or once from a test
+ * build's seed, and kept in the app's private storage, which Android leaves
+ * out of backups. The key is sealed with a key held by the Android Keystore and
+ * is never logged, drawn in full or put in a URL. A public build has none.
+ */
 object Service {
-    val base: URL = checked(Config.SERVICE)
-    val host: String get() = base.host + if (base.port > 0) ":" + base.port else ""
+    private const val PREFS = "service"
+    private const val ALIAS = "navigation.service.key"
 
-    fun checked(value: String): URL {
-        val url = URL(value)
-        val local = url.protocol == "http" && url.host in setOf("localhost", "127.0.0.1")
-        require((url.protocol == "https" || local) && url.userInfo == null && url.query == null && url.ref == null) {
-            "Use an HTTPS service without credentials."
+    @Volatile var base: URL? = null
+        private set
+    @Volatile var key: String? = null
+        private set
+    /** What the service last said about itself, as [readInfo] kept it; null before the first check. */
+    @Volatile var info: JSONObject? = null
+        private set
+    /** When [info] was read, in milliseconds. */
+    @Volatile var checked = 0L
+        private set
+    private var prefs: android.content.SharedPreferences? = null
+    /** The gallery shows fixtures with nothing stored, so a state never survives into the person's own settings. */
+    private var injected = false
+
+    val connected: Boolean get() = base != null && key != null
+    val host: String get() = base?.let(ServiceRules::hostOf) ?: ""
+
+    /** Plain http to loopback: the check build alone, for its harness. */
+    val loopback: Boolean get() = Config.LOOPBACK
+
+    /** Read what is stored. On the first run of a test or check build only, its seed becomes the service, as if paired. */
+    @Synchronized fun init(context: Context, seed: Boolean = true) {
+        if (prefs != null || injected) return
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = p
+        if (!p.getBoolean("seeded", false)) {
+            p.edit().putBoolean("seeded", true).apply()
+            if (seed && Config.SEED_SERVICE.isNotEmpty() && Config.SEED_KEY.isNotEmpty())
+                runCatching { keep(URL(Config.SEED_SERVICE), Config.SEED_KEY, null, 0L) }
+            return
         }
-        return url
+        val address = p.getString("address", null)
+        val sealed = p.getString("key", null)
+        if (address == null || sealed == null) return
+        runCatching {
+            base = URL(address)
+            key = unseal(sealed)
+            info = p.getString("info", null)?.let(::JSONObject)
+            checked = p.getLong("checked", 0L)
+        }.onFailure { clear() }
     }
+
+    /** Make [url] with [secret] the service, replacing any other, and keep it. */
+    @Synchronized fun keep(url: URL, secret: String, details: JSONObject?, at: Long) {
+        check(ServiceRules.isKey(secret))
+        prefs?.edit()?.putString("address", url.toString())?.putString("key", seal(secret))?.apply {
+            if (details != null) putString("info", details.toString()) else remove("info")
+            putLong("checked", at)
+        }?.apply()
+        base = url
+        key = secret
+        info = details
+        checked = at
+        refused = false
+    }
+
+    /** Record a fresh answer from the service already connected. */
+    @Synchronized fun refresh(details: JSONObject, at: Long) {
+        prefs?.edit()?.putString("info", details.toString())?.putLong("checked", at)?.apply()
+        info = details
+        checked = at
+    }
+
+    /** Remove the address, key and everything cached from the service, and the Keystore entry. */
+    @Synchronized fun clear() {
+        base = null
+        key = null
+        info = null
+        checked = 0L
+        refused = false
+        prefs?.edit()?.remove("address")?.remove("key")?.remove("info")?.remove("checked")?.apply()
+        runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
+    }
+
+    /** The gallery's state: fixtures held in memory only, never stored, and never replaced by a seed. */
+    @Synchronized fun inject(url: URL?, secret: String?, details: JSONObject?, at: Long = 0L) {
+        injected = true
+        base = url
+        key = secret
+        info = details
+        checked = at
+    }
+
+    private fun sealer(): javax.crypto.SecretKey {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val generator = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private fun seal(secret: String): String {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.ENCRYPT_MODE, sealer()) }
+        val b64 = { b: ByteArray -> android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP) }
+        return b64(cipher.iv) + ":" + b64(cipher.doFinal(secret.toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun unseal(sealed: String): String {
+        val (iv, data) = sealed.split(":").map { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.DECRYPT_MODE, sealer(), javax.crypto.spec.GCMParameterSpec(128, iv)) }
+        return String(cipher.doFinal(data), Charsets.UTF_8)
+    }
+
+    /**
+     * The service's information file, kept to what the app reads: the name
+     * (plain text, 40 characters), the software version, the dates, the
+     * features offered and the credits (12 lines of 200). Anything else is dropped.
+     */
+    fun readInfo(bytes: ByteArray, host: String): JSONObject {
+        val raw = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (e: Exception) { throw ServiceRules.failure(Kind.NOT_SERVICE, host) }
+        if (!raw.has("api")) throw ServiceRules.failure(Kind.NOT_SERVICE, host)
+        if (raw.opt("api") != 1) throw ServiceRules.failure(Kind.INCOMPATIBLE, host)
+        val offered = raw.optJSONObject("features")
+        if (offered?.optBoolean("routes") != true) throw ServiceRules.failure(Kind.NOT_SERVICE, host)
+        val plain = { t: String, max: Int -> t.replace(Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069<>]"), " ").replace(Regex("\\s+"), " ").trim().take(max) }
+        val out = JSONObject()
+        out.put("name", plain(raw.optString("name", ""), 40))
+        out.put("version", plain(raw.optJSONObject("software")?.optString("version", "") ?: "", 40))
+        raw.optJSONObject("graph")?.optString("date")?.takeIf { it.isNotEmpty() }?.let { out.put("graph", plain(it, 40)) }
+        val features = JSONObject()
+        features.put("routes", true)
+        offered.optJSONObject("postcodes")?.optString("date")?.takeIf { it.isNotEmpty() }?.let { features.put("postcodes", plain(it, 40)) }
+        offered.optJSONObject("fullLists")?.optString("date")?.takeIf { it.isNotEmpty() }?.let { features.put("fullLists", plain(it, 40)) }
+        offered.optJSONObject("trafficWales")?.optString("updated")?.takeIf { it.isNotEmpty() }?.let { features.put("trafficWales", plain(it, 40)) }
+        offered.optJSONObject("trafficScotland")?.optString("updated")?.takeIf { it.isNotEmpty() }?.let { features.put("trafficScotland", plain(it, 40)) }
+        out.put("features", features)
+        val credits = org.json.JSONArray()
+        raw.optJSONArray("credits")?.let { list -> for (i in 0 until minOf(list.length(), 12)) credits.put(plain(list.optString(i, ""), 200)) }
+        out.put("credits", credits)
+        return out
+    }
+
+    /** Whether the service offers [feature] as of its last check: routes always, the rest only when it said so. */
+    fun offers(feature: String) = info?.optJSONObject("features")?.has(feature) == true
+
+    /** Whether a feature may be used: connected, and either not yet checked or offered when checked. */
+    fun offered(feature: String) = connected && (info == null || offers(feature))
+
+    /** Set when the service answered 401 or 403 to the key held; cleared by the next good answer. */
+    @Volatile var refused = false
 
     /** No connection, or the service could not be reached or did not answer. */
     class Offline(message: String) : IOException(message)
@@ -55,12 +199,25 @@ object Service {
     // connection's own timeouts apply to each read, not to the response.
     private val deadlines = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "request-deadline").apply { isDaemon = true } }
 
+    /** A bounded response from the connected service. See [fetch]. */
+    fun request(path: String, body: String? = null, limit: Int = 4 shl 20, timeout: Int = 20_000, abort: Abort? = null): ByteArray {
+        val url = base
+        val secret = key
+        if (url == null || secret == null) throw ServiceRules.failure(Kind.UNREACHABLE, "No service")
+        return fetch(url, secret, path, body, limit, timeout, abort)
+    }
+
     /**
-     * A bounded response from the service, within [timeout] in all. No
+     * A bounded response from the service at [url] with its [secret], within [timeout] in
+     * all. The key travels in the Authorization header of this request only. No
      * cookies, no redirects, no cache, and a User-Agent that names no device.
      */
-    fun request(path: String, body: String? = null, limit: Int = 4 shl 20, timeout: Int = 20_000, abort: Abort? = null): ByteArray {
-        val connection = URL(base, path).openConnection() as HttpURLConnection
+    fun fetch(url: URL, secret: String, path: String, body: String? = null, limit: Int = 4 shl 20, timeout: Int = 20_000, abort: Abort? = null): ByteArray {
+        val host = ServiceRules.hostOf(url)
+        val target = URL(url, path)
+        // The one place a request is made: plain http only to loopback in the check build.
+        if (target.protocol != "https" && !(Config.LOOPBACK && target.protocol == "http" && target.host in setOf("127.0.0.1", "localhost"))) throw ServiceRules.failure(Kind.HTTPS)
+        val connection = target.openConnection() as HttpURLConnection
         abort?.attach { connection.disconnect() }
         val expired = AtomicBoolean(false)
         val deadline = deadlines.schedule({
@@ -73,6 +230,7 @@ object Service {
             connection.connectTimeout = timeout
             connection.readTimeout = timeout
             connection.setRequestProperty("User-Agent", "Navigate")
+            connection.setRequestProperty("Authorization", "Bearer $secret")
             val status = try {
                 if (body != null) {
                     val bytes = body.toByteArray(Charsets.UTF_8)
@@ -83,14 +241,29 @@ object Service {
                     connection.outputStream.use { it.write(bytes) }
                 }
                 connection.responseCode
+            } catch (e: javax.net.ssl.SSLHandshakeException) {
+                throw ServiceRules.failure(Kind.CERTIFICATE, host)
+            } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
+                throw ServiceRules.failure(Kind.CERTIFICATE, host)
             } catch (e: IOException) {
-                throw Offline(if (e is SocketTimeoutException || expired.get()) "The service did not answer in time." else "The service cannot be reached.")
+                throw Offline(ServiceRules.text(if (e is SocketTimeoutException || expired.get()) Kind.TIMEOUT else Kind.UNREACHABLE, host))
             }
-            if (status !in 200..299) throw IOException(if (status == 429) "The service is busy. Try again in a minute." else "Service unavailable ($status).")
+            if (status in 300..399) {
+                // The target is read to say where the request would have gone; it is never contacted.
+                val to = runCatching { URL(target, connection.getHeaderField("Location")) }.getOrNull()
+                val there = to?.let(ServiceRules::hostOf)
+                throw if (there != null && there != host) ServiceRules.failure(Kind.REDIRECT_OTHER, host, target = there) else ServiceRules.failure(Kind.REDIRECT, host)
+            }
+            if (status !in 200..299) {
+                val kind = ServiceRules.statusKind(status, path.endsWith("info.json"))
+                if (kind == Kind.KEY && url.toString() == base?.toString()) refused = true
+                throw ServiceRules.failure(kind, host, status, url.toString())
+            }
+            if (url.toString() == base?.toString()) refused = false
             if (connection.contentLengthLong > limit) throw IOException("Response too large")
             return connection.inputStream.use { bounded(it, limit, "Response too large") }
         } catch (e: IOException) {
-            if (expired.get() && e !is Offline) throw Offline("The service did not answer in time.")
+            if (expired.get() && e !is Offline) throw Offline(ServiceRules.text(Kind.TIMEOUT, host))
             throw e
         } finally {
             deadline.cancel(false)

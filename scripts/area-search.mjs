@@ -1,7 +1,7 @@
 // Test the actual consent, downloaded bytes, cold reload and removal. All
 // directory requests are intercepted. The narrow viewport simulates no storage.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { buildStreets } from './build-streets.mjs'
@@ -86,7 +86,7 @@ try {
           contentType: 'text/javascript',
           body: 'export const areas=' + JSON.stringify({ 29: london.meta, 42: other.meta }),
         })
-      if (url.startsWith('https://dl.forgesworn.dev/rendezvous/search/20261214/areas/')) {
+      if (url.startsWith(server.site + 'rendezvous/search/20261214/areas/')) {
         files.push(url.split('/').pop())
         if (req.headers().referer) issues.push('area referrer')
         return r.fulfill({
@@ -94,7 +94,7 @@ try {
           body: fail ? Buffer.from('truncated') : london.bytes,
         })
       }
-      if (!url.startsWith(site) || /(centres|streets|venues|landmarks)\..*\.gz$/.test(url)) {
+      if (!(url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) || /(centres|streets|venues|landmarks)\..*\.gz$/.test(url)) {
         issues.push(url)
         return r.abort()
       }
@@ -106,11 +106,12 @@ try {
     const option = page.locator('#from-list [data-kind=region]')
     const number = page.locator('#from-list [data-kind=number]').first()
     const search = '24A Example Street, London'
+    await pair(page)
     await page.goto(site + '#route')
     await el('from').fill(search)
     await option.waitFor()
     await option.click()
-    assert.match(await el('disclosure').innerText(), /Hetzner/)
+    assert.match(await el('disclosure').innerText(), /your service/)
     assert.doesNotMatch(await el('disclosure').innerText(), /24A|Example Street/)
     await confirm(false)
     assert.deepEqual(files, [])
@@ -211,6 +212,7 @@ try {
           },
         )
       }
+      await pair(page)
       await page.goto(site + '#route')
       await page.reload()
       await el('solo').waitFor()

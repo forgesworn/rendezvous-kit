@@ -99,7 +99,7 @@ export function recoverySession(journey, { join, auto, once, current, report, se
     auto.textContent = automatic ? 'Auto reroute on' : 'Auto reroute'
     once.hidden = !usable() || !!pending
     if (!latest) return
-    if (pending) report('Finding a new route with ForgeSworn…')
+    if (pending) report('Finding a new route with your service…')
     else if (latest.accuracy <= 30 && inside())
       report('Near a marked area. Rerouting is paused until your position is clear.')
     else if (failed && journey.detours)
@@ -152,7 +152,7 @@ export function recoverySession(journey, { join, auto, once, current, report, se
     }
   }
   const explain =
-    'dl.forgesworn.dev on Hetzner will receive your current precise position, route destination, travel mode and IP. Your group will not receive these updates. The new route lasts until you stop following.' +
+    '{Service} will receive your current precise position, route destination, travel mode and IP. Your group will not receive these updates. The new route lasts until you stop following.' +
     driveNotice(journey.avoid) +
     areaNotice(journey.detours?.length)
   auto.onclick = async () => {

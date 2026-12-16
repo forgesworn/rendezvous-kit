@@ -1,0 +1,21 @@
+[Unit]
+Description=Refresh the Scottish road works snapshot for Evenway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=evenway
+WorkingDirectory=/opt/evenway/server/own/data/site
+ExecStart=/usr/bin/python3 -B /opt/evenway/server/scotland.py
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/evenway/server/own/data/site/traffic
+MemoryMax=192M
+TimeoutStartSec=120s
+LimitCORE=0
+StandardOutput=null
+StandardError=null

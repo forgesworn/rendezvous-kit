@@ -1,0 +1,22 @@
+[Unit]
+Description=Evenway router (Valhalla, loopback only)
+After=network.target
+
+[Service]
+User=evenway
+ExecStart=/usr/bin/env valhalla_service /opt/evenway/server/own/data/graph/valhalla.json 2
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+StandardOutput=null
+StandardError=null
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

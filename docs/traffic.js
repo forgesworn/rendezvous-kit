@@ -433,7 +433,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
       if (
         !(await permission(
           'Check Welsh roads?',
-          'dl.forgesworn.dev on Hetzner will receive your IP and one request for the whole of Wales. Your device checks the route. No pins, times or search text are sent. Reports do not change journey times.',
+          '{Service} will receive your IP and one request for the whole of Wales. Your device checks the route. No pins, times or search text are sent. Reports do not change journey times.',
         ))
       )
         return
@@ -557,7 +557,7 @@ export function roadAlerts({ parts, avoid, points, area, duration, distance, app
         !(await permission(
           'Find a detour?',
           url.host +
-            ' on Hetzner will receive the two ends of this leg, the point to avoid, driving mode and your IP in one request. Names, times and reports stay here.' +
+            ' will receive the two ends of this leg, the point to avoid, driving mode and your IP in one request. Names, times and reports stay here.' +
             (areas.length ? ' This includes the centres of previously marked areas on this leg.' : '') +
             driveNotice(avoid),
         ))

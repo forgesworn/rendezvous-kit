@@ -5,6 +5,8 @@ import { promisify } from 'node:util'
 
 const compress = promisify(gzip)
 const maximum = 24 * 1024 * 1024
+// The tile reader. The own-service bundle points this at its tiles container.
+const reader = process.env.TILES_URL || 'http://127.0.0.1:18570'
 
 /** Return ordered x:u16, y:u16, byteLength:u32, MVT records, big endian.
  * Compress once for the whole HTTP response. No route or viewport state. */
@@ -26,7 +28,7 @@ export async function streetBatch({ tiles }, signal, read = fetch) {
   let total = 0
   for (const [x, y] of tiles) {
     signal.throwIfAborted()
-    const res = await read('http://127.0.0.1:18570/islands/15/' + x + '/' + y + '.mvt', {
+    const res = await read(reader + '/islands/15/' + x + '/' + y + '.mvt', {
       signal,
       redirect: 'error',
     })

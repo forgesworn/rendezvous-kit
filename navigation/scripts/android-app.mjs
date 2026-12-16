@@ -5,7 +5,10 @@
 //
 //   node navigation/scripts/android-app.mjs [--service URL] [--check [--gallery]]
 //
-// --service sets the routing and data service (default the ForgeSworn one).
+// With no options this is a public build: no service is built in, and the
+// person connects one inside the app, over HTTPS only. --service URL, or the
+// untracked navigation/local/service.json, makes a test build that seeds that
+// service once on its first launch (the key comes from the file).
 // --check installs the app on the device or emulator ANDROID_SERIAL names,
 // and only that one, then drives it with adb against a mocked service on
 // this machine: the journey from search to arrival, and the privacy
@@ -27,6 +30,8 @@ import { leakedPaths } from './build.mjs'
 import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
+import { everything, fixtureKey, info as serviceInfo, keyed, partial, rotatedKey } from './service-fixtures.mjs'
+import { localService } from './local-service.mjs'
 import { loadCore } from '../web/core.js'
 import { describeTrip, distance, duration } from '../web/stops.js'
 import { gzipSync } from 'node:zlib'
@@ -63,6 +68,8 @@ const walked = []
 // gate opens, so a request can be pending. `peak` is the most route requests open at once.
 const stopsFix = bayStops()
 const legMock = { fail: null, hold: null, open: 0, peak: 0, traffic: false }
+// The mocked service answers as the real front door does: the exact key, else 401 before anything else.
+const mockState = { key: fixtureKey, features: everything, infoStatus: 200, redirectTo: null }
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
   // The bay drives, the first with lane diagrams from the gateway's lane pass.
@@ -70,7 +77,14 @@ if (check) {
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
-    calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    const entry = { path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString(), authorized: keyed(req.headers, mockState.key) }
+    calls.push(entry)
+    if (!entry.authorized) return res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end()
+    if (mockState.redirectTo && (req.url === '/rendezvous/api/route' || req.url === '/rendezvous/info.json')) return res.writeHead(302, { Location: mockState.redirectTo }).end()
+    if (req.url === '/rendezvous/info.json' && req.method === 'GET')
+      return mockState.infoStatus === 200
+        ? res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(serviceInfo({ features: mockState.features })))
+        : res.writeHead(mockState.infoStatus).end()
     // Held until the check releases it, so it can rebuild the screen while the app waits.
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       await held
@@ -136,12 +150,10 @@ if (check) {
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
 }
-const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? 'https://dl.forgesworn.dev/rendezvous/'
-{
-  const url = new URL(service)
-  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)
-  if ((url.protocol !== 'https:' && !local) || url.username || url.password || url.search || url.hash) throw Error('Use an HTTPS service without credentials')
-}
+// What the first launch seeds: the check's mocked service with the fixture key, a test build's own service, or
+// nothing at all (a public build carries no service).
+const seed = check ? { address: 'http://127.0.0.1:' + server.address().port + '/rendezvous/', key: fixtureKey } : localService(named)
+const service = seed?.address ?? ''
 
 // ---------- Build ----------
 // Five minutes and half an hour; seconds in the check's own build, so it can
@@ -152,7 +164,11 @@ for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86
 writeFileSync(
   join(out, 'gen/Config.kt'),
   `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n` +
-    `    const val SERVICE = ${JSON.stringify(service)}\n` +
+    `    /** The service a test or check build starts with, once; empty in a public build. */\n` +
+    `    const val SEED_SERVICE = ${JSON.stringify(service)}\n` +
+    `    const val SEED_KEY = ${JSON.stringify(seed?.key ?? '')}\n` +
+    `    /** Where the setup guide is read; empty hides the link. */\n    const val GUIDE_URL = ${JSON.stringify(process.env.GUIDE_URL ?? 'https://github.com/forgesworn/rendezvous-kit/blob/main/navigation/docs/own-service.md')}\n` +
+    `    /** Plain http to this device itself: the check build alone. */\n    const val LOOPBACK = ${check}\n` +
     `    /** A start from the device's position is refused after this long. */\n    const val STALE_START_MS = ${limits.stale}L\n` +
     `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n` +
     `    /** The debug state gallery: true only in the check's own build. */\n    const val GALLERY = ${gallery}\n}\n`,
@@ -165,10 +181,12 @@ if (gallery) writeFileSync(galleryFile, JSON.stringify(galleryFixtures()))
 // A build without the gallery never carries its data: move an earlier file aside.
 else if (existsSync(galleryFile)) renameSync(galleryFile, join(homedir(), '.Trash', 'gallery-' + Date.now() + '.json'))
 run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
+// The check build alone overlays a network config that allows plain http to this device itself.
+if (check) run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res-check'), '-o', join(out, 'res-check.zip')])
 run(join(tools, 'aapt2'), ['link', '-o', join(out, 'unsigned.apk'), '-I', androidJar, '--manifest', join(app, 'AndroidManifest.xml'),
   '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35',
   // The check's own build is debuggable, so run-as can read the app's private folders; no other build is.
-  ...(check ? ['--debug-mode'] : []), join(out, 'res.zip')])
+  ...(check ? ['--debug-mode', '-R', join(out, 'res-check.zip')] : []), join(out, 'res.zip')])
 const sources = [resolve(here, 'native/kotlin/NavCore.kt'), ...readdirSync(join(app, 'src/dev/forgesworn/navigation/app')).map((f) => join(app, 'src/dev/forgesworn/navigation/app', f)), join(out, 'gen/Config.kt')]
 run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
 // Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
@@ -190,7 +208,7 @@ for (const file of [join(out, 'dex/classes.dex'), join(out, 'unsigned.apk')]) {
   const leaks = leakedPaths(readFileSync(file))
   if (leaks.length) throw Error(file + ' names local paths: ' + leaks.join(', '))
 }
-console.log('Android app: ' + apk.replace(here, 'navigation/') + ', ' + Math.round(readFileSync(apk).length / 1024) + ' KB, service ' + service)
+console.log('Android app: ' + apk.replace(here, 'navigation/') + ', ' + Math.round(readFileSync(apk).length / 1024) + ' KB, ' + (seed && !check ? 'seeds its own service once' : check ? 'mocked service' : 'no service built in'))
 if (!check) process.exit(0)
 
 // ---------- Check on the emulator ----------
@@ -304,7 +322,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-traffic,routes-stops-traffic-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-traffic,routes-stops-traffic-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,plan-no-service,plan-no-service-find,plan-no-service-saved,plan-no-service-postcode,plan-postcode-not-offered,plan-key-refused,service-none,service-form,service-form-error,service-form-address,service-clipboard,service-connected,service-partial,service-stale,service-long,service-tested,service-test-failed,service-change,forget-confirm,consent-connect,consent-connect-replace,consent-traffic-wales,routes-no-traffic,privacy-no-service,plan-no-service-moved,routes-saved-no-service,guide-away-no-service,routes-traffic-wales,service-form-keyboard').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -431,7 +449,7 @@ async function runGallery() {
   writeFileSync(join(dir, 'targets.txt'), (targets.length ? targets.join('\n') + '\n' : 'No clickable node under 48 dp in any state.\n') + (clipped.length ? '\nCut by the screen edge, the keyboard or the edge of a scrolling list (not undersized; ' + clipped.length + '):\n' + clipped.join('\n') + '\n' : ''))
   console.log('Gallery: ' + written.length + ' screenshots in ' + dir.replace(here, 'navigation/') + '; ' + (targets.length ? targets.length + ' targets under 48 dp (see targets.txt)' : 'every target is 48 dp or more') + '; ' + (covered.length ? covered.length + ' controls meet the navigation bar (see navbar.txt)' : 'no control meets the navigation bar'))
   // The guidance colours, read back from this run's pixels; a pair under 7:1 fails the run.
-  if (written.some((f) => f.startsWith('guide-'))) {
+  if (written.some((f) => f.startsWith('guide-') && existsSync(join(dir, f.replace(/\.png$/, '.nodes.json'))))) {
     writeFileSync(join(out, 'gallery-shots.txt'), written.join('\n') + '\n')
     execFileSync('node', [join(here, 'scripts', 'contrast-guidance.mjs'), 'android', dir, join(dir, 'contrast-guidance.txt'), join(out, 'gallery-shots.txt')], { stdio: 'inherit' })
   }
@@ -522,6 +540,7 @@ try {
   const { host, 'content-length': length, ...headers } = sent[0].headers
   assert.deepEqual(headers, {
     'user-agent': 'Navigate',
+    authorization: 'Bearer ' + fixtureKey,
     'content-type': 'application/json',
     connection: 'Keep-Alive',
     'accept-encoding': 'gzip',
@@ -564,7 +583,7 @@ try {
     assert.equal(c.method, 'GET')
     assert.equal(c.body, '', 'No body')
     const { host: h, ...fixed } = c.headers
-    assert.deepEqual(fixed, { 'user-agent': 'Navigate', connection: 'Keep-Alive', 'accept-encoding': 'gzip' }, 'Only fixed headers are sent')
+    assert.deepEqual(fixed, { 'user-agent': 'Navigate', authorization: 'Bearer ' + fixtureKey, connection: 'Keep-Alive', 'accept-encoding': 'gzip' }, 'Only fixed headers are sent')
   }
   const tagged = await cards()
   tagged.forEach((text, i) => assert.ok(text.startsWith(plain[i] + ', '), 'A report changes no time, order or reason: ' + text))
@@ -709,9 +728,9 @@ try {
   await tap(await waitFor(offer, 'the new-route button again'))
   await waitFor(dialogTitled('New route from here'), 'the new-route consent, asked again')
   await tap(await waitFor(isYes, 'Find new route'))
-  await waitFor(containing('No new route'), 'the failed new route')
+  await waitFor(containing(' had a problem (503). Try again later.'), 'the failed new route, in the service error words')
   await fix(away.at(-1))
-  await waitFor(containing('No new route'), 'the failure, still shown after the next position')
+  await waitFor(containing(' had a problem (503). Try again later.'), 'the failure, still shown after the next position')
   assert.equal((await registrations()).open.length, 1, 'Location keeps running after a failed new route')
   reroutes.fail = false
   await tap(await waitFor(offer, 'the new-route button after the failure'))
@@ -1206,7 +1225,7 @@ try {
   await asking('Find routes with stops')
   await tap(await waitFor(isYes, 'Find routes'))
   const failed = await scrolled(startsWith('No route for leg 2 of 3: '), 'the failed leg')
-  assert.match(failed.text, /^No route for leg 2 of 3: Service unavailable \(400\)\. 2 of 3 requests were sent\.$/)
+  assert.match(failed.text, /^No route for leg 2 of 3: 127\.0\.0\.1:\d+ refused this request \(400\)\. 2 of 3 requests were sent\.$/)
   await sleep(800)
   assert.equal(calls.length, beforeFailed + 2, 'No third request starts after a failure')
   assert.ok(!(await screen()).some(withText('No request sent.')), 'Never "No request sent" once a request started')
@@ -1568,6 +1587,182 @@ try {
   await online(airplane)
   airplane = null
   await adb('reverse', 'tcp:' + port, 'tcp:' + port)
+  // ---------- Your service: the screen, Test, a rotated key by link, Forget and the no-service plan ----------
+  {
+    const svcHost = '127.0.0.1:' + port
+    const mark = () => calls.length
+    const since = (n) => calls.slice(n).filter((c) => c.path.startsWith('/rendezvous/'))
+    const everyText = (nodes) => nodes.map((n) => (n.text ?? '') + ' ' + (n['content-desc'] ?? '')).join('\n')
+    const connectLink = (key) => 'evenway://pair#service=' + encodeURIComponent('http://127.0.0.1:' + port + '/rendezvous/') + '&key=' + key
+    const open = (link) => adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', `'${link}'`, '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
+    const button = (text) => (n) => n.text === text && n.clickable === 'true'
+    const top = async () => { for (let i = 0; i < 3; i++) await adb('shell', 'input', 'swipe', '540', '1000', '540', '2100', '300') }
+    // A third listener, to prove a redirect target is never contacted.
+    let third = 0
+    const other = createServer((req, res) => (third++, res.writeHead(200).end()))
+    await new Promise((done) => other.listen(0, '127.0.0.1', done))
+    try {
+      mockState.key = fixtureKey
+      mockState.features = everything
+      await restart()
+      let n = mark()
+      await tap(await scrolled(withText('Your service'), 'the Your service button'))
+      await waitFor(withText('Ending 0000'), 'the key, by its last four')
+      await waitFor(withText('http://' + svcHost + '/rendezvous/'), 'the address')
+      await waitFor(withText('Use Test connection to see what this service offers.'), 'nothing known before a test')
+      assert.equal(mark(), n, 'Opening Your service sends nothing')
+      assert.ok(!everyText(await screen()).includes('fixture-key'), 'The key is not on screen')
+      await shot('9-service-connected')
+      await tap(await scrolled(withText('Test connection'), 'Test connection'))
+      await waitFor(startsWith('Connected. Checked at '), 'the test result')
+      const tested = since(n)
+      assert.equal(tested.length, 1, 'Test sends one request')
+      assert.equal(tested[0].path, '/rendezvous/info.json')
+      assert.equal(tested[0].headers.authorization, 'Bearer ' + fixtureKey, 'Test carries the key')
+      await scrolled((x) => x['content-desc']?.startsWith('Postcodes, offered. GeoNames, 16 Dec 2026'), 'Postcodes offered, with its date')
+      await scrolled((x) => x['content-desc']?.startsWith('Welsh traffic reports, offered. Last updated '), 'Welsh reports offered')
+      await shot('9-service-tested')
+      mockState.features = partial
+      await tap(await scrolled(withText('Test connection'), 'Test connection'))
+      await scrolled((x) => x['content-desc'] === 'Postcodes, not offered. Not offered by this service', 'Postcodes not offered, in words')
+      await scrolled((x) => x['content-desc'] === 'Scottish road works, not offered. Not offered by this service', 'Scottish road works not offered, in words')
+      await shot('9-service-partial')
+      // Back on the plan, the postcode hint is words, not a button, and traffic asks only for Wales.
+      await tap(await waitFor(withBack, 'Back'))
+      await tap(await field(0))
+      await adb('shell', 'input', 'text', 'CF10%s3NQ')
+      await waitFor(withText('Your service does not look up postcodes. Try a place, a street or coordinates.'), 'the postcode hint when not offered')
+      assert.ok(!(await screen()).some(containing('Look up postcode')), 'No postcode button when not offered')
+      await clear(0)
+      await keyboardDown()
+      pass('Your service shows the key by its last four, Test sends one authorised request, and what the service offers decides the postcode hint')
+
+      // A key that was rotated: Test says so, changes nothing stored, and Plan offers to pair again.
+      mockState.features = everything
+      mockState.key = rotatedKey
+      n = mark()
+      await tap(await scrolled(withText('Your service'), 'the Your service button'))
+      await tap(await scrolled(withText('Test connection'), 'Test connection'))
+      await waitFor(withText(`${svcHost} did not accept this key. If the key was changed, open the new pairing link.`), 'the key refusal')
+      await waitFor(withText('Ending 0000'), 'the stored key, unchanged by a failed test')
+      assert.equal(since(n).length, 1)
+      assert.equal(since(n)[0].authorized, false)
+      await tap(await waitFor(withBack, 'Back'))
+      await scrolled(withText('Pair again with your service'), 'the pair-again card')
+      await shot('9-plan-key-refused')
+      pass('a refused key is named in words, leaves the stored key as it was, and Plan offers to pair again')
+
+      // The new key arrives as a link. Asked first (and what it replaces), nothing sent on refusal, one request on yes.
+      n = mark()
+      await open(connectLink(rotatedKey))
+      await waitFor(dialogTitled('Connect to ' + svcHost), 'the connect consent')
+      await waitFor(containing('Your current service, ' + svcHost), 'what Connect replaces')
+      await shot('9-consent-connect')
+      await tap(await waitFor(isNo, 'Not now'))
+      await waitFor(withText('Not connected. Nothing was sent.'), 'the refusal status')
+      assert.equal(mark(), n, 'Refusing Connect sends nothing')
+      await open(connectLink(rotatedKey))
+      await tap(await waitFor(isYes, 'Connect'))
+      await waitFor(withText('Connected to ' + svcHost + '.'), 'the connection')
+      const paired = since(n)
+      assert.equal(paired.length, 1, 'Connect sends one request')
+      assert.equal(paired[0].path, '/rendezvous/info.json')
+      assert.equal(paired[0].headers.authorization, 'Bearer ' + rotatedKey)
+      await waitFor(withText('Ending 1111'), 'the new key, by its last four')
+      assert.ok(!everyText(await screen()).includes('fixture-key'), 'The new key is not on screen')
+      pass('a pairing link asks before it sends, replaces the key with one request, and never shows the key')
+
+      // A redirect is refused and its target is never contacted.
+      mockState.redirectTo = 'http://localhost:' + other.address().port + '/x'
+      n = mark()
+      await tap(await scrolled(withText('Test connection'), 'Test connection'))
+      await waitFor(withText(`${svcHost} tried to send this request on to localhost:${other.address().port}. This app does not follow redirects, so nothing was sent there.`), 'the redirect refusal')
+      await sleep(500)
+      assert.equal(third, 0, 'The redirect target was not contacted')
+      mockState.redirectTo = null
+      pass('a redirect to another host is named and refused, and its target is not contacted')
+
+      // Forget: a confirmation, then nothing is left in the app's preferences, and the plan says so.
+      await tap(await scrolled(withText('Forget this service'), 'Forget this service'))
+      await waitFor(dialogTitled('Forget this service'), 'the forget confirmation')
+      await shot('9-forget-confirm')
+      await tap(await waitFor(isNo, 'Cancel'))
+      await top()
+      await waitFor(withText('Ending 1111'), 'the service kept after Cancel')
+      await tap(await scrolled(withText('Forget this service'), 'Forget this service'))
+      await tap(await waitFor(isYes, 'Forget'))
+      await waitFor(withText('Service forgotten.'), 'the forgotten status')
+      const prefs = await adb('shell', 'run-as', PACKAGE, 'cat', 'shared_prefs/service.xml').catch(() => '')
+      assert.ok(!/name="(address|key|info)"/.test(prefs) && !prefs.includes('fixture-key'), 'No address, key or information is left in the preferences')
+      await shot('9-service-none')
+      await tap(await waitFor(withBack, 'Back'))
+      await scrolled(withText('No service is connected, so nothing is sent. No account, ads, analytics or tracking.'), 'the privacy line with no service')
+      n = mark()
+      await tap(await scrolled(withText('Find routes'), 'Find routes'))
+      await waitFor(containing('Finding routes needs your own service. Connect one below.'), 'the no-service status')
+      assert.equal(mark(), n, 'Find routes with no service sends nothing')
+      assert.ok(!(await screen()).some(withText('Find routes online')), 'No consent is asked for a request that cannot be made')
+      await scrolled(withText('Connect your service'), 'the card')
+      await shot('9-plan-no-service')
+      pass('Forget removes the address and key, the plan says no service is connected, and Find routes sends nothing')
+
+      // The typed form: a short key is refused in words with nothing sent, and the field hides it.
+      await tap(await scrolled(button('Connect'), 'Connect on the card'))
+      await tap(await waitFor(withText('Enter the address and key'), 'the toggle'))
+      const fields = (await screen()).filter((x) => x.class === 'android.widget.EditText')
+      assert.equal(fields.length, 2, 'Address and key fields')
+      await tap(fields[1])
+      await adb('shell', 'input', 'text', 'abc')
+      const hidden = (await screen()).filter((x) => x.class === 'android.widget.EditText')[1]
+      assert.equal(hidden.password, 'true', 'The key field is a password field')
+      await keyboardDown()
+      n = mark()
+      await tap(await scrolled(button('Connect'), 'Connect'))
+      await waitFor(withText('This key is not complete. Paste it again, or open the pairing link.'), 'the key shape error')
+      assert.equal(mark(), n, 'A short key sends nothing')
+      await shot('9-service-form-error')
+      // And a link back to the fixture key puts the service back, as the first pairing did.
+      mockState.key = fixtureKey
+      await open(connectLink(fixtureKey))
+      await waitFor(dialogTitled('Connect to ' + svcHost), 'the connect consent')
+      assert.ok(!(await screen()).some(containing('Your current service')), 'Nothing is replaced when none is set')
+      await tap(await waitFor(isYes, 'Connect'))
+      await waitFor(withText('Connected to ' + svcHost + '.'), 'the connection')
+      await top()
+      await waitFor(withText('Ending 0000'), 'the key, by its last four')
+      pass('a short key is refused in words with nothing sent, the key field hides it, and a link pairs a service that was forgotten')
+
+      // Stage 4: a pairing link, cold and warm, and as the service's page hands it over with the package named.
+      const asked = async (words) => {
+        await waitFor(dialogTitled('Connect to ' + svcHost), words)
+        assert.ok((await screen()).some(containing('One request with your service key')), 'The consent says what is sent')
+      }
+      await adb('shell', 'am', 'force-stop', PACKAGE)
+      n = mark()
+      await open(connectLink(fixtureKey))
+      await asked('the connect consent, from a cold start')
+      assert.equal(mark(), n, 'A link sends nothing before the consent')
+      await tap(await waitFor(isNo, 'Not now'))
+      await waitFor(withText('Not connected. Nothing was sent.'), 'the refusal status')
+      // Warm: the app is running and its screen is the service.
+      await open(connectLink(fixtureKey))
+      await asked('the connect consent, with the app running')
+      await tap(await waitFor(isNo, 'Not now'))
+      // The page's own hand-off: an intent URI naming the package, the key as an extra and never in the data.
+      const handoff = `intent://pair#Intent;scheme=evenway;package=${PACKAGE};S.service=${encodeURIComponent('http://127.0.0.1:' + port + '/rendezvous/')};S.key=${fixtureKey};end`
+      await adb('shell', 'am', 'start', '-W', `'${handoff}'`)
+      await asked('the connect consent, from the page hand-off')
+      await tap(await waitFor(isYes, 'Connect'))
+      await waitFor(withText('Connected to ' + svcHost + '.'), 'the connection')
+      assert.equal(since(n).filter((c) => c.path === '/rendezvous/info.json').length, 1, 'One request, after the consent')
+      pass('an evenway link opens the Connect consent cold and warm, and the page hand-off carries the key as an extra; nothing is sent first')
+    } finally {
+      other.close()
+      mockState.redirectTo = null
+      mockState.key = fixtureKey
+      mockState.features = everything
+    }
+  }
   if (gallery) await runGallery()
   console.log('Android app check: ' + results.length + ' of ' + results.length + ' steps pass on ' + process.env.ANDROID_SERIAL)
 } finally {

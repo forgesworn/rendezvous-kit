@@ -1,10 +1,10 @@
 // Synthetic Welsh route. No public requests.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
-const base = 'https://dl.forgesworn.dev/rendezvous/api/'
+const base = server.site + 'rendezvous/api/'
 const browser = await chromium.launch()
 try {
   for (const [width, height] of [
@@ -39,7 +39,7 @@ try {
     await page.context().route('**/*', async (route) => {
       const req = route.request(),
         url = req.url()
-      if (url.startsWith(server.site) && !url.includes('?')) return route.continue()
+      if ((url.startsWith(server.site) && !url.startsWith(server.site + 'rendezvous/')) && !url.includes('?')) return route.continue()
       if (req.headers().referer) errors.push('unexpected referrer')
       if (url === base.replace('api/', 'traffic/wales-v1.json')) {
         if (req.method() !== 'GET' || req.postData()) errors.push('unexpected traffic input')
@@ -144,6 +144,7 @@ try {
       )
       assert.ok(fits, name + ' layout at ' + width)
     }
+    await pair(page)
     await page.goto(server.site + '#route')
     await set('from', '51.5, -3.21')
     await set('to', '51.5, -3.19')

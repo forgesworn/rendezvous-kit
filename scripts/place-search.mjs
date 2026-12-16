@@ -1,7 +1,7 @@
 // First suggestions in a narrow Directions view. This is a repeatable sample,
 // not an estimate of national coverage. Only fixed files should be requested.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 
 const cases = [
   ['Tate Modern', 'Tate Modern', 'gallery'],
@@ -28,7 +28,7 @@ const cases = [
   ['Angel of the North, Gateshead', 'Angel of the North', 'statue'],
 ]
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const preview = process.env.SITE_URL ? null : await startPreview()
+const preview = await startPreview()
 const site = process.env.SITE_URL || preview.site
 let browser
 try {
@@ -46,7 +46,7 @@ try {
       url = req.url()
     if (url.startsWith('blob:')) return r.continue()
     if (
-      !url.startsWith(site) ||
+      !(url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) ||
       req.method() !== 'GET' ||
       req.postData() ||
       url.includes('?') ||
@@ -59,6 +59,7 @@ try {
     if (path.endsWith('.gz')) files.add(path)
     return r.continue()
   })
+  await pair(page)
   await page.goto(site + '#route')
   const field = page.locator('#from')
   await field.waitFor()

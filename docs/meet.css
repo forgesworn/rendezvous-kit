@@ -1063,3 +1063,61 @@ body:has(.expanded) {
 #planner:has(#show[aria-pressed='true']) #map .landmark-pin {
   display: none;
 }
+
+#disclosure,
+#service-sees,
+#service-facts dd {
+  white-space: pre-line;
+}
+#service-line {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#service-line a {
+  text-decoration: underline;
+}
+#service-facts {
+  margin: 12px 0;
+}
+#service-facts dt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+#service-facts dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+#service-offers,
+#service-credits {
+  padding-left: 18px;
+  margin: 8px 0;
+}
+#service-offers li small {
+  display: block;
+  color: var(--muted);
+}
+#service-credits li {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#service .guide-link,
+#service-guide {
+  text-decoration: underline;
+}
+#service-paste {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: white;
+}
+#service .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#service .check input {
+  width: auto;
+  margin: 0;
+}

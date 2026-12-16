@@ -1,5 +1,6 @@
 // Web host for the navigation core. This file wires the screen, consent and
 // platform services to core.wasm; it makes no routing or guidance decisions.
+import { canPair, checkedAt, clearPairing, consentKey, dropIncoming, featureRows, incoming, isKey, offers, readInfo, readPairing, refusal, takeFragment, writePairing } from './service.js'
 import { loadCore } from './core.js'
 import {
   serviceBase,
@@ -74,6 +75,19 @@ const state = {
 }
 for (const el of document.querySelectorAll('.host')) el.textContent = service.host
 
+// ---------- What the service offers ----------
+// This browser is paired with the service that served this page, by a key held in this
+// origin's storage. Nothing that needs the service is offered without one, and a feature
+// the service does not list is not offered either.
+const paired = () => !!readPairing()
+const has = (feature) => offers(paired(), readPairing()?.info, feature)
+const trafficHint = () => {
+  const wales = has('trafficWales')
+  const scotland = has('trafficScotland')
+  return wales && !scotland ? 'Optional. Official reports for Wales.' : scotland && !wales ? 'Optional. Road works in Scotland.' : 'Optional. Official reports for Wales and road works in Scotland.'
+}
+const trafficSources = () => sources.filter((s) => has(s.name === 'wales' ? 'trafficWales' : 'trafficScotland'))
+
 // ---------- Formatting ----------
 /** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
 const missedWay = (start, end, from = 'your start', to = 'the destination') =>
@@ -92,12 +106,14 @@ const ago = (ms) => {
 const when = (ms) =>
   new Date(ms).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 function show(section) {
-  for (const id of ['plan', 'routes', 'guide']) $(id).hidden = id !== section
+  for (const id of ['plan', 'service', 'pair', 'routes', 'guide']) $(id).hidden = id !== section
   document.body.dataset.view = section
   // The map sits in the guidance layout while following, and in the app grid otherwise.
   const map = $('map')
   if (section === 'guide') $('guide-map').prepend(map)
   else if (map.parentElement !== $('app')) $('app').prepend(map)
+  // A pairing link that arrived during guidance waits until guidance ends.
+  if (section !== 'guide' && incoming()) queueMicrotask(handleIncoming)
   map.querySelector('svg').toggleAttribute('aria-hidden', section === 'guide')
   if (section === 'guide') map.querySelector('svg').removeAttribute('role')
   else map.querySelector('svg').setAttribute('role', 'img')
@@ -134,7 +150,7 @@ function element(tag, props = {}, ...children) {
 // Each kind of disclosure is explained before its first use on this page.
 // A refusal is never remembered as consent; nothing is stored between visits.
 // Structure: title, lede, labelled facts, then a verb. Facts name {host} and
-// say what the server sees.
+// say what whoever runs the service sees.
 /** What the saved slot holds, route or trip: its place, mode and (for a trip) its stops. */
 const savedInfo = (saved) => {
   const j = saved.journey
@@ -148,7 +164,7 @@ const disclosures = {
     facts: [
       ['Sent to', service.host],
       ['What is sent', 'Only the area letters, ' + area + '.'],
-      ['The server sees', 'Your IP address and the area.'],
+      ['Whoever runs this service sees', 'Your IP address and the area.'],
     ],
     yes: 'Look up',
   }),
@@ -169,7 +185,7 @@ const disclosures = {
     facts: [
       ['Sent to', service.host],
       ['What is sent', 'Your start and destination, how you travel and any roads to avoid. Nothing else.'],
-      ['The server sees', 'Your IP address and these two points. Repeated requests can reveal your movement.'],
+      ['Whoever runs this service sees', 'Your IP address and these two points. Repeated requests can reveal your movement.'],
       ['On this device', 'Comparing the routes.'],
     ],
     yes: 'Find routes',
@@ -181,22 +197,51 @@ const disclosures = {
     facts: [
       ['Sent to', service.host],
       ['What is sent', legs + " requests, one for each leg. Each carries only its leg's two points, how you travel and any roads to avoid. Nothing else."],
-      ['The server sees', 'Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.'],
+      ['Whoever runs this service sees', 'Your IP address and the points of each request. Requests from one IP address can be linked, so together they can show your whole trip.'],
       ['On this device', 'Your stay times, and putting the legs together into one trip.'],
       ['If you cancel', 'Legs already requested have been sent. The rest are not.'],
     ],
     yes: 'Find routes',
   }),
-  traffic: () => ({
-    title: 'Check traffic reports',
-    lede: 'Two shared files, the same for everyone.',
+  traffic: () => {
+    const wales = has('trafficWales')
+    const scotland = has('trafficScotland')
+    return {
+      title: 'Check traffic reports',
+      lede: wales && scotland ? 'Two shared files, the same for everyone.' : 'One shared file, the same for everyone.',
+      facts: [
+        ['Sent to', service.host],
+        ['What is sent', 'Nothing about your routes.'],
+        ['Whoever runs this service sees', 'Your IP address.'],
+        [
+          'On this device',
+          wales && scotland
+            ? 'Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.'
+            : wales
+              ? 'Matching reports to your routes. Welsh reports expire after 20 minutes.'
+              : 'Matching reports to your routes. Each Scottish entry expires when its works end.',
+        ],
+      ],
+      yes: 'Check reports',
+    }
+  },
+  connect: (replaces) => ({
+    title: 'Connect to ' + service.host,
+    lede: 'Routes you find will be calculated by this service.',
     facts: [
       ['Sent to', service.host],
-      ['What is sent', 'Nothing about your routes.'],
-      ['The server sees', 'Your IP address.'],
-      ['On this device', 'Matching reports to your routes. Welsh reports expire after 20 minutes, and each Scottish entry when its works end.'],
+      ['What is sent now', 'One request with your service key, to read what the service offers.'],
+      ['Whoever runs this service sees', 'Your IP address now. Later, the points of each route you ask for, and when. Choose a service you run, or one run by someone you trust.'],
+      ['On this device', 'The key, until you unpair this browser. The key is not shown again in full.'],
+      ...(replaces ? [['Replaces', 'The key this browser holds for ' + service.host + '. Questions you answered for it are asked again.']] : []),
     ],
-    yes: 'Check reports',
+    yes: 'Connect',
+  }),
+  forgetService: () => ({
+    title: 'Unpair this browser',
+    lede: 'The key for ' + service.host + ' is removed from this browser. Your saved route stays. To find routes here again, pair this browser.',
+    facts: [],
+    yes: 'Unpair',
   }),
   follow: () => ({
     title: 'Follow with your location',
@@ -216,7 +261,7 @@ const disclosures = {
     facts: [
       ['Sent to', service.host],
       ['What is sent', staged ? 'Your current position and where this part of the journey ends.' : 'Your current position and the destination.'],
-      ['The server sees', 'Your IP address and where you are now.'],
+      ['Whoever runs this service sees', 'Your IP address and where you are now.'],
     ],
     yes: 'Find new route',
   }),
@@ -234,7 +279,7 @@ const disclosures = {
           ? 'Your start and where the road route begins, nothing else.'
           : 'Where the road route ends and ' + (where.stop ? 'stop ' + where.stop : 'your destination') + ', nothing else.',
       ],
-      ['The server sees', 'Your IP address and these two points.'],
+      ['Whoever runs this service sees', 'Your IP address and these two points.'],
       ['Then', 'A walk that reaches both points is added to this ' + (where.stop || where.trip ? 'leg' : 'route') + '. Check parking and access.'],
     ],
     yes: 'Check walk',
@@ -251,7 +296,7 @@ const disclosures = {
     facts: [
       ['Sent to', service.host],
       ['What is sent', 'Nothing about your search. Two shared files, the same for everyone, 16 MB in all.'],
-      ['The server sees', 'Your IP address.'],
+      ['Whoever runs this service sees', 'Your IP address.'],
       ['On this device', 'The lists are kept until you close this page.'],
     ],
     yes: 'Download',
@@ -272,7 +317,7 @@ const disclosures = {
 }
 function ask(kind, ...args) {
   // A postcode lookup names its area, so each area is asked about separately.
-  const key = kind === 'postcode' ? kind + ':' + args[0] : kind
+  const key = consentKey(service.host, kind, kind === 'postcode' ? args[0] : undefined)
   if (state.allowed.has(key)) return Promise.resolve(true)
   const { title, lede, facts, yes: verb } = disclosures[kind](...args)
   const dialog = $('consent')
@@ -290,7 +335,7 @@ function ask(kind, ...args) {
       () => {
         const yes = dialog.returnValue === 'yes'
         // Saving, rerouting, checking a walk and a trip with stops are confirmed every time.
-        if (yes && !['save', 'reroute', 'walk', 'stops', 'forget'].includes(kind)) state.allowed.add(key)
+        if (yes && !['save', 'reroute', 'walk', 'stops', 'forget', 'connect', 'forgetService'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -421,6 +466,10 @@ async function search(f) {
   syncPlan()
   if (q.length < 2) return list.replaceChildren()
   const area = core.postcodeArea(q)
+  if (area && !has('postcodes'))
+    return list.replaceChildren(
+      element('li', { className: 'hint', textContent: !paired() ? 'Postcodes are looked up on ' + service.host + ' once this browser is paired. Try a place, a street or coordinates.' : 'Your service does not look up postcodes. Try a place, a street or coordinates.' }),
+    )
   if (area) {
     const button = element(
       'button',
@@ -464,10 +513,11 @@ async function search(f) {
   const ready = fullLists.state === 'ready'
   if (!hits.length)
     list.replaceChildren(
-      element('li', { className: 'hint', textContent: (ready ? 'Not in the full lists.' : 'Not in the built-in lists.') + ' Try a town, a postcode or coordinates.' }),
+      element('li', { className: 'hint', textContent: has('postcodes') ? (ready ? 'Not in the full lists.' : 'Not in the built-in lists.') + ' Try a town, a postcode or coordinates.' : 'Not in the built-in lists. Try a town or coordinates.' }),
     )
   // Coordinates need no list, so the offer stays away from them.
   if (hits.some((hit) => hit.kind === 'coordinates')) return
+  if (!has('fullLists') && !ready) return
   if (fullLists.state === 'loading') list.append(element('li', { className: 'hint', textContent: 'Downloading the full lists…' }))
   else if (!ready) {
     const failed = fullLists.state === 'failed'
@@ -737,6 +787,8 @@ function ready() {
 $('search').addEventListener('submit', async (event) => {
   event.preventDefault()
   if (state.finding) return
+  // With no key nothing is sent and nothing is asked: say so first, before any field check.
+  if (!paired()) return noService()
   if (!ready()) return
   if (state.stops.length) return findTrip()
   if (!(await ask('route'))) return status('No request sent. Routes need a connection to ' + service.host + '.')
@@ -762,7 +814,7 @@ $('search').addEventListener('submit', async (event) => {
     openPlan(req, core.plan(req, bytes), places)
     status('')
   } catch (e) {
-    status(navigator.onLine && !e.offline ? 'No route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Finding a route needs a connection; saved journeys still work.')
+    status(navigator.onLine && !e.offline ? (e.service ? e.message : 'No route: ' + e.message) : (navigator.onLine ? e.message : 'You are offline.') + ' Finding a route needs a connection; saved journeys still work.')
   } finally {
     clearTimeout(busy)
     $('find').textContent = label
@@ -821,7 +873,7 @@ async function findTrip() {
         bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 16 << 20, timeout: 30000, signal: find.abort.signal })
       } catch (e) {
         if (find.cancelled) break
-        message = !navigator.onLine ? failure('offline', k + 1) : e.offline ? failure('lost', k + 1) : failure('noRoute', k + 1, e.message)
+        message = !navigator.onLine ? failure('offline', k + 1) : e.offline ? failure('lost', k + 1) : e.service ? failure('service', k + 1, e.message) : failure('noRoute', k + 1, e.message)
         break
       }
       if (find.cancelled) break
@@ -900,7 +952,7 @@ function openTrip(tripCore, plans, reqs, places, how) {
   state.trip = { core: tripCore, legs, places, mode: how.mode, stays: places.stays }
   $('routes-status').textContent = ''
   $('check-traffic').textContent = 'Check traffic reports'
-  $('traffic-note').textContent = 'Optional. Official reports for Wales and road works in Scotland.'
+  $('traffic-note').textContent = trafficHint()
   show('routes')
   renderTrip()
   $('routes-title').tabIndex = -1
@@ -1064,7 +1116,7 @@ function openPlan(req, plan, places) {
   $('traffic-section').hidden = req.mode !== 'drive'
   $('check-traffic').hidden = false
   $('check-traffic').textContent = 'Check traffic reports'
-  $('traffic-note').textContent = 'Optional. Official reports for Wales and road works in Scotland.'
+  $('traffic-note').textContent = trafficHint()
   show('routes')
   $('routes-title').tabIndex = -1
   $('routes-title').focus({ preventScroll: true })
@@ -1243,7 +1295,9 @@ async function checkWalk(key) {
     $('routes-status').textContent =
       e.offline || !navigator.onLine
         ? (navigator.onLine ? e.message : 'You are offline.') + ' Checking a walk needs a connection.'
-        : 'Could not confirm a walking connection. Check access across the ' + distance(gap) + ' gap.'
+        : e.service
+          ? e.message
+          : 'Could not confirm a walking connection. Check access across the ' + distance(gap) + ' gap.'
   } finally {
     for (const b of buttons) b.disabled = false
   }
@@ -1314,7 +1368,7 @@ function judgeTraffic() {
   const notes = []
   let next = Infinity
   let usable = false
-  for (const source of sources) {
+  for (const source of sources.filter((x) => state.traffic.held[x.name])) {
     const held = state.traffic.held[source.name]
     if (held.error) {
       notes.push(held.error)
@@ -1368,12 +1422,13 @@ $('check-traffic').addEventListener('click', async () => {
   $('check-traffic').disabled = true
   const round = ++state.trafficRound
   const owner = state.trip ?? state.plan
-  const fetched = await Promise.allSettled(sources.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
+  const asked = trafficSources()
+  const fetched = await Promise.allSettled(asked.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
   $('check-traffic').disabled = false
   if (round !== state.trafficRound || owner !== (state.trip ?? state.plan) || $('routes').hidden) return
   clearTraffic()
   state.traffic = { held: {}, routes: [], cover: [], due: Infinity }
-  sources.forEach((source, i) => {
+  asked.forEach((source, i) => {
     const got = fetched[i]
     state.traffic.held[source.name] =
       got.status === 'fulfilled' ? { bytes: got.value } : { error: source.label + ' unavailable: ' + got.reason.message }
@@ -1793,7 +1848,9 @@ $('reroute').addEventListener('click', async () => {
       navigator.onLine && !e.offline
         ? e.message === 'No suitable replacement'
           ? 'No new route that keeps to this journey. Head back to the route.'
-          : 'No new route: ' + e.message
+          : e.service
+            ? e.message
+            : 'No new route: ' + e.message
         : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.',
     )
   } finally {
@@ -1853,13 +1910,22 @@ async function refreshSaved() {
     $('forget-saved').setAttribute('aria-label', 'Delete saved ' + (info.trip ? 'trip' : 'route'))
     // Offline at launch with a saved route: it moves to the top and says so in the card, above the fold
     // however long the plan is.
+    // With no service, or offline, the saved card moves to the top and says so in the card, above the
+    // fold however long the plan is.
     const note = $('saved-offline')
-    note.hidden = navigator.onLine
-    if (!navigator.onLine) {
+    const kind = info.trip ? 'trip' : 'route'
+    note.hidden = navigator.onLine && paired()
+    if (!paired()) {
       document.querySelector('.plan-a').prepend($('saved'))
-      note.textContent = 'You are offline. Your saved ' + (info.trip ? 'trip' : 'route') + ' works; a new route needs a connection.'
+      note.textContent = 'No service is connected. Your saved ' + kind + ' works; a new route needs a service.'
+    } else if (!navigator.onLine) {
+      document.querySelector('.plan-a').prepend($('saved'))
+      note.textContent = 'You are offline. Your saved ' + kind + ' works; a new route needs a connection.'
     } else document.querySelector('.plan-b').insertBefore($('saved'), $('status').nextSibling)
+    // A saved route settles the first-run card in the footer for good.
+    if (!paired()) rememberCardMoved()
   }
+  syncService()
   return saved
 }
 
@@ -2027,7 +2093,341 @@ addEventListener('resize', () => {
   }, 120)
 })
 
+// ---------- Your service ----------
+const cardMovedKey = 'navigation-service-card-moved'
+const cardMoved = () => {
+  try {
+    return localStorage.getItem(cardMovedKey) === '1'
+  } catch {
+    return false
+  }
+}
+/** The card never comes back to the top once it has gone to the footer. */
+function rememberCardMoved() {
+  try {
+    localStorage.setItem(cardMovedKey, '1')
+  } catch {
+    // Without storage the card simply stays where it is for this visit.
+  }
+  syncService()
+}
+const svcStatus = (text) => ($('service-status').textContent = text)
+let opener = null
+
+/** Everything that depends on whether this browser is paired. */
+function syncService() {
+  const on = paired()
+  document.body.dataset.service = on ? 'on' : 'off'
+  document.body.dataset.traffic = has('trafficWales') || has('trafficScotland') ? 'on' : 'off'
+  document.body.dataset.walks = on ? 'on' : 'off'
+  for (const el of document.querySelectorAll('.svc')) el.textContent = on ? service.host : 'your service'
+  $('privacy-line').textContent = on
+    ? 'Routes and other online features come from your service, ' + service.host + ', only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking.'
+    : 'This browser is not paired with ' + service.host + ' yet. Until it is, nothing is sent to it except loading this page. No account, ads, analytics or tracking.'
+  $('open-service').setAttribute('aria-label', on ? 'Your service, ' + service.host : 'Your service, not connected')
+  const card = $('service-card')
+  // A key the service refused asks to pair again, in the footer.
+  const refused = on && refusal.on
+  card.hidden = on && !refused
+  if (refused) {
+    $('service-card-title').textContent = 'Pair again with your service'
+    $('card-lead').textContent = service.host + " did not accept this device's key. If the key was changed, open the new pairing link."
+    $('card-rest').textContent = ''
+    $('card-connect').textContent = 'Pair again'
+    $('card-later').hidden = true
+    $('card-foot').append(card)
+  } else if (!on) {
+    $('service-card-title').textContent = 'Pair this browser'
+    $('card-connect').textContent = 'Pair this browser'
+    // First run, with nothing saved and the card not yet moved: it heads the plan. Otherwise it sits in the footer.
+    const top = !cardMoved() && !state.saved
+    $(top ? 'card-top' : 'card-foot').append(card)
+    $('card-later').hidden = !top
+    // Short screens keep only the first sentence, so the destination field stays in view.
+    $('card-lead').textContent = 'Routes and other online features come from ' + service.host + ', the service that serves this page, once this browser is paired with it.'
+    $('card-rest').textContent = ' Search, the map and saved routes work without it.'
+  }
+  if (!$('service').hidden) renderService()
+}
+
+/** Nothing is sent and nothing is asked: the card moves under the status and says what to do. */
+function noService() {
+  status('Finding routes needs this browser to be paired with ' + service.host + '. Pair it below.')
+  rememberCardMoved()
+}
+
+function svgIcon(path) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const d = document.createElementNS(ns, 'path')
+  d.setAttribute('d', path)
+  svg.append(d)
+  return svg
+}
+
+/** Draw the screen from what is stored: not paired, or the facts and features of the pairing. */
+function renderService() {
+  const record = readPairing()
+  $('service-intro').textContent = record ? '' : 'This browser is not paired with ' + service.host + ' yet. Paste the pairing link or the key to find routes here.'
+  // A refused key brings the Connect section back, so the new link can be pasted.
+  $('svc-none').hidden = !!record && !refusal.on
+  $('svc-yes').hidden = !record
+  $('svc-nolink').textContent = 'No pairing link? Whoever runs ' + service.host + " can make one with the setup's pair step."
+  if (!record) return
+  const info = record.info
+  const facts = [['Address', service.href]]
+  if (info?.name) facts.push(['Name', info.name])
+  facts.push(['Key', 'Ending ' + record.key.slice(-4)])
+  if (record.checked) facts.push(['Checked', checkedAt(record.checked)])
+  $('svc-facts').replaceChildren(...facts.flatMap(([label, value]) => [element('dt', { textContent: label }), element('dd', { textContent: value })]))
+  const rows = info ? featureRows(info) : []
+  $('svc-features').replaceChildren(
+    ...(info
+      ? rows.map((row) => {
+          const item = element(
+            'li',
+            { className: row.offered ? 'on' : 'off' },
+            svgIcon(row.offered ? 'M5 12.5L10 17.5L19 7' : 'M6 12L18 12'),
+            element('span', {}, row.name, element('span', { className: 'sr-only', textContent: row.offered ? ', offered' : ', not offered by this service' })),
+            row.detail ? element('span', { className: 'detail', textContent: row.detail }) : null,
+          )
+          return item
+        })
+      : [element('li', { className: 'hint', textContent: 'Use Test connection to see what this service offers.' })]),
+  )
+  $('svc-sees').textContent =
+    'Whoever runs ' + service.host + ' sees the start and end of each route you find, your IP address and when you asked. Every device paired with this service uses the same key.'
+  const credits = [...(info?.credits ?? []), ...(info?.version ? ['Service software ' + info.version] : [])]
+  $('svc-credits').hidden = !credits.length
+  $('svc-credit-list').replaceChildren(...credits.map((line) => element('li', { textContent: line })))
+}
+
+function openService({ from, paste = false } = {}) {
+  opener = from ?? null
+  show('service')
+  renderService()
+  svcStatus('')
+  if (paste && !paired()) $('paste').focus()
+  else $('service-title').focus()
+}
+function closeService() {
+  show('plan')
+  ;(opener?.getClientRects().length ? opener : $('open-service')).focus()
+}
+$('open-service').addEventListener('click', (e) => openService({ from: e.currentTarget }))
+$('card-connect').addEventListener('click', (e) => openService({ from: e.currentTarget, paste: true }))
+$('card-later').addEventListener('click', rememberCardMoved)
+$('service-back').addEventListener('click', closeService)
+
+/** Whether a pairing link names this page's own service: a link can never move the key to another host. */
+const ownService = (address) => new URL(address).href === service.href
+const clipboardWords = "The clipboard has no pairing link. Copy it from your service's setup."
+
+/** The key is held in memory only until the consent closes. */
+async function connectWith(key) {
+  const replaces = paired()
+  if (!(await ask('connect', replaces))) {
+    $('key').value = ''
+    return svcStatus('Not connected. Nothing was sent.')
+  }
+  const buttons = [$('paste'), $('key-connect')]
+  const slow = setTimeout(() => svcStatus('Connecting to ' + service.host + '…'), 300)
+  for (const b of buttons) b.disabled = true
+  try {
+    const bytes = await request(new URL('info.json', service), { limit: 16 * 1024, timeout: 15000, key })
+    const info = readInfo(bytes, service.host)
+    writePairing({ key, info, checked: Date.now() })
+    refusal.on = false
+    dropServiceData()
+    $('key').value = ''
+    clearTimeout(slow)
+    svcStatus('Connected to ' + service.host + '.')
+    syncService()
+    refreshSaved()
+    showListState()
+    $('service-title').focus()
+  } catch (e) {
+    clearTimeout(slow)
+    svcStatus(e.service || e.kind ? e.message : e.message || 'Not connected.')
+    if (e.kind === 'key') $('key').value = ''
+  } finally {
+    for (const b of buttons) b.disabled = false
+  }
+}
+
+/** Read pasted or typed text as a pairing link or key, then ask before anything is sent. */
+function receive(text, { typed = false } = {}) {
+  const value = text.trim()
+  const looksLinked = /^(https?|evenway):/i.test(value) || /^[A-Za-z0-9_=-]{32,}$/.test(value)
+  if (!value || (!typed && !looksLinked)) return svcStatus(clipboardWords)
+  let parsed
+  try {
+    parsed = core.pairing(value, ['localhost', '127.0.0.1'].includes(location.hostname))
+  } catch (e) {
+    return typed ? keyError(e.message) : svcStatus(e.message)
+  }
+  if (parsed.service && !ownService(parsed.service)) {
+    const words = 'This link is for another service. To use it, open its address.'
+    return typed ? keyError(words) : svcStatus(words)
+  }
+  keyError('')
+  return connectWith(parsed.key)
+}
+function keyError(text) {
+  $('key-error').textContent = text
+  $('key-error').hidden = !text
+  if (text) $('key').setAttribute('aria-invalid', 'true')
+  else $('key').removeAttribute('aria-invalid')
+  if (text) svcStatus('')
+}
+
+function openKeyForm() {
+  $('key-form').hidden = false
+  $('key-toggle').setAttribute('aria-expanded', 'true')
+}
+$('key-toggle').addEventListener('click', () => {
+  if ($('key-form').hidden) {
+    openKeyForm()
+    $('key').focus()
+  } else {
+    $('key-form').hidden = true
+    $('key-toggle').setAttribute('aria-expanded', 'false')
+  }
+})
+$('key-show').addEventListener('click', () => {
+  const show = $('key').type === 'password'
+  $('key').type = show ? 'text' : 'password'
+  $('key-show').setAttribute('aria-pressed', String(show))
+})
+$('key').addEventListener('input', () => keyError(''))
+$('key').addEventListener('focus', () => $('key').scrollIntoView({ block: 'nearest' }))
+$('paste').addEventListener('click', async () => {
+  svcStatus('')
+  let text
+  try {
+    text = await navigator.clipboard.readText()
+  } catch {
+    openKeyForm()
+    $('key').focus()
+    return svcStatus('Paste the pairing link or key into the field.')
+  }
+  receive(text)
+})
+$('key-form').addEventListener('submit', (event) => {
+  event.preventDefault()
+  const text = $('key').value.trim()
+  if (!text || (!/^(https?|evenway):/i.test(text) && !isKey(text))) return keyError('This key is not complete. Paste it again, or open the pairing link.')
+  receive(text, { typed: true })
+})
+
+$('svc-test').addEventListener('click', async () => {
+  const record = readPairing()
+  if (!record) return
+  svcStatus('Checking ' + service.host + '…')
+  $('svc-test').disabled = true
+  try {
+    const bytes = await request(new URL('info.json', service), { limit: 16 * 1024, timeout: 15000 })
+    const info = readInfo(bytes, service.host)
+    const at = Date.now()
+    writePairing({ key: record.key, info, checked: at })
+    svcStatus('Connected. Checked at ' + clock(at) + '.')
+    syncService()
+    showListState()
+  } catch (e) {
+    // A failed test changes nothing that is stored.
+    svcStatus(e.message)
+  } finally {
+    $('svc-test').disabled = false
+  }
+})
+
+/** Forget what was answered, downloaded or matched for the service this browser was paired with. */
+function dropServiceData() {
+  state.allowed.clear()
+  if (fullLists.state !== 'idle') {
+    const old = directory
+    directory = null
+    old?.then((d) => d.free()).catch(() => {})
+    Object.assign(fullLists, { state: 'idle', message: '' })
+  }
+  if (state.plan || state.trip) clearTraffic()
+}
+$('svc-forget').addEventListener('click', async () => {
+  if (!(await ask('forgetService'))) return
+  clearPairing()
+  dropServiceData()
+  svcStatus(state.saved ? 'Service forgotten. Your saved ' + (savedInfo(state.saved).trip ? 'trip' : 'route') + ' stays on this device.' : 'Service forgotten.')
+  syncService()
+  await refreshSaved()
+  showListState()
+  $('connect-title').focus()
+})
+
+document.addEventListener('service-refusal', syncService)
+
+// ---------- Pairing links opened in this page ----------
+const touch = () => matchMedia('(any-pointer: coarse)').matches
+let pairKey = null
+/** The link that hands a key to the app: the package is named on Android, so no other app can take it. */
+function handoff(key) {
+  const base = encodeURIComponent(service.href)
+  if (/Android/i.test(navigator.userAgent)) {
+    const pkg = document.querySelector('meta[name="navigation-android-package"]')?.content ?? ''
+    return 'intent://pair#Intent;scheme=evenway;package=' + pkg + ';S.service=' + base + ';S.key=' + key + ';end'
+  }
+  return 'evenway://pair#service=' + base + '&key=' + key
+}
+function leavePair() {
+  pairKey = null
+  $('open-app').setAttribute('href', '#')
+  $('pair-status').textContent = ''
+}
+function handleIncoming() {
+  const text = incoming()
+  if (!text || !$('guide').hidden) return
+  dropIncoming()
+  let link
+  try {
+    link = core.pairing(location.origin + '/#' + text, ['localhost', '127.0.0.1'].includes(location.hostname))
+  } catch {
+    return status('This pairing link is not complete. Ask whoever runs the service for a new one.')
+  }
+  if (link.service && !ownService(link.service)) return status('This link is for another service. To use it, open its address.')
+  if (!touch()) {
+    openService()
+    return connectWith(link.key)
+  }
+  pairKey = link.key
+  $('pair-title').textContent = 'Connect to ' + service.host
+  $('pair-body').textContent = 'This link pairs a device with the service at ' + service.host + '. Whoever runs it sees the routes you find.'
+  $('open-app').setAttribute('href', handoff(link.key))
+  show('pair')
+  $('pair-title').focus()
+}
+$('open-app').addEventListener('click', () => {
+  $('pair-status').textContent = 'Opening the app. If nothing happens, install the app, or use this browser.'
+})
+$('pair-browser').addEventListener('click', () => {
+  const key = pairKey
+  leavePair()
+  openService()
+  connectWith(key)
+})
+$('pair-later').addEventListener('click', () => {
+  leavePair()
+  show('plan')
+  $('open-service').focus()
+})
+window.addEventListener('hashchange', () => {
+  takeFragment()
+  handleIncoming()
+})
+
 show('plan')
+syncService()
 drawHome()
 refreshSaved()
 document.body.dataset.ready = 'true'
+handleIncoming()

@@ -156,6 +156,8 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
       }
     },
     postcodeArea: (query) => take(call(x.nav_postcode_area, [query])),
+    /** Read a pairing link, hand-off link or bare key into { service, key }; `loopback` lets http through for 127.0.0.1 and localhost (check builds). */
+    pairing: (text, loopback = false) => take(call((p, l) => x.nav_pairing(p, l, loopback ? 1 : 0), [text])),
     postcodeMatch: (pack, query) => take(call(x.nav_postcode_match, [pack, query])),
   }
 }

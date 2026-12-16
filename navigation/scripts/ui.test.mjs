@@ -4,6 +4,9 @@ import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from '../web/g
 import { across, fitIsles, nearWords, projection, usableAcross } from '../web/picker.js'
 import { canReverse, describeTrip, finishIn, moveStop, reverseTrip, sentCount, startLabel, stayLabel, stayOptions, stopProblem, stoppedStatus, timeLinePrefix, tripStatus } from '../web/stops.js'
 import { loadCore } from '../web/core.js'
+import { canPair, clearPairing, consentKey, failureText, incoming, dropIncoming, isKey, readPairing, statusKind, takeFragment, writePairing } from '../web/service.js'
+import { pairingLink } from '../../server/own/lib.mjs'
+import { fixtureKey, rotatedKey } from './service-fixtures.mjs'
 import { bayStops } from './fixtures.mjs'
 import { readFileSync } from 'node:fs'
 
@@ -209,3 +212,82 @@ assert.deepEqual(at(0, 'road').slice(0, 2), [undefined, undefined])
 assert.equal(stoppedStatus({ part: 1, parts: 3 }, false), 'Guidance stopped on leg 2 of 3. Location is off.')
 assert.equal(stoppedStatus({ part: 0, parts: 3 }, true), 'Guidance stopped at stop 1 of 2. Location is off.')
 console.log('Trip words and time line prefixes for trips passed')
+
+// The service store, consent key and error classes, with example.org values and no network.
+{
+  const memory = () => {
+    const map = new Map()
+    return { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) }
+  }
+  const storage = memory()
+  assert.equal(isKey(fixtureKey), true)
+  assert.equal(isKey(rotatedKey), true)
+  assert.equal(isKey(fixtureKey.slice(0, 42)), false)
+  assert.equal(isKey(fixtureKey + '='), false)
+  assert.equal(readPairing(storage), null, 'Nothing is paired at first')
+  assert.throws(() => writePairing({ key: 'short' }, storage), /This key is not complete/)
+  writePairing({ key: fixtureKey }, storage)
+  assert.equal(readPairing(storage).key, fixtureKey)
+  clearPairing(storage)
+  assert.equal(readPairing(storage), null, 'Unpairing removes the entry')
+  storage.setItem('navigation-service-v1', '{"key":"nope"}')
+  assert.equal(readPairing(storage), null, 'A damaged entry is not a pairing')
+
+  // Check 3 (web): a page served over plain http on another host refuses to pair.
+  assert.equal(canPair(new URL('https://nav.example.org/')), true)
+  assert.equal(canPair(new URL('http://nav.example.org/')), false)
+  assert.equal(canPair(new URL('http://127.0.0.1:5464/')), true)
+  assert.equal(canPair(new URL('http://localhost/')), true)
+
+  // Check 7 (web): consent is remembered for a host and a kind.
+  assert.notEqual(consentKey('nav.example.org', 'route'), consentKey('other.example.org', 'route'))
+  assert.notEqual(consentKey('nav.example.org', 'route'), consentKey('nav.example.org', 'stops'))
+  assert.notEqual(consentKey('nav.example.org', 'postcode', 'CF'), consentKey('nav.example.org', 'postcode', 'NP'))
+
+  // Check 8: each class says its own words.
+  const host = 'nav.example.org'
+  const address = 'https://nav.example.org/rendezvous/'
+  const words = {
+    key: [statusKind(401), 'nav.example.org did not accept this key. If the key was changed, open the new pairing link.'],
+    key403: [statusKind(403), 'nav.example.org did not accept this key. If the key was changed, open the new pairing link.'],
+    notFound: [statusKind(404, true), 'No service answers at https://nav.example.org/rendezvous/. Check the address, including the part after the name, such as /rendezvous/.'],
+    busy: [statusKind(429), 'nav.example.org is busy. Try again in a minute.'],
+    server: [statusKind(500), 'nav.example.org had a problem (500). Try again later.'],
+    unreachable: ['unreachable', 'nav.example.org cannot be reached. Check your connection, and that the service is running.'],
+    timeout: ['timeout', 'nav.example.org did not answer in time. Try again in a minute.'],
+  }
+  for (const [name, [kind, text]] of Object.entries(words)) {
+    const said = failureText(kind, { host, status: name === 'server' ? 500 : undefined, address })
+    assert.equal(said, text, name)
+    assert.doesNotMatch(said, /Service unavailable \(/)
+  }
+  assert.equal(statusKind(404), 'refused', 'Another path answering 404 is not a wrong address')
+  assert.equal(statusKind(400), 'refused')
+  assert.equal(failureText('refused', { host, status: 400 }), 'nav.example.org refused this request (400).')
+  console.log('Service store, https-only pages, consent key and error classes passed')
+}
+
+// The link the server bundle prints is read by the core as it is, for the default path, a custom path and a port.
+for (const [options, service] of [
+  [{ domain: 'nav.example.org', key: fixtureKey.padEnd(43, '0') }, 'https://nav.example.org/rendezvous/'],
+  [{ domain: 'nav.example.org', key: rotatedKey.padEnd(43, '1'), path: '/a/b/' }, 'https://nav.example.org/a/b/'],
+  [{ domain: 'https://nav.example.org/', key: fixtureKey.padEnd(43, '0'), port: 8443 }, 'https://nav.example.org:8443/rendezvous/'],
+]) {
+  const link = pairingLink(options)
+  const read = core.pairing(link, false)
+  assert.equal(read.key, options.key, 'the key survives the round trip')
+  assert.equal(read.service, service, 'the service survives the round trip')
+}
+// The fragment is taken out of the address bar and the history entry at once, and held for the page.
+{
+  const key = fixtureKey.padEnd(43, '0')
+  const calls = []
+  const where = { hash: '#pair=' + key + '&service=%2Frendezvous%2F', pathname: '/', search: '' }
+  takeFragment(where, { replaceState: (...args) => calls.push(args) })
+  assert.deepEqual(calls, [[null, '', '/']], 'the history entry is replaced without the fragment')
+  assert.equal(incoming(), 'pair=' + key + '&service=%2Frendezvous%2F')
+  dropIncoming()
+  assert.equal(incoming(), null)
+  takeFragment({ hash: '#other', pathname: '/', search: '' }, { replaceState: () => assert.fail('an unrelated fragment is left alone') })
+}
+console.log('The bundle\'s pairing link reads in the core, and a fragment is taken out of the address bar and history')

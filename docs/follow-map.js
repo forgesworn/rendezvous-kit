@@ -20,7 +20,7 @@ export async function chooseMap(choices, { replacement, following, legs, signal 
       'Request ' +
       amount(selected) +
       (plan.full ? ' in batches' : '') +
-      ' from dl.forgesworn.dev on Hetzner. Your IP and tile addresses can reveal ' +
+      ' from {service}. Your IP and tile addresses can reveal ' +
       (replacement ? 'the replacement route and where you rerouted. ' : stages + '. ') +
       'Up to 24 MiB unpacked. No tile requests as you move. ' +
       (replacement

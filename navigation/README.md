@@ -67,15 +67,17 @@ node navigation/scripts/mutate.mjs                               # damaged and h
 node navigation/scripts/native.mjs                               # C, JVM, Swift, Android and iOS bindings (see native/README.md)
 PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node navigation/scripts/e2e.mjs   # NAV_BROWSER=firefox or webkit for the other engines
 node navigation/scripts/serve.mjs                                 # http://127.0.0.1:8080/ with service paths disabled
-node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to the ForgeSworn service
+node navigation/scripts/serve.mjs --live                          # forward /rendezvous/ to your own service (see below)
 node navigation/scripts/build.mjs                                 # assemble navigation/dist for hosting
 ```
 
-`serve.mjs --live` forwards your requests through the local server to the ForgeSworn service, which then sees your IP address and the points you send.
+`serve.mjs --live` forwards your requests through the local server to your own service, named by `--service URL` or by `navigation/local/service.json`. That service sees your IP address and the points you send. The browser's own key goes with each request, so pair the browser with the service first.
+
+The file `navigation/local/service.json` is untracked (`{ "address": "https://nav.example.org/rendezvous/", "key": "..." }`). Test builds read it once: `node navigation/scripts/android-app.mjs` with the file present, or with `--service URL` and the key from the file, seeds that service on the first launch. With neither, the build is public and carries no service: the person connects one inside the app. Public and test builds speak HTTPS only; plain http to 127.0.0.1 or localhost is allowed in the check build alone, for the harnesses.
 
 ## Self-hosting
 
-The app expects a service with the planner's public paths: `api/route` (a Valhalla gateway such as `server/planner.mjs`), `traffic/wales-v1.json`, `traffic/scotland-v1.json` (from `server/scotland.py`) and `postal/<AREA>.json.gz`. Set the base in `web/index.html`:
+The app has no default service. A person pairs it with their own, from a pairing link or an address and a key, and every request carries that key as `Authorization: Bearer <key>`. The app expects a service with these paths under its base, all behind the key: `info.json`, `api/route` (a Valhalla gateway such as `server/planner.mjs`), `traffic/wales-v1.json`, `traffic/scotland-v1.json` (from `server/scotland.py`) and `postal/<AREA>.json.gz`. Set the base in `web/index.html`:
 
 ```html
 <meta name="navigation-service" content="/rendezvous/" />

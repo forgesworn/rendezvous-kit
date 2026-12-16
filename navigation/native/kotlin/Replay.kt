@@ -62,6 +62,7 @@ fun main(args: Array<String>) {
             "directory_search" -> expect(line, handle<NavCore.Directory>(f[1]).search(f[2]), f[3])
             "plan_free", "trip_free", "guide_free", "towns_free", "directory_free" -> open.remove(f[1])!!.close()
             "postcode_area" -> expect(line, NavCore.postcodeArea(f[1]), f[2])
+            "pairing" -> expect(line, NavCore.pairing(f[2], f[1] == "1"), f[3])
             "postcode_match" -> expect(line, NavCore.postcodeMatch(f[1], f[2]), f[3])
             else -> error("line $line: unknown operation ${f[0]}")
         }

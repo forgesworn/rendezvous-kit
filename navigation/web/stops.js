@@ -67,6 +67,7 @@ export function tripStatus(kind, { leg, legs, sent, host, reason = '' }) {
   if (kind === 'cancelled') return 'Cancelled. ' + sentCount(sent, legs) + '; the rest were not.'
   if (kind === 'noRoute') return 'No route for leg ' + leg + ' of ' + legs + ': ' + sentence(reason) + ' ' + count
   if (kind === 'unusable') return 'No usable route for leg ' + leg + ' of ' + legs + '. One of its points is too far from a road. ' + count
+  if (kind === 'service') return 'Leg ' + leg + ' of ' + legs + ': ' + sentence(reason) + ' ' + count
   if (kind === 'lost') return 'Leg ' + leg + ' of ' + legs + ' could not reach ' + host + '. ' + count
   if (kind === 'offline') return 'You are offline. Finding a route needs a connection. ' + count
   throw Error('No such status')

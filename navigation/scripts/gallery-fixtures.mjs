@@ -3,6 +3,7 @@
 // every state by giving these to the core, never by setting text on a view.
 import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
+import { everything, info as serviceInfo, longName, partial } from './service-fixtures.mjs'
 
 const along = (path, from, to, step = 30) => {
   const track = prepareTrack(path)
@@ -94,6 +95,16 @@ export function galleryFixtures() {
     // answers, with the walks checked on leg 1; stays are [20, 0]; `errors` answer a leg that cannot be planned.
     // `traffic` is the two shared files for that trip: works on leg 1's first option only and an incident on leg 3.
     stops: { ...bayStops(), stays: [20, 0], errors: routerErrors, traffic: { now, wales: bayStopsBulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) } },
+    // What a service says about itself, for the Your service states: every feature, Wales only, a stale Welsh file and a long name.
+    // The gallery holds the service at nav.example.org in memory; nothing is requested.
+    service: {
+      now,
+      full: serviceInfo({ features: everything, now }),
+      partial: serviceInfo({ features: partial, now }),
+      none: serviceInfo({ features: {}, now }),
+      stale: serviceInfo({ features: partial, now, wales: now - 3 * 3_600_000 }),
+      long: serviceInfo({ name: longName, features: everything, now }),
+    },
     metres,
   }
 }

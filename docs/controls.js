@@ -175,7 +175,7 @@ export function placeField(field, results, status, { select, hint, change, near,
               if (
                 !(await permission(
                   'Load house numbers?',
-                  'dl.forgesworn.dev on Hetzner receives your IP and a request for the same 20.9 MB file for all of Britain and Ireland. Your search stays on this device. This browser will keep the file if space allows. Remove it in Maps & offline.',
+                  '{Service} receives your IP and a request for the same 20.9 MB file for all of Britain and Ireland. Your search stays on this device. This browser will keep the file if space allows. Remove it in Maps & offline.',
                 ))
               )
                 return
@@ -321,9 +321,7 @@ export function placeField(field, results, status, { select, hint, change, near,
           ' will receive “' +
           q +
           '” and your IP. Use a public landmark to keep your address private.'
-        : 'ForgeSworn on Hetzner (' +
-          new URL(home).host +
-          ') receives only the postcode area ' +
+        : '{Service} receives only the postcode area ' +
           area +
           ' and your IP. The full postcode is matched on this device.'
       if (

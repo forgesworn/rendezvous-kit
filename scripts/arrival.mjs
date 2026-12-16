@@ -1,8 +1,8 @@
 // Simulated positions on a synthetic three-leg trip. No routing or map service.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const preview = process.env.SITE_URL ? null : await startPreview()
+const preview = await startPreview()
 const site = process.env.SITE_URL ?? preview.site
 let browser
 try {
@@ -30,7 +30,7 @@ try {
       const url = r.request().url()
       if (
         url.startsWith('blob:') ||
-        (url.startsWith(site) &&
+        ((url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) &&
           !url.includes('?') &&
           !/\/(tiles|api|postal)\//.test(url) &&
           r.request().method() === 'GET')
@@ -87,6 +87,7 @@ try {
         name + ' layout at ' + width,
       )
     }
+    await pair(page)
     await page.goto(site + '#route')
     await page.locator('#solo').waitFor()
     page.setDefaultTimeout(15000)

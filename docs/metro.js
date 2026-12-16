@@ -1,8 +1,9 @@
+import { workerAccess } from './own.js'
 /** Offer the local timetable around Greater Manchester. Proximity to a served stop is checked on device. */
 export const regional = ({ lat, lon }) => lat >= 53.3 && lat <= 53.7 && lon >= -2.76 && lon <= -1.94
 
 export const timetableNotice =
-  'dl.forgesworn.dev sees your IP when downloading the Greater Manchester timetable (about 4 MB). The timetable search runs on this device. Neither regional download sends stops, pins or meeting times. Scheduled buses and Metrolink only.'
+  '{Service} sees your IP when downloading the Greater Manchester timetable (about 4 MB). The timetable search runs on this device. Neither regional download sends stops, pins or meeting times. Scheduled buses and Metrolink only.'
 
 /** Explain any gaps between the walking network and actual pins or stops. */
 export function walkNotice(plan) {
@@ -67,6 +68,6 @@ export function planTransit(a, b, options, signal) {
     tasks.set(id, { finish })
     signal?.addEventListener('abort', cancel, { once: true })
     const pin = ({ lat, lon }) => ({ lat, lon })
-    worker.postMessage({ id, from: pin(a), to: pin(b), options })
+    worker.postMessage({ id, from: pin(a), to: pin(b), options, service: workerAccess() })
   })
 }

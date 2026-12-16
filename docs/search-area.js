@@ -90,7 +90,7 @@ function report(message) {
   $('area-status').textContent = message
 }
 
-/** Ask before requesting one fixed area from ForgeSworn, regardless of the page host. */
+/** Ask before requesting one fixed area from your service, regardless of the page host. */
 export async function chooseRegion(region, permission, progress) {
   const { id, label, size } = region
   if (download) throw Error('A search area is already downloading.')
@@ -99,7 +99,7 @@ export async function chooseRegion(region, permission, progress) {
     'Save ' + label + '?',
     'Download ' +
       size +
-      ' of streets, house numbers and places. dl.forgesworn.dev on Hetzner sees your IP and this broad area (' +
+      ' of streets, house numbers and places. {service} sees your IP and this broad area (' +
       bounds(id) +
       '). Your search text stays on this device. If storage allows, this replaces the previous search area in this browser. Remove it in Maps & offline.',
   )

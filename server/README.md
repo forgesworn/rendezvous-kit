@@ -1,6 +1,6 @@
 # Hosting the planner
 
-The first-party deployment keeps the application, map tiles, postcode packs, map extraction and routing on one HTTPS origin. No planning request requires an upstream map or geocoding service. Data imports are separate maintenance operations. Town search, examples, estimates, invitations and local archives still work without this server.
+A planner deployment keeps the application, map tiles, postcode packs, map extraction and routing on one HTTPS origin, the origin of a service you run. The planner contacts no service run by its makers. The [own-service bundle](./own) does this with a key on every data path, and its [guide](../navigation/docs/own-service.md) is the way to set one up. The notes below describe the data and the build steps, and the loopback layout that [`routes.caddy`](./routes.caddy) shows is the older, keyless one. No planning request requires an upstream map or geocoding service. Data imports are separate maintenance operations. Town search, examples, estimates, invitations and local archives still work without this server.
 
 ## Data
 
@@ -109,7 +109,7 @@ Deploy only `build/areas/*.bin.gz` to `search/20261214/areas/`. The unchanged na
 
 ## Services
 
-The example systemd units expect Node 22 or later and go-pmtiles. Configure the working directory, archive, public map URL and approved Pages origin for your host. Copy `map.json` next to `site/` and `postal/`. Import `routes.caddy` inside the HTTPS site's route before any catch-all handler. Disable access logging for the site and upstream services. Validate Caddy before reloading it. Keep loopback ports 18570 to 18572 private. Configure the matching URLs in the planner and regenerate the offline manifest after edits.
+The example systemd units expect Node 22 or later and go-pmtiles. Configure the working directory, archive, public map URL and approved Pages origin for your host. Copy `map.json` next to `site/` and `postal/`, with its tiles address set to your own host (the own-service bundle writes it with `node evenway.mjs tiles`). Import `routes.caddy` inside the HTTPS site's route before any catch-all handler. Disable access logging for the site and upstream services. Validate Caddy before reloading it. Keep loopback ports 18570 to 18572 private. Configure the matching URLs in the planner and regenerate the offline manifest after edits.
 
 The gateway favours land routes for walking, cycling and driving because the graph lacks ferry timetables. It applies the same preference to travel areas, matrices and directions. A ferry can still be returned where necessary.
 
@@ -149,7 +149,7 @@ For an `auto` route the optional `bypass` field accepts a single object with `la
 
 Run `npm run check:map` for data, contract and geometry tests. With Playwright available, `node scripts/check-live.mjs` exercises postcode lookup and a Soho to Bloomsbury walking plan. Set `SITE_URL=https://forgesworn.github.io/rendezvous-kit/` to check cross-origin requests too. The gateway requests written instructions as well as geometry. Check that each traveller has real directions and that selecting a turn highlights the corresponding path. Confirm that only the application origin and the configured ForgeSworn host receive requests. Run `node scripts/inspect.mjs` with the same environment to exercise offline installation and deletion.
 
-Run `node scripts/check-guidance.mjs --alternatives` separately to check all returned paths on six public landmark pairs. This spends 54 units on the ForgeSworn router. The replay stays on the device. It samples once per second, with one clean pass and ten deterministic passes each at 5 and 10 metres of simulated error. Compare the number of paths first, as graph updates can change the set. Look for unseen steps, repeated turn prompts and journeys without a confirmed road endpoint after five stationary samples. Use `node scripts/check-guidance.mjs --extended` for the same routes and 60 extra trials per error level with no extra requests. Both runs count a return to a previously announced step as a repeat. Normal distance reminders within a step do not count. These simulations cannot establish real arrival at a venue.
+Run `node scripts/check-guidance.mjs --alternatives` separately to check all returned paths on six public landmark pairs. Set `SERVICE_URL` and `SERVICE_KEY` for your own service. This spends 54 units on its router. The replay stays on the device. It samples once per second, with one clean pass and ten deterministic passes each at 5 and 10 metres of simulated error. Compare the number of paths first, as graph updates can change the set. Look for unseen steps, repeated turn prompts and journeys without a confirmed road endpoint after five stationary samples. Use `node scripts/check-guidance.mjs --extended` for the same routes and 60 extra trials per error level with no extra requests. Both runs count a return to a previously announced step as a repeat. Normal distance reminders within a step do not count. These simulations cannot establish real arrival at a venue.
 
 Run `node scripts/check-entrances.mjs` in a separate minute. It uses up to 54 routing units. On the same six landmark pairs, compare the original pins, the default selection and an explicit choice of the first listed entrance wherever available. Each row reports routes with any gap over 15 m, individual endpoints over that threshold, and mean and maximum straight-line gaps. Unchanged choices reuse the same response. A smaller gap only measures proximity to the requested point.
 
@@ -162,3 +162,7 @@ When updating the map or graph, retain the previous verified copy until the brow
 ## Measuring name retrieval
 
 Run `node scripts/measure-names.mjs` offline. It searches once for each alternate name in the full directory using a 25 km radius around the source point rounded to 0.1° on both axes. The first and top six counts require the original row, even for names shared by different places. The exact label count only checks the folded spelling. These results describe retrieval from the current data. They cannot measure how many places are missing or how people search. Timings include ranking in Node and exclude downloads, unpacking and browser rendering.
+
+## Own service bundle
+
+`own/` packages the gateway, limits and importers above for a private person's own service: Docker Compose first, a systemd script as the fallback, one key enforced by Caddy on every path. See `own/compose.yaml` and the guide at `navigation/docs/own-service.md`. Test it with `npm run check:own-service`.

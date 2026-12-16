@@ -1,6 +1,6 @@
 // Exercise the same local search for solo and group journeys.
 // Intercept the fixed datasets with synthetic addresses.
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { buildStreets } from './build-streets.mjs'
@@ -17,7 +17,7 @@ const { streets, numbers } = await buildStreets([
 ])
 const server = await startPreview()
 const site = server.site
-const pack = 'https://dl.forgesworn.dev/rendezvous/search/20261212/numbers.bin.gz'
+const pack = server.site + 'rendezvous/search/20261212/numbers.bin.gz'
 let browser
 try {
   browser = await chromium.launch()
@@ -38,7 +38,7 @@ try {
       const url = r.request().url()
       if (url.startsWith('blob:' + site)) return r.continue()
       if (
-        (!url.startsWith(site) && url !== pack) ||
+        (!(url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) && url !== pack) ||
         url.includes('?') ||
         /Harbour|42B|\/api\/|\/postal\/|\/tiles\//i.test(url) ||
         r.request().method() !== 'GET'
@@ -71,6 +71,7 @@ try {
     if (width === 320) {
       await page.addInitScript(() => Object.defineProperty(window, 'caches', { value: undefined }))
     }
+    await pair(page)
     await page.goto(site + '#route')
     await el('from').fill('Unknownthing')
     await el('solo-status')
@@ -165,6 +166,7 @@ try {
         for (const key of await caches.keys())
           if (key.startsWith('rendezvous-numbers:')) await caches.delete(key)
       })
+    await pair(page)
     await page.goto(site + '#route')
     await page.reload()
     await el('from').fill('42b Harbour St, London')

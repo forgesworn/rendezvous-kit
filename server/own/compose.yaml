@@ -1,0 +1,165 @@
+# Evenway: your own service. Run `node evenway.mjs setup` first; it writes
+# .env and the data folder this file expects.
+#
+# No telemetry, and nothing is sent to the makers. Outbound contacts, all made by
+# you or on your behalf and none run by the makers:
+#   - the certificate authority (Let's Encrypt by default), from `caddy`, to get
+#     and renew the certificate;
+#   - the image registries (Docker Hub, GitHub Container Registry), when you pull
+#     images;
+#   - GitHub, when you clone or update this bundle;
+#   - Geofabrik, from build-graph.sh, for the map extract;
+#   - from the `feeds` service, only the sources of the features you chose:
+#     GeoNames (postcodes), Traffic Wales, the Scottish Road Works Register and
+#     Transport for Greater Manchester (the timetable).
+# The gateway, router, tiles and info services sit on an internal network with
+# no route to the internet.
+#
+# LOGS: nothing here writes an access log, but Docker keeps what each container
+# prints. Caddy's own start-up, certificate and error messages go to Docker's
+# logs, and the limits below bound them (3 files of 1 MB). Check them with
+# `docker compose logs caddy` and clear them by recreating the container.
+#
+# VALHALLA: the graph must be rebuilt with the same Valhalla version on every
+# upgrade (see versions.env and build-graph.sh). Never change VALHALLA_TAG
+# without rebuilding.
+
+name: evenway
+
+services:
+  caddy:
+    image: caddy:${CADDY_TAG:?run setup first}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      EVENWAY_DOMAIN: ${EVENWAY_DOMAIN:?run setup first}
+      EVENWAY_KEY: ${EVENWAY_KEY:?run setup first}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/tls:/etc/caddy/tls:ro
+      - ./data/site:/data/site:ro
+      - ./data/web:/data/web:ro
+      - ./data/planner:/data/planner:ro
+      - ./data/caddy:/data/caddy
+    networks: [edge, internal]
+    read_only: true
+    tmpfs: [/tmp, /config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [gateway, info]
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
+
+  gateway:
+    image: node:${NODE_TAG:?run setup first}
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "/app/planner.mjs"]
+    environment:
+      LISTEN_HOST: 0.0.0.0
+      VALHALLA_URL: http://valhalla:8002
+      TILES_URL: http://tiles:18570
+    volumes:
+      - ..:/app:ro
+    networks: [internal]
+    user: node
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 650m
+    logging:
+      driver: none
+
+  valhalla:
+    # Pinned. Rebuild the graph with this exact tag on every upgrade.
+    image: ghcr.io/valhalla/valhalla-scripted:${VALHALLA_TAG:?run setup first}
+    restart: unless-stopped
+    environment:
+      # Serve the graph that build-graph.sh made; never rebuild or download here.
+      use_tiles_ignore_pbf: "True"
+      force_rebuild: "False"
+      serve_tiles: "True"
+      build_tar: "True"
+      server_threads: "2"
+    volumes:
+      - ./data/graph:/custom_files
+    networks: [internal]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+  # Only with the map tiles feature (COMPOSE_PROFILES=tiles in .env, written by
+  # setup). Serves data/tiles/islands.pmtiles, which you supply (see the guide).
+  tiles:
+    image: ghcr.io/protomaps/go-pmtiles:${PMTILES_TAG:?run setup first}
+    profiles: [tiles]
+    restart: unless-stopped
+    entrypoint: ["/go-pmtiles"]
+    command: ["serve", "--quiet", "--interface=0.0.0.0", "--port=18570", "--cache-size=48", "/data"]
+    volumes:
+      - ./data/tiles:/data:ro
+    networks: [internal]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 320m
+    logging:
+      driver: none
+
+  info:
+    image: node:${NODE_TAG:?run setup first}
+    restart: unless-stopped
+    command: ["node", "/app/own/infod.mjs"]
+    environment:
+      DATA_DIR: /data
+      SERVICE_VERSION: ${SERVICE_VERSION:-0}
+    volumes:
+      - ..:/app:ro
+      - ./data:/data:ro
+    networks: [internal]
+    user: node
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+  # Optional feeds. Without FEED_WALES, FEED_SCOTLAND and FEED_TIMETABLE it only sleeps.
+  feeds:
+    image: python:${PYTHON_TAG:?run setup first}
+    restart: unless-stopped
+    command: ["sh", "/app/own/feeds.sh"]
+    working_dir: /data/site
+    environment:
+      FEED_WALES: ${FEED_WALES:-0}
+      FEED_SCOTLAND: ${FEED_SCOTLAND:-0}
+      FEED_TIMETABLE: ${FEED_TIMETABLE:-0}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ..:/app:ro
+      - ./data:/data
+    networks: [egress]
+    user: "${EVENWAY_UID:-1000}:${EVENWAY_GID:-1000}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+networks:
+  edge: {}
+  egress: {}
+  internal:
+    internal: true

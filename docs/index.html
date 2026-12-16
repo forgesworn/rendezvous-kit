@@ -38,7 +38,7 @@
       <a class="brand" href="#"><img src="mark.svg" alt="" width="37" height="37" />rendezvous-kit</a>
       <nav>
         <a id="planner-nav" href="#planner">Planner</a><a href="#showcase">Examples</a
-        ><a href="#build">Developers</a>
+        ><a href="#build">Developers</a><a id="service-open" href="#service">Your service</a>
       </nav>
       <a class="outline" href="https://github.com/forgesworn/rendezvous-kit">GitHub ↗</a>
     </header>
@@ -187,6 +187,7 @@
             ><button id="show" aria-pressed="false">Examples</button>
           </div>
         </div>
+        <p id="service-line" role="status" hidden></p>
         <div id="arrival" role="status" hidden></div>
         <div class="desk" id="desk">
           <div class="map-frame">
@@ -524,7 +525,7 @@
             covers the UK.
           </p>
           <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> ·
-          <a href="https://dl.forgesworn.dev/rendezvous/#planner">Open on ForgeSworn</a> ·
+          <a href="#service" id="credit-service">Your service</a> ·
           <a href="https://www.geonames.org/">GeoNames</a>
         </div>
       </section>
@@ -671,7 +672,7 @@
       ><span>© 2026 The Crypto Donkey</span><a href="https://www.npmjs.com/package/rendezvous-kit">npm ↗</a
       ><a href="https://forgesworn.github.io/geohash-kit/">geohash-kit ↗</a
       ><a href="https://github.com/forgesworn/rendezvous-kit/tree/main/map-kit">Map Kit</a
-      ><a href="credits.txt">Credits</a><a href="data.html">Data &amp; privacy</a
+      ><a href="credits.txt">Credits</a><a id="service-footer" href="#service">Your service</a><a href="data.html">Data &amp; privacy</a
       ><a href="https://github.com/forgesworn/rendezvous-kit/security/policy">Contact</a>
     </footer>
     <dialog id="options">
@@ -687,7 +688,7 @@
         <summary id="search-summary">Save a search area</summary>
         <p>
           Search streets, house numbers and places faster on this device. Choose a town to see the
-          size of its region. ForgeSworn sees the broad region only after you agree.
+          size of its region. Your service sees the broad region only after you agree.
         </p>
         <label for="area-query">Town in Britain or Ireland</label>
         <input id="area-query" type="search" autocomplete="off" maxlength="100" placeholder="Find a town" />
@@ -722,37 +723,90 @@
       <details>
         <summary>Download this area</summary>
         <p>
-          Our map server receives the displayed bounds. Coverage includes Great Britain and Ireland. Zoom into
+          Your service receives the displayed bounds. Coverage includes Great Britain and Ireland. Zoom into
           a town before requesting an archive.
         </p>
         <input
           type="url"
           id="extractor"
           aria-label="Map extractor URL"
-          value="https://dl.forgesworn.dev/rendezvous/api/extract"
+          placeholder="Set by Your service"
         /><button id="extract" class="wide">Fetch this area</button>
       </details>
       <details id="providers">
         <summary>Map and routing services</summary>
         <p>
-          ForgeSworn hosts roads, street maps and postcode areas on Hetzner. Local town search and estimates
-          work without them. Change a service here to use your own for this tab.
+          Roads, street maps, postcode areas and timetables come from your service
+          (<a href="#service" id="providers-service">Your service</a>). Local town search and estimates
+          work without it. Change a service here to use another for this tab.
         </p>
         <label for="photon">Optional address lookup · Photon</label
-        ><input type="url" id="photon" placeholder="Leave blank for UK postcode packs" />
+        ><input type="url" id="photon" placeholder="Leave blank for your service's postcode packs" />
         <label for="valhalla">Routing · Valhalla</label
-        ><input type="url" id="valhalla" value="https://dl.forgesworn.dev/rendezvous/api" />
+        ><input type="url" id="valhalla" placeholder="Set by Your service" />
         <label for="overpass">Optional detailed venue source · Overpass</label
-        ><input type="url" id="overpass" placeholder="Leave blank for our venue tiles" />
+        ><input type="url" id="overpass" placeholder="Leave blank for the built-in venue lists" />
         <label for="transit">Timetable · OpenTripPlanner GraphQL</label
         ><input type="url" id="transit" placeholder="Leave blank for Greater Manchester" />
-        <label for="streets">Map · ForgeSworn or custom OpenMapTiles TileJSON</label
-        ><input type="url" id="streets" value="https://dl.forgesworn.dev/rendezvous/map.json" />
+        <label for="streets">Map · your service or custom OpenMapTiles TileJSON</label
+        ><input type="url" id="streets" placeholder="Set by Your service" />
       </details>
       <p>
         External services can see your IP address.
         <a href="data.html" target="_blank">Data &amp; privacy ↗</a>
       </p>
+    </dialog>
+    <dialog id="service" aria-labelledby="service-title">
+      <form method="dialog">
+        <div class="row">
+          <h2 id="service-title">Your service</h2>
+          <button class="close" aria-label="Close your service">×</button>
+        </div>
+      </form>
+      <output id="service-status" role="status"></output>
+      <p id="service-intro"></p>
+      <div id="service-published" hidden>
+        <p>
+          This copy of the planner is published software. It contacts no service of its own, and sends nothing unless you type an address under Maps &amp; offline. Town
+          search, estimates, examples, pins and saved maps work here without one. Roads, postcodes, street
+          tiles and timetables need a service, and the planner runs on your own.
+        </p>
+        <a id="service-guide" target="_blank" rel="noopener noreferrer">Read the setup guide ↗</a>
+      </div>
+      <div id="service-connect" hidden>
+        <button id="service-paste" class="primary wide">Paste pairing link</button>
+        <p>Copy the link from your service's setup, then choose this. Or paste it below.</p>
+        <details id="service-typed">
+          <summary>Enter the address and key</summary>
+          <form id="service-form" autocomplete="off">
+            <label for="service-address">Service address</label>
+            <input id="service-address" type="url" inputmode="url" autocomplete="url" placeholder="https://nav.example.org/rendezvous/" />
+            <label for="service-key">Key</label>
+            <input id="service-key" type="password" autocomplete="off" spellcheck="false" />
+            <label class="check"><input type="checkbox" id="service-show" /> Show key</label>
+            <button class="wide" id="service-go">Connect</button>
+          </form>
+        </details>
+        <h3>No service yet?</h3>
+        <p>
+          Run your own on a computer that is always on, with a web address and HTTPS. Its setup prints a
+          pairing link. A rented server or a domain name costs money. The guide names no company.
+        </p>
+        <a class="guide-link" target="_blank" rel="noopener noreferrer">Read the setup guide ↗</a>
+      </div>
+      <div id="service-ready" hidden>
+        <dl id="service-facts"></dl>
+        <h3>What it offers</h3>
+        <ul id="service-offers"></ul>
+        <div class="links">
+          <button id="service-test">Test connection</button>
+          <button id="service-forget">Forget this service</button>
+        </div>
+        <h3>Who sees your requests</h3>
+        <p id="service-sees"></p>
+        <h3>Credits from this service</h3>
+        <ul id="service-credits"></ul>
+      </div>
     </dialog>
     <dialog id="drive-prefs" aria-labelledby="drive-title">
       <div class="drive-heading">
@@ -763,7 +817,7 @@
         <label><input id="avoid-tolls" type="checkbox" value="tolls" />Avoid tolls</label>
         <label><input id="avoid-motorways" type="checkbox" value="motorways" />Avoid motorways</label>
         <label><input id="avoid-ferries" type="checkbox" value="ferries" />Avoid ferries</label>
-        <p>Only routes clear of the selected features in our map data will appear. Map data can be incomplete.</p>
+        <p>Only routes clear of the selected features in your service's map data will appear. Map data can be incomplete.</p>
       </div>
       <section id="drive-preview" hidden>
         <strong id="drive-selected"></strong>

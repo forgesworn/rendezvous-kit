@@ -143,7 +143,7 @@ export function liveEngine(road, transit, when, avoid = []) {
     },
     async computeRoutes(from, to, mode, signal, detours) {
       if (detours && (mode !== 'drive' || road.href !== home + 'api'))
-        throw Error('Detours require ForgeSworn routing')
+        throw Error('Detours require routing from your service')
       // The controlled gateway supports bounded alternatives. Preserve the
       // existing single-route contract and pacing for a custom service.
       if (road.href === home + 'api') {

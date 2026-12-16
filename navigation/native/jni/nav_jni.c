@@ -286,6 +286,14 @@ JNIEXPORT jbyteArray JNICALL FN(nPostcodeArea)(JNIEnv *env, jclass cls, jbyteArr
   return out;
 }
 
+JNIEXPORT jbyteArray JNICALL FN(nPairing)(JNIEnv *env, jclass cls, jbyteArray text, jboolean loopback) {
+  (void)cls;
+  Borrowed a = {0};
+  jbyteArray out = borrow(env, text, &a) ? take(env, nav_pairing(IN(a), loopback == JNI_TRUE)) : NULL;
+  give_back(env, &a);
+  return out;
+}
+
 JNIEXPORT jbyteArray JNICALL FN(nPostcodeMatch)(JNIEnv *env, jclass cls, jbyteArray pack, jbyteArray query) {
   (void)cls;
   Borrowed a = {0}, b = {0};

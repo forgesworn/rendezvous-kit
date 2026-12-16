@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict'
 import { footpathFixture } from './footpath-fixture.mjs'
 import { gzipSync } from 'node:zlib'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const site = process.env.SITE_URL || server.site
-const pack = 'https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-v1.json.gz'
-const walkMap = 'https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz'
+const server = await startPreview()
+const site = server.site
+const pack = server.site + 'rendezvous/timetable/greater-manchester-v1.json.gz'
+const walkMap = server.site + 'rendezvous/timetable/greater-manchester-walks-v1.bin.gz'
 const now = Math.floor(Date.now() / 1000)
 const day = Math.floor(now / 86400) * 86400 + 86400
 const when = new Date((day + 36000) * 1000).toISOString().slice(0, 16)
@@ -81,18 +81,19 @@ try {
           body: gzipSync(JSON.stringify(stale ? { ...data, published: now - 4 * 86400 } : data)),
         })
       }
-      if (r.url().startsWith(site) && !r.url().includes('/api/')) return route.continue()
+      if ((r.url().startsWith(site) && !r.url().startsWith(site + 'rendezvous/')) && !r.url().includes('/api/')) return route.continue()
       contacts.push(r.url())
       return route.abort()
     })
     const el = (id) => page.locator('#' + id)
     const approve = async (id, allow = true, mapped = true) => {
       await el(id).click()
-      assert.match(await el('disclosure').textContent(), /dl.forgesworn.dev.*Greater Manchester/)
+      assert.match(await el('disclosure').textContent(), /127\.0\.0\.1.*Greater Manchester/)
       assert.ok(await el('walk-map').isChecked())
       if (!mapped) await el('walk-map').uncheck()
       await page.locator('#consent button[value=' + (allow ? 'yes' : 'no') + ']').click()
     }
+    await pair(page)
     await page.goto(site + '#route')
     await el('solo').waitFor()
     const first = '53.477, -2.23',

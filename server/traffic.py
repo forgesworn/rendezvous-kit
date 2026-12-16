@@ -66,7 +66,6 @@ def snapshot(source, now):
     year = datetime.fromtimestamp(now, timezone.utc).year
     return dict(version=1, asOf=int(oldest)*1000, credit=f'Traffic Wales © Crown copyright {year}',
                 source='https://traffic.wales/rss', adapted=True,
-                licence='https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
                 reports=reports)
 
 

@@ -1,5 +1,5 @@
 import { matchCities } from './map/index.js'
-export const home = 'https://dl.forgesworn.dev/rendezvous/'
+export { home } from './own.js'
 const regions = new WeakMap()
 const saint = /^(?:st\.?|saint)\s+/i
 /** Accept abbreviated saint names while keeping the place label from the directory. */

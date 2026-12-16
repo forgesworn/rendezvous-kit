@@ -108,6 +108,7 @@ void nav_directory_free(NavDirectory *directory);
 
 /* ptr: plain UTF-8 query text. */
 NavBuffer *nav_postcode_area(const uint8_t *ptr, size_t len);
+NavBuffer *nav_pairing(const uint8_t *ptr, size_t len, bool loopback);
 NavBuffer *nav_postcode_match(const uint8_t *pack_ptr, size_t pack_len, const uint8_t *ptr, size_t len);
 
 #ifdef __cplusplus

@@ -2,12 +2,12 @@ import { gunzipSync } from 'node:zlib'
 import { streetBatch } from '../server/tiles.mjs'
 import { checkFollowing } from './follow-map.mjs'
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { PbfWriter } from 'pbf'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const site = server.site
-const home = 'https://dl.forgesworn.dev/rendezvous/'
+const home = server.site + 'rendezvous/'
 // A vector tile with one line in the roads layer.
 const tile = new PbfWriter()
 tile.writeMessage(3, (_, layer) => {
@@ -44,7 +44,7 @@ try {
     await page.route('**/*', async (r) => {
       const req = r.request(),
         url = req.url()
-      if (url.startsWith(site) || url.startsWith('blob:' + site)) return r.continue()
+      if ((url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) || url.startsWith('blob:' + site)) return r.continue()
       if (url === home + 'api/tiles') {
         const { tiles } = req.postDataJSON()
         assert.equal(req.method(), 'POST')
@@ -68,6 +68,7 @@ try {
         .fulfill({ status: fail ? 503 : 200, body: street, contentType: 'application/x-protobuf' })
         .catch(() => {})
     })
+    await pair(page)
     await page.goto(site + '#route')
     const click = (id) => page.locator('#' + id).click()
     const consent = (yes = true) => page.locator('#consent [value=' + (yes ? 'yes' : 'no') + ']').click()

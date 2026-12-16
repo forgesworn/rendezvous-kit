@@ -1,7 +1,10 @@
-// Manual smoke with public landmarks only. Never run this against personal data in CI.
+// Manual smoke against the planner served by your own service, with public landmarks only. Never run this against
+// personal data in CI. Set SITE_URL (the planner, such as https://nav.example.org/planner/) and SERVICE_KEY.
 import assert from 'node:assert/strict'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const site = process.env.SITE_URL || 'https://dl.forgesworn.dev/rendezvous/'
+const site = process.env.SITE_URL
+const serviceKey = process.env.SERVICE_KEY
+if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(site ?? '') || !serviceKey) throw Error('Set SITE_URL (ending in a slash) and SERVICE_KEY for your own service.')
 let browser
 try {
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
@@ -44,6 +47,7 @@ try {
   page.on('console', (m) => {
     if (m.type() === 'error') console.log(m.text().slice(0, 250))
   })
+  await page.addInitScript((key) => localStorage.setItem('rendezvous-service-v1', JSON.stringify({ key })), serviceKey)
   await page.goto(site)
   const el = (id) => page.locator('#' + id)
   const click = (id) => el(id).click()
@@ -59,7 +63,7 @@ try {
     .filter({ hasText: /SW1A 0AA/ })
     .first()
     .click()
-  assert.deepEqual(postcodeRequests, ['https://dl.forgesworn.dev/rendezvous/postal/SW.json.gz'])
+  assert.deepEqual(postcodeRequests, [new URL('../rendezvous/postal/SW.json.gz', site).href])
   await click('clear')
   for (const name of ['Soho, UK', 'Bloomsbury, UK']) {
     await el('where').fill(name)
@@ -121,7 +125,7 @@ try {
   console.log('Map', await el('map-note').textContent())
   assert.ok((await page.locator('.result').count()) >= 1)
   assert.equal(await page.locator('path.road-route').count(), 2)
-  assert.ok([...seen].every((o) => o === new URL(site).origin || o === 'https://dl.forgesworn.dev'))
+  assert.ok([...seen].every((o) => o === new URL(site).origin))
   console.log('Only contacted', ...seen)
   assert.match(roadStatus, /Live travel times · [1-9]\d* of 25/)
   assert.deepEqual(

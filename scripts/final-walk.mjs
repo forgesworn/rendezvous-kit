@@ -1,13 +1,13 @@
 // A short road ending, a disconnected path and a walk with a bend.
 // All service responses are local fixtures.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { PbfWriter } from 'pbf'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const site = server.site
-const home = 'https://dl.forgesworn.dev/rendezvous/'
+const home = server.site + 'rendezvous/'
 const endpoint = home + 'api/route'
 const join = { lat: 51.5, lon: -0.12 },
   stop = { lat: 51.501, lon: -0.12 },
@@ -72,7 +72,7 @@ try {
         return r.fulfill({
           json: [['Glass Gallery', 'museum', 5150210, -12020, [[5150203, -12000, 'main']]]],
         })
-      if (url.startsWith(site) || url.startsWith('blob:' + site)) return r.continue()
+      if ((url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) || url.startsWith('blob:' + site)) return r.continue()
       if (url === home + 'map.json') {
         tiles.push(url)
         return r.fulfill({ json: { tiles: [home + 'tiles/islands/{z}/{x}/{y}.mvt'] } })
@@ -150,6 +150,7 @@ try {
       await page.evaluate((y) => window.finish(y), lat)
       assert.equal(await page.evaluate(() => window.watches), 0)
     }
+    await pair(page)
     await page.goto(site + '#route')
     await el('from').fill('51.5,-0.122')
     await page.locator('#from-list button').first().click()
@@ -166,12 +167,12 @@ try {
     assert.ok(await el('guide-check-first').isVisible(), 'Driving gap should offer a first walk')
     assert.match(await el('guide-check-first').innerText(), /138 m/)
     await click('guide-check-first')
-    assert.match(await el('disclosure').innerText(), /Hetzner.*start.*IP/)
+    assert.match(await el('disclosure').innerText(), /your service\).*start.*IP/)
     await consent(false)
     assert.ok(await el('guide-check-walk').isVisible(), 'Driving gap should offer a final walk')
     assert.match(await el('guide-check-walk').innerText(), /115 m/)
     await click('guide-check-walk')
-    assert.match(await el('disclosure').innerText(), /dl\.forgesworn\.dev.*destination.*IP/)
+    assert.match(await el('disclosure').innerText(), /127\.0\.0\.1.*destination.*IP/)
     await consent(false)
     assert.equal(contacts.length, 3)
     broken = true
@@ -211,7 +212,7 @@ try {
     if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + '/walk' + width + '.png' })
     assert.ok(await el('guide-detail').isVisible(), 'A fixed arrival map should be available on request')
     await click('guide-detail')
-    assert.match(await el('disclosure').innerText(), /Hetzner.*IP/)
+    assert.match(await el('disclosure').innerText(), /your service\).*IP/)
     await consent(false)
     assert.equal(tiles.length, 0)
     await click('guide-detail')
@@ -240,7 +241,7 @@ try {
     assert.ok(await el('guide-map').evaluate((e) => e.offsetHeight >= 230))
     assert.equal(await el('guide-detail').innerText(), 'Start map')
     await click('guide-detail')
-    assert.match(await el('disclosure').innerText(), /Hetzner.*planned start/)
+    assert.match(await el('disclosure').innerText(), /your service\).*planned start/)
     await consent(false)
     assert.equal(tiles.length, 10)
     await click('guide-detail')
@@ -281,7 +282,7 @@ try {
     const previousTiles = tiles.length
     assert.equal(await el('guide-detail').innerText(), 'Turn map')
     await click('guide-detail')
-    assert.match(await el('disclosure').innerText(), /Hetzner.*IP.*planned turn/)
+    assert.match(await el('disclosure').innerText(), /your service\).*IP.*planned turn/)
     await consent(false)
     assert.equal(tiles.length, previousTiles)
     await click('guide-detail')
@@ -387,7 +388,7 @@ try {
       assert.ok(await el('guide-check-walk').isHidden())
       assert.ok(await el('guide-check-first').isHidden())
       await close()
-      await el('valhalla').evaluate((e) => (e.value = e.defaultValue))
+      await el('valhalla').evaluate((e, v) => (e.value = v), home + 'api')
       await click('custom')
       for (const town of ['Soho, UK', 'Bloomsbury, UK']) {
         await el('where').fill(town)

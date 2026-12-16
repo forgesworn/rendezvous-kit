@@ -1,4 +1,5 @@
 import { directTrips } from './direct.js'
+import { installService } from './service-ui.js'
 import { accessPoints, selectedPoint } from './entrances.js'
 import { assessPlaces, priorityWinners, roadCandidates } from './shortlist.js'
 import { installMap, localVenues, nearby, endpoint, permission } from './maps.js'
@@ -27,6 +28,7 @@ import {
 import { decode, encode, bounds } from './lib/geohash/core.js'
 
 const $ = (id) => document.getElementById(id)
+installService()
 const colours = ['#6652b6', '#007962', '#bb610b', '#b73355', '#245fad']
 const modes = { walk: 'Walk', cycle: 'Cycle', drive: 'Drive', public_transit: 'Transit' }
 const engine = new CachedEngine(new OfflineEngine())

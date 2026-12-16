@@ -1,10 +1,10 @@
 // Two invented services. No timetable, mapping or location service is contacted.
 import assert from 'node:assert/strict'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 import { encodeLine } from './route-fixture.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const base = process.env.SITE_URL || server.site
+const server = await startPreview()
+const base = server.site
 const endpoint = 'https://timetable.invalid/otp/gtfs/v1'
 const at = (time) => Date.parse('2030-05-05T' + time + ':00Z')
 const leg = (mode, service, from, to, start, end, a, b) => ({
@@ -64,13 +64,14 @@ try {
       assert.match(await el('disclosure').textContent(), /timetable.invalid/)
       await page.locator('#consent button[value=' + (yes ? 'yes' : 'no') + ']').click()
     }
+    await pair(page)
     await page.goto(base)
     await page.locator('#planner:not([inert])').waitFor()
     await el('start').click()
     await el('settings').click()
     await page.locator('#providers summary').click()
     await el('transit').fill(endpoint)
-    await page.locator('.close').click()
+    await page.locator('#options .close').click()
     await el('manual').click()
     for (const lon of [0.209, 0.371]) {
       await el('coords').fill('0.201, ' + lon)

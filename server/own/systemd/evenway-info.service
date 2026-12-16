@@ -1,0 +1,26 @@
+[Unit]
+Description=Evenway info.json (loopback only)
+After=network.target
+
+[Service]
+User=evenway
+Environment=DATA_DIR=/opt/evenway/server/own/data
+Environment=LISTEN_HOST=127.0.0.1
+EnvironmentFile=/opt/evenway/server/own/versions.env
+ExecStart=/usr/bin/node /opt/evenway/server/own/infod.mjs
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+StandardOutput=null
+StandardError=null
+MemoryMax=128M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

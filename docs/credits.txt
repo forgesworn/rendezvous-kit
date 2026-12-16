@@ -35,19 +35,22 @@ https://download.geofabrik.de/europe/great-britain.html
 https://download.geofabrik.de/europe/ireland-and-northern-ireland.html
 Street and house number databases © OpenStreetMap contributors under ODbL 1.0 from the
 same 12 December 2026 Geofabrik extracts. Machine-readable RVS1 data is available at
-map/streets.bin.gz and https://dl.forgesworn.dev/rendezvous/search/20261212/numbers.bin.gz
+map/streets.bin.gz. The house number file search/20261212/numbers.bin.gz is served by a service that has installed it; scripts/build-search-areas.mjs builds it.
 The smaller map/centres.bin.gz and map/landmarks.json.gz files are subsets of the street
 and venue databases above, under the same ODbL 1.0 terms. See scripts/build-first-search.mjs.
 Saved search areas are overlapping extracts of these same three databases under ODbL 1.0.
-The IDs in map/areas.js identify the machine-readable files available at
-https://dl.forgesworn.dev/rendezvous/search/20261214/areas/{id}.bin.gz
+The IDs in map/areas.js identify the machine-readable files search/20261214/areas/{id}.bin.gz
+that a service serves when its operator has installed them.
 Earlier editions use map/areas-20261212.js and map/areas-20261213.js with their matching
 search/{edition}/areas/{id}.bin.gz files.
 See scripts/build-search-areas.mjs for the build and regions.js for the decoder.
 See map/streets.js for the reader and server/README.md for the build steps.
-Streets and venue tiles from the Protomaps 20261211 basemap via our own regional copy.
-https://protomaps.com/ · © OpenStreetMap contributors. Our server runs Valhalla for road travel.
-UK postcodes from GeoNames GB_full.csv.zip, split into postcode areas.
+Streets and venue tiles from the Protomaps 20261211 basemap, served by the service you connect.
+https://protomaps.com/ · © OpenStreetMap contributors. That service runs Valhalla for road travel.
+The routing graph and the lists above are databases derived from OpenStreetMap under ODbL 1.0.
+Whoever serves them to others must offer the database or the method used to make it. The method
+is in server/own/build-graph.sh and server/README.md at https://github.com/forgesworn/rendezvous-kit.
+UK postcodes from GeoNames GB_full.csv.zip, modified: split into postcode area packs.
 https://download.geonames.org/export/zip/ CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
 Contains Royal Mail data Royal Mail copyright and database right 2022.
 The folded map is an original illustration. The twelve examples use illustrative venue and journey data.
@@ -57,19 +60,24 @@ Contains Transport for Greater Manchester data. Contains OS data © Crown copyri
 https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs
 Timetable database and rolling, simplified extract licensed under ODbL 1.0
 https://opendatacommons.org/licenses/odbl/1-0/
-Machine-readable derived database https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-v1.json.gz
+Machine-readable derived database timetable/greater-manchester-v1.json.gz, served by a service that offers it.
+The method is server/manchester.py.
 Transit Kit code is MIT licensed. See map/LICENSE.
 
 Greater Manchester walking network © OpenStreetMap contributors under ODbL 1.0.
 Derived from the 12 December 2026 Geofabrik Great Britain extract credited above.
 https://www.openstreetmap.org/copyright
 https://opendatacommons.org/licenses/odbl/1-0/
-Machine-readable derived network https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz
+Machine-readable derived network timetable/greater-manchester-walks-v1.bin.gz, served by a service that has installed it.
+The method is server/footpaths.py.
 Footpath Kit code is MIT licensed. See map/LICENSE.
 
 Itinerary Kit code is MIT licensed. See map/LICENSE.
 
 Optional Welsh road reports adapted from Traffic Wales © Crown copyright 2026.
 https://traffic.wales/rss
+The licence of this feed is unconfirmed, and Traffic Wales may revoke access to it. Its developer terms apply.
+
+Optional Scottish road works from the Scottish Road Works Register open data, https://roadworks.scot/
 Contains public sector information licensed under the Open Government Licence v3.0.
 https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/

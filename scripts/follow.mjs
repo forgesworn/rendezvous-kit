@@ -1,6 +1,6 @@
 // Simulate a walk on a deterministic route. Nothing in this test needs a live service.
 import { strict as assert } from 'node:assert'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const base = server.site
@@ -64,6 +64,7 @@ try {
       if (process.env.CAPTURE)
         await page.screenshot({ path: process.env.CAPTURE + '/' + name + width + '.png' })
     }
+    await pair(page)
     await page.goto(base + '#planner')
     await page.locator('#planner:not([inert])').waitFor()
     await page.evaluate(

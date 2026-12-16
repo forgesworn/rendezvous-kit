@@ -1,9 +1,9 @@
 import { encodeLine } from './route-fixture.mjs'
 import { strict as assert } from 'node:assert'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const server = process.env.SITE_URL ? null : await startPreview()
-const base = process.env.SITE_URL || server.site
+const server = await startPreview()
+const base = server.site
 let browser
 try {
   browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
@@ -26,6 +26,7 @@ try {
       if (r.url().startsWith('http') && !r.url().startsWith(base)) contacts.push(r.url())
     })
     const el = (id) => page.locator('#' + id)
+    await pair(page)
     await page.goto(base)
     await page.locator('#planner:not([inert])').waitFor()
     assert.equal(await el('custom').getAttribute('aria-pressed'), 'true')
@@ -132,7 +133,7 @@ try {
     const configure = async (id, url) => {
       await el('settings').click()
       await el(id).evaluate((e, u) => (e.value = u), url)
-      await page.locator('.close').click()
+      await page.locator('#options .close').click()
     }
     await configure('photon', demo + '/search')
     await configure('overpass', demo + '/venues')

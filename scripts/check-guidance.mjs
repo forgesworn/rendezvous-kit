@@ -1,10 +1,11 @@
-// Manual live check. Only public landmarks or town centres go to ForgeSworn.
+// Manual live check against your own service: set SERVICE_URL (such as https://nav.example.org/rendezvous/) and
+// SERVICE_KEY. Only public landmarks or town centres are sent.
 // The simulated positions and all the matching stay in this process.
 import assert from 'node:assert/strict'
 import { pairs } from './landmarks.mjs'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { towns, home } from '../docs/places.js'
+import { towns } from '../docs/places.js'
 import { GuidanceCues, ValhallaEngine } from '../docs/lib/index.js'
 import { journeyChoices } from '../docs/choices.js'
 import { journeyFor, prepareGuide } from '../docs/guidance.js'
@@ -15,9 +16,13 @@ function centre(name) {
   assert.ok(place, 'Missing town ' + name)
   return place
 }
+const service = process.env.SERVICE_URL
+const key = process.env.SERVICE_KEY
+if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(service ?? '') || !key) throw Error('Set SERVICE_URL (ending in a slash) and SERVICE_KEY for your own service.')
 const engine = new ValhallaEngine({
-  baseUrl: home + 'api',
-  fetch: (url, init) => fetch(url, { ...init, redirect: 'error', credentials: 'omit' }),
+  baseUrl: service + 'api',
+  fetch: (url, init) =>
+    fetch(url, { ...init, headers: { ...init?.headers, Authorization: 'Bearer ' + key }, redirect: 'error', credentials: 'omit' }),
 })
 const routes = []
 const extended = process.argv.includes('--extended')

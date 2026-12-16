@@ -90,6 +90,7 @@ const guideFix = (name, lat, lon, accuracy, time) =>
   record('guide_fix', name, lat, lon, accuracy, time, take(x.nav_guide_fix(handles.get(name), lat, lon, accuracy, time)))
 const townsNew = (name, rows) => record('towns_new', name, rows, made(name, call(x.nav_towns_new, [field(rows)])))
 const townsSearch = (name, query) => record('towns_search', name, query, take(call((p, l) => x.nav_towns_search(handles.get(name), p, l), [query])))
+const pairing = (text, loopback) => record('pairing', loopback ? 1 : 0, text, take(call((p, l) => x.nav_pairing(p, l, loopback ? 1 : 0), [text])))
 const postcodeArea = (query) => record('postcode_area', query, take(call(x.nav_postcode_area, [query])))
 const postcodeMatch = (pack, query) => record('postcode_match', pack, query, take(call(x.nav_postcode_match, [field(pack), query])))
 
@@ -287,6 +288,42 @@ const pack = [['CF10 3NP', 'Cardiff', 51.4816, -3.1791], ['CF10 1AA', 'Cardiff',
 for (const q of ['CF10 3NP', 'cf103np', 'SW1A 0AA', 'CF10', 'Cardiff', ' ec1a 1bb ', 'AB1C 1AA', '']) {
   postcodeArea(q)
   postcodeMatch(pack, q)
+}
+// Pairing links: the spec's vectors, with example.org hosts and a fixture key.
+{
+  const key = 'fixture-key-do-not-use-00000000000000000000'
+  const hand = (service) => 'evenway://pair#service=' + encodeURIComponent(service) + '&key=' + key
+  for (const text of [
+    `https://nav.example.org/#pair=${key}&service=%2Frendezvous%2F`,
+    `https://nav.example.org/#pair=${key}`,
+    `https://nav.example.org:8443/#pair=${key}&service=%2Fnav%2Fapi%2F`,
+    `https://nav.example.org/#pair=${key}&service=%2Fa%20b%2F`,
+    `  https://NAV.example.org/#pair=${key}  `,
+    `https://nav.example.org/#pair=${key}&service=https%3A%2F%2Fother.example.org%2F`,
+    `https://nav.example.org/#pair=${key}&service=%2F%2Fother.example.org%2F`,
+    `https://nav.example.org/#pair=${key}&service=%2F..%2F`,
+    `https://nav.example.org/#service=%2Frendezvous%2F`,
+    `https://nav.example.org/#pair=${key.slice(0, 42)}`,
+    `https://nav.example.org/#pair=${key.slice(0, 42)}=`,
+    `https://nav.example.org/?a=1#pair=${key}`,
+    `https://user:pw@nav.example.org/#pair=${key}`,
+    `https://nav.example.org/#pair=${key}&pair=${key}`,
+    `http://nav.example.org/#pair=${key}`,
+    `http://127.0.0.1:5500/#pair=${key}`,
+    `http://localhost:5500/#pair=${key}&service=%2Fr%2F`,
+    hand('https://nav.example.org/rendezvous/'),
+    hand('https://nav.example.org'),
+    hand('http://nav.example.org/rendezvous/'),
+    hand('http://127.0.0.1:5500/rendezvous/'),
+    hand('https://nav.example.org/rendezvous/?x=1'),
+    hand('https://user@nav.example.org/rendezvous/'),
+    `evenway://pair#key=${key}`,
+    key,
+    key.slice(0, 42),
+    'hello',
+    '',
+  ])
+    for (const loopback of [false, true]) pairing(text, loopback)
 }
 // Trips with stops: legs planned one at a time and copied into a trip, its
 // totals with stays, the saved itinerary, and each part followed by stage.

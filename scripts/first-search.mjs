@@ -1,6 +1,6 @@
 // Validate actual fixed downloads and keyboard behaviour before loading larger files.
 import { strict as assert } from 'node:assert'
-import { startPreview } from './preview.mjs'
+import { pair, startPreview } from './preview.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const site = server.site
@@ -23,7 +23,7 @@ try {
         url = request.url()
       if (url.startsWith('blob:')) return r.continue()
       if (
-        !url.startsWith(site) ||
+        !(url.startsWith(site) && !url.startsWith(site + 'rendezvous/')) ||
         request.method() !== 'GET' ||
         url.includes('?') ||
         /museum|oxford|221b|baker|\/tiles\/|\/postal\/|\/api\//i.test(url)
@@ -38,6 +38,7 @@ try {
       }
       return r.continue()
     })
+    await pair(page)
     await page.goto(site + '#route')
     const el = (id) => page.locator('#' + id)
     const from = el('from'),

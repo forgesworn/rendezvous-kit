@@ -5,7 +5,7 @@
 //
 //   node navigation/scripts/ios-app.mjs [--service URL] [--check [--gallery]]
 //
-// --service sets the routing and data service (default the ForgeSworn one).
+// --service sets the routing and data service (default none).
 // Without --check it builds for iPhone, unsigned. --check runs the UI test on
 // the booted simulator IOS_SIMULATOR names, and only that one: it drives the
 // app from search to arrival against a mocked service on this Mac, then
@@ -147,7 +147,7 @@ if (check) {
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
 }
-const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? 'https://dl.forgesworn.dev/rendezvous/'
+const service = check ? 'http://127.0.0.1:' + server.address().port + '/rendezvous/' : named?.replace(/\/*$/, '/') ?? ''
 {
   const url = new URL(service)
   const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)

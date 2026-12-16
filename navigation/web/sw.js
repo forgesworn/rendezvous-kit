@@ -1,7 +1,7 @@
 // Offline shell. Serves only the application's own fixed files. Routes,
 // traffic and postcode packs are never cached here, and a saved journey
 // lives in a separate cache that only the page reads.
-const shell = 'navigation-shell-v6'
+const shell = 'navigation-shell-v7'
 const files = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const files = [
   './glyphs.js',
   './picker.js',
   './stops.js',
+  './service.js',
   './core.wasm',
   './manifest.webmanifest',
   './icon.svg',

@@ -1,4 +1,4 @@
-// End-to-end journey against a mocked ForgeSworn service, with the privacy
+// End-to-end journey against a mocked navigation service, with the privacy
 // contract written as assertions. Public landmarks and synthetic shapes only.
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs [NAV_BROWSER=firefox|webkit] node navigation/scripts/e2e.mjs
 import assert from 'node:assert/strict'
@@ -7,6 +7,8 @@ import { startServer } from './serve.mjs'
 import { readFileSync } from 'node:fs'
 import { bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { routerErrors } from './gallery-fixtures.mjs'
+import { everything, fixtureKey, info as serviceInfo, keyed, rotatedKey } from './service-fixtures.mjs'
+import { createServer as listen } from 'node:net'
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
 
@@ -19,10 +21,11 @@ const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd
 
 const full = fullLists()
 
-// The mocked ForgeSworn service. It runs in the local server, so every
-// browser sends it real requests, including through a service worker.
+// The mocked service. It runs in the local server, so every browser sends it
+// real requests, including through a service worker. Like the real front door
+// it answers 401 to anything without the exact key, before any other check.
 const calls = []
-const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null, rerouteShort: false, refuseWalk: false, walks: [], inflight: 0, peak: 0 }
+const mock = { key: fixtureKey, features: everything, infoStatus: 200, redirectTo: null, traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null, rerouteShort: false, refuseWalk: false, walks: [], inflight: 0, peak: 0 }
 // A trip with two stops, each leg planned on its own. `fail` answers one leg with a router error
 // and `hold` keeps one leg's answer back until `release` is called, so a request can be pending.
 const stopsFix = bayStops()
@@ -74,10 +77,15 @@ async function answer(req, res, path) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const entry = { url: path, method: req.method, body: chunks.length ? Buffer.concat(chunks).toString() : null, referer: req.headers.referer, cookie: req.headers.cookie, headers: Object.keys(req.headers).sort().join() }
+  entry.authorized = keyed(req.headers, mock.key)
   calls.push(entry)
+  if (!entry.authorized) return res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' }).end()
+  if (mock.redirectTo && path === 'api/route') return res.writeHead(302, { Location: mock.redirectTo }).end()
   mock.peak = Math.max(mock.peak, ++mock.inflight)
   res.on('close', () => mock.inflight--)
   const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
+  if (mock.refuse && path === 'api/route') return res.writeHead(mock.refuse).end()
+  if (path === 'info.json' && req.method === 'GET') return mock.infoStatus === 200 ? json(serviceInfo({ features: mock.features })) : res.writeHead(mock.infoStatus).end()
   if (path === 'api/route' && req.method === 'POST') {
     const sent = JSON.parse(entry.body)
     const [from] = sent.locations
@@ -140,7 +148,8 @@ async function answer(req, res, path) {
 const unexpected = []
 const errors = []
 const watch = (ctx) => {
-  ctx.on('request', (r) => !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
+  // A redirect the page refused is listed by the browser's tools; the check on its target's own listener shows no connection was made.
+  ctx.on('request', (r) => !r.redirectedFrom() && !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
   ctx.on('page', (p) => {
     p.on('pageerror', (e) => errors.push(e.message))
     p.on('console', (m) => m.type() === 'error' && !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(m.text()) && errors.push(m.text()))
@@ -158,7 +167,17 @@ function along(path, from = 0, to = Infinity, step = 30) {
 }
 
 // Replace device location and speech before any page script runs.
-function devices({ localVoice = false, wakeLock = true } = {}) {
+function devices({ localVoice = false, wakeLock = true, unpaired = false } = {}) {
+  // This browser is paired once per tab, as a person would have done. A test that
+  // starts unpaired, or unpairs, stays that way across reloads.
+  try {
+    if (!unpaired && !sessionStorage.getItem('e2e-paired')) {
+      sessionStorage.setItem('e2e-paired', '1')
+      localStorage.setItem('navigation-service-v1', JSON.stringify({ key: 'fixture-key-do-not-use-00000000000000000000' }))
+    }
+  } catch {
+    // An opaque frame has no storage.
+  }
   addEventListener('unhandledrejection', (e) => console.error('Unhandled: ' + (e.reason?.stack || e.reason)))
   const geo = { watches: new Map(), next: 1, cleared: [], starts: 0, single: 0 }
   window.__geo = geo
@@ -208,6 +227,17 @@ function devices({ localVoice = false, wakeLock = true } = {}) {
         },
       },
     })
+  // The clipboard answers with whatever a test puts there, or refuses when told to.
+  window.__clip = ''
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => {
+        if (window.__clipDenied) throw new DOMException('denied', 'NotAllowedError')
+        return window.__clip
+      },
+    },
+  })
   window.__blocked = []
   addEventListener('securitypolicyviolation', (e) => window.__blocked.push(e.blockedURI + ' ' + e.violatedDirective))
   window.__spoken = []
@@ -228,6 +258,13 @@ function devices({ localVoice = false, wakeLock = true } = {}) {
   })
 }
 
+assert.ok(devices.toString().includes(fixtureKey), 'The seeded key is the fixture key')
+// Say yes to the dialog that is up.
+const consentOn = async (pg) => {
+  await pg.locator('#consent').waitFor({ state: 'visible' })
+  await pg.locator('#consent button[value=yes]').click()
+  await pg.locator('#consent').waitFor({ state: 'hidden' })
+}
 const scheme = process.env.CAPTURE_SCHEME || 'light'
 const shot = async (page, name) => process.env.CAPTURE && (await page.screenshot({ path: process.env.CAPTURE + '/' + name + '-' + scheme + '.png' }))
 const browser = await playwright[engine].launch()
@@ -791,7 +828,7 @@ try {
   const asked = routeCalls().length
   await k.click('#check-walk')
   await k.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
-  assert.match(await k.locator('#consent-facts').innerText(), /Where the road route ends and your destination, nothing else\.\nThe server sees\nYour IP address and these two points\./)
+  assert.match(await k.locator('#consent-facts').innerText(), /Where the road route ends and your destination, nothing else\.\nWhoever runs this service sees\nYour IP address and these two points\./)
   await shot(k, 'consent-walk')
   await k.locator('#consent button[value=no]').click()
   await k.locator('#routes-status', { hasText: 'No request sent.' }).waitFor()
@@ -1788,6 +1825,462 @@ try {
   assert.match(await e.textContent('#traffic-note'), /Traffic Wales © Crown copyright/)
   await scot.close()
   console.log('Scottish closure ended on the device and a stale Scottish file was refused, with Welsh reports current')
+  // ---------- Stage 1: the key, error classes and redirects ----------
+  {
+    // No key stored: the page loads and asks for nothing.
+    calls.length = 0
+    const bare = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+    watch(bare)
+    await bare.addInitScript(devices, { unpaired: true })
+    const u = await bare.newPage()
+    u.setDefaultTimeout(15000)
+    await u.goto(server.site)
+    await u.waitForSelector('body[data-ready=true]')
+    assert.equal(calls.length, 0, 'Check 1: an unpaired browser requests nothing on load')
+    assert.equal(await u.evaluate(() => localStorage.getItem('navigation-service-v1')), null, 'Nothing is stored without a pairing')
+    await bare.close()
+
+    // Every service request carries the key, and no URL or body holds it.
+    assert.ok(calls.length === 0)
+    const mark = calls.length
+    const kp = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+    watch(kp)
+    await kp.addInitScript(devices)
+    const k = await kp.newPage()
+    k.setDefaultTimeout(15000)
+    await k.goto(server.site)
+    await k.waitForSelector('body[data-ready=true]')
+    await k.fill('#to', '51.4643, -3.1631')
+    await k.locator('#to-results button').first().click()
+    await k.fill('#from', '51.4821, -3.1811')
+    await k.locator('#from-results button').first().click()
+    await k.click('#find')
+    await k.locator('#consent button[value=yes]').click()
+    await k.locator('#routes').waitFor({ state: 'visible' })
+    await k.click('#check-traffic')
+    await k.locator('#consent button[value=yes]').click()
+    await k.locator('#traffic-note', { hasText: /Traffic Wales/ }).waitFor()
+    const sent = calls.slice(mark)
+    assert.ok(sent.length >= 3, 'Route and traffic requests were made')
+    assert.ok(sent.every((c) => c.authorized), 'Check 4: every request carries the key')
+    assert.ok(sent.every((c) => !c.url.includes(fixtureKey) && !(c.body ?? '').includes(fixtureKey)), 'No URL or body holds the key')
+    assert.ok(!(await k.evaluate(() => document.body.innerText + [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].map((a) => a.value)).join(' '))).includes(fixtureKey), 'Check 13: the key is on no part of the page')
+
+    // A refused redirect never reaches the other host, and says so.
+    const target = await new Promise((resolve) => {
+      const sock = listen((s) => (target.hits++, s.destroy()))
+      sock.listen(0, 'localhost', () => resolve(Object.assign(sock, { hits: 0 })))
+    })
+    mock.redirectTo = 'http://localhost:' + target.address().port + '/x'
+    await k.click('#back')
+    await k.click('#find')
+    await k.locator('#status', { hasText: 'answered with a redirect. This app does not follow redirects, so nothing was sent on.' }).waitFor()
+    assert.equal(target.hits, 0, 'Check 5: the other host saw no connection')
+    assert.doesNotMatch(await k.textContent('#status'), /No route:|Service unavailable/)
+    target.close()
+    mock.redirectTo = null
+
+    // Error classes in the page's words.
+    const cases = [
+      [{ key: 'x' }, /did not accept this key\. If the key was changed, open the new pairing link\./],
+      [{ status: 429 }, /is busy\. Try again in a minute\./],
+      [{ status: 500 }, /had a problem \(500\)\. Try again later\./],
+    ]
+    for (const [how, text] of cases) {
+      if (how.key) mock.key = rotatedKey
+      if (how.status) mock.refuse = how.status
+      await k.click('#find')
+      await k.locator('#status', { hasText: text }).waitFor()
+      assert.doesNotMatch(await k.textContent('#status'), /No route:|Service unavailable \(/)
+      mock.key = fixtureKey
+      mock.refuse = null
+    }
+    await kp.close()
+    for (const c of calls.slice(mark)) assert.ok(!c.url.includes(fixtureKey))
+    console.log('The key travelled on every request, a redirect was refused, and each error class said its own words')
+  }
+  // ---------- Stages 2 and 3: Your service, and a browser that is not paired ----------
+  {
+    const host = new URL(server.site).host
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    const link = (key = fixtureKey) => server.site + '#pair=' + key
+    const fresh = async (options = { unpaired: true }, size = { width: 390, height: 844 }) => {
+      const ctx = await browser.newContext({ viewport: size, reducedMotion: 'reduce', colorScheme: scheme })
+      watch(ctx)
+      await ctx.addInitScript(devices, options)
+      const pg = await ctx.newPage()
+      pg.setDefaultTimeout(15000)
+      await pg.goto(server.site)
+      await pg.waitForSelector('body[data-ready=true]')
+      return { ctx, pg }
+    }
+    calls.length = 0
+    const { ctx: nctx, pg: n } = await fresh()
+    lastPage = n
+    const N = (id) => n.locator('#' + id)
+    const pick = async (field, text) => {
+      await n.fill('#' + field, text)
+      await n.locator('#' + field + '-results button').first().click()
+    }
+
+    // Check 1 and 20: the first-run card heads the plan, the field is still on screen, nothing is requested or asked.
+    assert.equal(calls.length, 0, 'Check 1: an unpaired browser sends nothing')
+    assert.equal(await N('service-card').isVisible(), true)
+    assert.equal(await n.evaluate(() => document.getElementById('service-card').parentElement.id), 'card-top', 'The card heads the plan on first run')
+    assert.equal(await N('service-card-title').textContent(), 'Pair this browser')
+    assert.match(await N('service-card-body').textContent(), new RegExp('^Routes and other online features come from ' + esc(host) + ', the service that serves this page, once this browser is paired with it\\. Search, the map and saved routes work without it\\.$'))
+    assert.deepEqual(await n.locator('#service-card button:visible').allTextContents(), ['Pair this browser', 'Not now'])
+    const field = await N('to').boundingBox()
+    assert.ok(field.y + field.height <= 844, 'Check 20: the destination field is on screen with the card above it')
+    assert.equal(await n.evaluate(() => document.getElementById('consent').open), false, 'No modal at launch')
+    assert.match(await N('privacy-line').textContent(), new RegExp('^This browser is not paired with ' + esc(host) + ' yet\\. Until it is, nothing is sent to it except loading this page\\. No account, ads, analytics or tracking\\.$'))
+    await shot(n, 'plan-not-paired')
+    assert.equal(await N('open-service').getAttribute('aria-label'), 'Your service, not connected')
+
+    // Check 21: Find routes with nothing filled sends nothing, asks nothing and explains, with the card under the status.
+    await N('find').click()
+    await N('status').getByText('Finding routes needs this browser to be paired with ' + host + '. Pair it below.').waitFor()
+    assert.equal(calls.length, 0, 'Check 21: no request')
+    assert.equal(await n.evaluate(() => document.getElementById('consent').open), false, 'no consent')
+    assert.equal(await N('to-error').isVisible(), false, 'no field error first')
+    assert.equal(await n.evaluate(() => document.getElementById('status').nextElementSibling.id + '/' + document.getElementById('service-card').parentElement.id), 'card-foot/card-foot', 'the card sits directly under the status')
+    assert.equal(await n.evaluate(() => document.getElementById('status').getAttribute('role') + document.getElementById('status').getAttribute('aria-live')), 'statuspolite', 'the status is announced')
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'find', 'focus stays on Find routes')
+    assert.deepEqual(await n.locator('#service-card button:visible').allTextContents(), ['Pair this browser'], 'Not now is gone once the card has moved')
+    await shot(n, 'plan-not-paired-find')
+    // It stays in the footer after a reload.
+    await n.reload()
+    await n.waitForSelector('body[data-ready=true]')
+    assert.equal(await n.evaluate(() => document.getElementById('service-card').parentElement.id), 'card-foot', 'Check 20: still in the footer after a reload')
+    await shot(n, 'plan-not-paired-moved')
+
+    // Check 22: match rows follow the service.
+    await n.fill('#to', 'CF10 3RB')
+    await N('to-results').locator('li.hint').first().waitFor()
+    assert.equal(await N('to-results').textContent(), 'Postcodes are looked up on ' + host + ' once this browser is paired. Try a place, a street or coordinates.')
+    assert.equal(await N('to-results').locator('button').count(), 0, 'a hint, not a button')
+    await n.fill('#to', 'qzxqzxqzx')
+    await n.waitForFunction(() => /Not in the built-in lists/.test(document.getElementById('to-results').textContent))
+    assert.equal(await N('to-results').textContent(), 'Not in the built-in lists. Try a town or coordinates.')
+    assert.equal(await N('to-results').locator('.more').count(), 0, 'no Search the full lists row')
+    await n.fill('#to', '')
+    assert.equal(calls.length, 0)
+
+    // Check 9: Your service, not paired. One filled button, the toggle, no address field.
+    await N('card-connect').click()
+    await N('service').waitFor({ state: 'visible' })
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'paste', 'Paste is focused when opened from the card')
+    assert.equal(await N('service-intro').textContent(), 'This browser is not paired with ' + host + ' yet. Paste the pairing link or the key to find routes here.')
+    assert.equal(await n.locator('#service .primary:visible').count(), 1, 'Paste pairing link is the only filled button')
+    assert.equal(await N('paste').textContent(), 'Paste pairing link')
+    assert.equal(await N('key-toggle').getAttribute('aria-expanded'), 'false')
+    assert.equal(await N('svc-nolink').textContent(), "No pairing link? Whoever runs " + host + " can make one with the setup's pair step.")
+    await shot(n, 'service-not-paired')
+
+    // Check 12: the typed key, invalid, sends nothing.
+    await N('key-toggle').click()
+    await N('key').fill(fixtureKey.slice(0, 42))
+    await N('key-connect').click()
+    assert.equal(await N('key-error').textContent(), 'This key is not complete. Paste it again, or open the pairing link.')
+    assert.equal(calls.length, 0, 'Check 12: no request on an invalid key')
+    await shot(n, 'service-form-error')
+    await N('key').fill('')
+    await N('key-toggle').click()
+
+    // Clipboard cases, none sends anything.
+    await N('paste').click()
+    await n.locator('#service-status', { hasText: 'The clipboard has no pairing link. Copy it from your service' }).waitFor()
+    await n.evaluate(() => (window.__clip = 'https://nav.example.org/#pair=fixture-key-do-not-use-00000000000000000000'))
+    await N('paste').click()
+    await n.locator('#service-status', { hasText: 'This link is for another service' }).waitFor()
+    await n.evaluate(() => (window.__clip = 'https://nav.example.org/#service=%2Frendezvous%2F'))
+    await N('paste').click()
+    await n.locator('#service-status', { hasText: 'This pairing link is not complete. Ask whoever runs the service for a new one.' }).waitFor()
+    await n.evaluate(() => (window.__clipDenied = true))
+    await N('paste').click()
+    await n.locator('#service-status', { hasText: 'Paste the pairing link or key into the field.' }).waitFor()
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'key', 'a denied clipboard opens the form and focuses the key')
+    await n.evaluate(() => (window.__clipDenied = false))
+    assert.equal(calls.length, 0)
+
+    // Checks 10 and 11: a link opens the Connect consent; Not now sends nothing and stores nothing.
+    await n.evaluate((l) => (window.__clip = l), link())
+    await N('paste').click()
+    await N('consent').waitFor({ state: 'visible' })
+    assert.equal(await N('consent-title').textContent(), 'Connect to ' + host)
+    const facts = await N('consent-facts').innerText()
+    assert.match(facts, new RegExp('Sent to\\n' + esc(host)))
+    assert.match(facts, /Whoever runs this service sees\nYour IP address now\. Later, the points of each route you ask for, and when\./)
+    assert.doesNotMatch(facts, /Replaces/)
+    await shot(n, 'consent-connect')
+    await n.locator('#consent button[value=no]').click()
+    await N('service-status').getByText('Not connected. Nothing was sent.').waitFor()
+    assert.equal(calls.length, 0, 'Check 11: refusing sends nothing')
+    assert.equal(await n.evaluate(() => localStorage.getItem('navigation-service-v1')), null, 'nothing stored')
+
+    // Connect: exactly one request, with the key; the facts and the five features.
+    await N('paste').click()
+    await consentOn(n)
+    await N('service-status').getByText('Connected to ' + host + '.').waitFor()
+    assert.deepEqual(calls.map((c) => c.method + ' ' + c.url + ' ' + c.authorized), ['GET info.json true'], 'Check 10: one info request, with the key')
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'service-title', 'focus moves to the heading')
+    const sheet = await N('svc-facts').innerText()
+    assert.match(sheet, new RegExp('Address\\n' + esc(server.site + 'rendezvous/') + '\\nName\\nHome\\nKey\\nEnding 0000\\nChecked\\n'))
+    const rows = await n.locator('#svc-features li').allTextContents()
+    assert.deepEqual(rows.map((r) => r.replace(/\s+/g, ' ').trim().split(' offered')[0]).length, 5)
+    assert.match(rows[0], /Routes, with lanes and walks, offeredMap data from 12 Dec 2026/)
+    assert.match(rows[1], /Postcodes, offeredGeoNames, 16 Dec 2026/)
+    assert.match(rows[3], /Welsh traffic reports, offeredLast updated /)
+    assert.match(rows[4], /Scottish road works, offeredLast updated /)
+    assert.match(await N('svc-sees').textContent(), new RegExp('^Whoever runs ' + esc(host) + ' sees the start and end of each route you find, your IP address and when you asked\\. Every device paired with this service uses the same key\\.$'))
+    assert.match(await N('svc-credit-list').textContent(), /Service software 1\.0\.0/)
+    // Check 13: the key is on no part of the page.
+    assert.ok(!(await n.evaluate(() => document.body.innerText + [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].map((a) => a.value)).join(' '))).includes(fixtureKey), 'Check 13: no key on the page')
+    assert.equal(await n.evaluate(() => document.getElementById('key').value), '', 'the key field is cleared')
+    await shot(n, 'service-connected')
+
+    // The Plan now names the service.
+    await N('service-back').click()
+    assert.equal(await N('service-card').isVisible(), false)
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'open-service', 'focus returns to the control that opened it')
+    assert.equal(await N('open-service').getAttribute('aria-label'), 'Your service, ' + host)
+    assert.equal(await N('privacy-line').textContent(), 'Routes and other online features come from your service, ' + host + ', only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking.')
+    await shot(n, 'plan-connected')
+
+    // Check 26: Privacy and data, connected.
+    await n.locator('.about summary').click()
+    const privacy = await N('plan').locator('.about').innerText()
+    assert.match(privacy, new RegExp('Every request carries your service key and shows ' + esc(host) + ' your IP address\\. Whoever runs it can see each request\\.'))
+    assert.match(privacy, /Your service key is sent only to your service, with every request\. It is not a device ID: every device paired with the service uses the same key\./)
+    assert.match(privacy, /This app sends nothing to its makers\. They run no service for it\./)
+    assert.match(privacy, /This browser keeps your service key until you unpair it\./)
+    assert.match(privacy, /Road routes are calculated by your service, with Valhalla, from/)
+    assert.match(privacy, /Your service lists its own data and dates under Your service\./)
+    await n.locator('.about summary').click()
+
+    // Check 7: a route answer is remembered for this service, and asked again once it is paired anew.
+    await pick('to', '51.4643, -3.1631')
+    await pick('from', '51.4821, -3.1811')
+    await N('find').click()
+    await N('consent').waitFor({ state: 'visible' })
+    assert.match(await N('consent-facts').innerText(), new RegExp('Sent to\\n' + esc(host) + '\\n'))
+    assert.match(await N('consent-facts').innerText(), /Whoever runs this service sees/)
+    assert.doesNotMatch(await N('consent-facts').innerText(), /The server sees/)
+    await n.locator('#consent button[value=yes]').click()
+    await N('routes').waitFor({ state: 'visible' })
+    await N('save').click()
+    await n.locator('#consent button[value=yes]').click()
+    await N('back').click()
+    await N('find').click()
+    await N('routes').waitFor({ state: 'visible' })
+    assert.equal(await n.evaluate(() => document.getElementById('consent').open), false, 'a remembered answer is not asked again')
+    await N('back').click()
+
+    // Check 15: Test connection, one request, and a failed one changes nothing.
+    await N('open-service').click()
+    calls.length = 0
+    await N('svc-test').click()
+    await N('service-status').getByText(/^Connected\. Checked at \d\d:\d\d\.$/).waitFor()
+    assert.deepEqual(calls.map((c) => c.method + ' ' + c.url), ['GET info.json'], 'Check 15: one request per tap')
+    const stored = await n.evaluate(() => JSON.parse(localStorage.getItem('navigation-service-v1')).key)
+    mock.key = rotatedKey
+    calls.length = 0
+    await N('svc-test').click()
+    await N('service-status').getByText(host + ' did not accept this key. If the key was changed, open the new pairing link.').waitFor()
+    assert.equal(await n.evaluate(() => JSON.parse(localStorage.getItem('navigation-service-v1')).key), stored, 'a failed test changes nothing stored')
+    assert.match(await N('svc-facts').innerText(), /Ending 0000/)
+    mock.key = fixtureKey
+    await shot(n, 'service-test-failed')
+
+    // Check 17: Unpair, with a saved route. The saved route stays, at the top, with the no-service line.
+    await N('svc-forget').click()
+    await N('consent').waitFor({ state: 'visible' })
+    assert.equal(await N('consent-title').textContent(), 'Unpair this browser')
+    assert.equal(await N('consent-text').textContent(), 'The key for ' + host + ' is removed from this browser. Your saved route stays. To find routes here again, pair this browser.')
+    await shot(n, 'consent-unpair')
+    await n.locator('#consent button[value=yes]').click()
+    await N('service-status').getByText('Service forgotten. Your saved route stays on this device.').waitFor()
+    assert.equal(await n.evaluate(() => localStorage.getItem('navigation-service-v1')), null, 'Check 17: the key is gone from storage')
+    assert.equal(await n.evaluate(() => document.activeElement?.id), 'connect-title', 'focus goes to the Connect label')
+    await N('service-back').click()
+    assert.equal(await N('saved').isVisible(), true)
+    assert.equal(await n.evaluate(() => document.getElementById('saved').parentElement.className), 'plan-a', 'Check 23: the saved card is at the top')
+    assert.equal(await N('saved-offline').textContent(), 'No service is connected. Your saved route works; a new route needs a service.')
+    assert.equal(await n.evaluate(() => document.getElementById('service-card').parentElement.id), 'card-foot', 'the service card sits below it')
+    calls.length = 0
+    await N('open-saved').click()
+    await N('routes').waitFor({ state: 'visible' })
+    assert.equal(calls.length, 0, 'Check 23: opening a saved route sends nothing')
+    // Check 24: no Traffic section and no walk buttons with no service.
+    assert.equal(await N('traffic-section').isVisible(), false, 'Check 24: no Traffic section')
+    assert.equal(await N('check-walk').isVisible(), false)
+    assert.equal(await N('start').isVisible(), true)
+    await N('back').click()
+
+    // Check 7 again: paired anew, the route consent is asked again.
+    mock.features = { wales: true }
+    await N('open-service').click()
+    await n.evaluate((l) => (window.__clip = l), link())
+    await N('paste').click()
+    await consentOn(n)
+    await N('service-status').getByText('Connected to ' + host + '.').waitFor()
+    // Check 14: partial features, in words.
+    const partialRows = (await n.locator('#svc-features li').allTextContents()).map((r) => r.replace(/\s+/g, ' ').trim())
+    assert.equal(partialRows.filter((r) => /not offered by this service/.test(r)).length, 3, 'Check 14: three features not offered')
+    assert.equal(partialRows.filter((r) => /Not offered by this service$/.test(r)).length, 3)
+    await shot(n, 'service-connected-partial')
+    await N('service-back').click()
+    // Check 22: with the partial fixture the postcode hint says the service lacks it, and no lists row.
+    await n.fill('#to', 'CF10 3RB')
+    await N('to-results').locator('li.hint').first().waitFor()
+    assert.equal(await N('to-results').textContent(), 'Your service does not look up postcodes. Try a place, a street or coordinates.')
+    await n.fill('#to', 'qzxqzxqzx')
+    await n.waitForFunction(() => /Not in the built-in lists/.test(document.getElementById('to-results').textContent))
+    assert.equal(await N('to-results').locator('.more').count(), 0)
+    await n.fill('#to', '')
+    await pick('to', '51.4643, -3.1631')
+    await pick('from', '51.4821, -3.1811')
+    await N('find').click()
+    await N('consent').waitFor({ state: 'visible' })
+    assert.match(await N('consent-title').textContent(), /Find routes|Routes|route/i)
+    await n.locator('#consent button[value=yes]').click()
+    await N('routes').waitFor({ state: 'visible' })
+    // Check 24: the Welsh-only traffic hint and consent.
+    assert.equal(await N('traffic-note').textContent(), 'Optional. Official reports for Wales.')
+    calls.length = 0
+    await N('check-traffic').click()
+    await N('consent').waitFor({ state: 'visible' })
+    assert.equal(await N('consent-text').textContent(), 'One shared file, the same for everyone.')
+    assert.match(await N('consent-facts').innerText(), /On this device\nMatching reports to your routes\. Welsh reports expire after 20 minutes\.$/)
+    await shot(n, 'consent-traffic-wales')
+    await n.locator('#consent button[value=yes]').click()
+    await n.locator('#traffic-note', { hasText: /Traffic Wales/ }).waitFor()
+    assert.deepEqual(calls.map((c) => c.url), ['traffic/wales-v1.json'], 'only the offered file is fetched')
+    await shot(n, 'routes-traffic-wales')
+    mock.features = everything
+    await nctx.close()
+    // Check 9, 19 and 27 evidence: the screens at the four sizes, with the key field focused in the form.
+    for (const [width, height] of [[390, 844], [844, 390], [820, 1180], [1280, 800]]) {
+      const tag = width + 'x' + height
+      const { ctx, pg } = await fresh({ unpaired: true }, { width, height })
+      lastPage = pg
+      await shot(pg, 'plan-not-paired-' + tag)
+      await pg.click('#card-connect')
+      await pg.locator('#service').waitFor({ state: 'visible' })
+      await shot(pg, 'service-not-paired-' + tag)
+      await pg.click('#key-toggle')
+      await pg.focus('#key')
+      await pg.fill('#key', fixtureKey.slice(0, 42))
+      await pg.click('#key-connect')
+      assert.ok(await pg.locator('#key-connect').isVisible() && (await pg.locator('#key-connect').boundingBox()).y + 40 <= height + 400, 'the form is reachable')
+      await shot(pg, 'service-form-error-' + tag)
+      await pg.fill('#key', '')
+      await pg.evaluate((l) => (window.__clip = l), link())
+      await pg.click('#paste')
+      await consentOn(pg)
+      await pg.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      await shot(pg, 'service-connected-' + tag)
+      await pg.click('#service-back')
+      await shot(pg, 'plan-connected-' + tag)
+      await ctx.close()
+    }
+    mock.features = everything
+    // Check 30: a page opened with #pair= takes the fragment out first, then shows the pair view on touch or the consent directly.
+    {
+      const androidAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36'
+      const opened = async ({ touch, agent, hash }) => {
+        const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: touch, isMobile: touch, userAgent: agent, reducedMotion: 'reduce', colorScheme: scheme })
+        watch(ctx)
+        await ctx.addInitScript(devices, { unpaired: true })
+        // Records where the address stood at every fetch: the key must never be in it.
+        await ctx.addInitScript(() => {
+          window.__seen = []
+          const first = window.fetch.bind(window)
+          window.fetch = (...args) => (window.__seen.push(location.href), first(...args))
+        })
+        const pg = await ctx.newPage()
+        pg.setDefaultTimeout(15000)
+        await pg.goto(server.site + hash)
+        await pg.waitForSelector('body[data-ready=true]')
+        return { ctx, pg }
+      }
+      const good = '#pair=' + fixtureKey + '&service=%2Frendezvous%2F'
+      calls.length = 0
+      let { ctx: tctx, pg: t } = await opened({ touch: true, agent: androidAgent, hash: good })
+      lastPage = t
+      const seen = await t.evaluate(() => window.__seen)
+      assert.ok(seen.length > 0 && seen.every((h) => !h.includes('#pair') && !h.includes(fixtureKey)), 'Check 30: no request saw the key in the address')
+      assert.ok(!t.url().includes('pair') && !t.url().includes(fixtureKey), 'The fragment is gone from the address bar')
+      assert.equal(await t.evaluate(() => history.state), null)
+      assert.equal(calls.length, 0, 'The pair view asks nothing of the service')
+      assert.equal(await t.locator('#pair').isVisible(), true, 'Touch: the pair view shows')
+      assert.equal(await t.locator('#pair-title').textContent(), 'Connect to ' + new URL(server.site).host)
+      assert.equal(await t.evaluate(() => document.activeElement.id), 'pair-title', 'The heading is focused')
+      const href = await t.locator('#open-app').getAttribute('href')
+      assert.match(href, /^intent:\/\/pair#Intent;scheme=evenway;package=dev\.forgesworn\.navigation\.placeholder;S\.service=/)
+      assert.ok(href.endsWith(';S.key=' + fixtureKey + ';end'), 'The key travels as an extra')
+      assert.equal(decodeURIComponent(href.match(/S\.service=([^;]*);/)[1]), server.site + 'rendezvous/')
+      await shot(t, 'pair-view')
+      await t.evaluate(() => document.getElementById('open-app').addEventListener('click', (e) => e.preventDefault()))
+      await t.click('#open-app')
+      assert.equal(await t.locator('#pair-status').textContent(), 'Opening the app. If nothing happens, install the app, or use this browser.')
+      await t.click('#pair-browser')
+      await consentOn(t)
+      await t.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      assert.equal(calls.filter((c) => c.url === 'info.json').length, 1, 'Use in this browser sends one request, after the consent')
+      await tctx.close()
+      // Other platforms get the evenway: link; Not now drops the key and the link.
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: good }))
+      assert.match(await t.locator('#open-app').getAttribute('href'), /^evenway:\/\/pair#service=.*&key=/)
+      await t.click('#pair-later')
+      assert.equal(await t.locator('#pair').isHidden(), true)
+      assert.equal(await t.locator('#open-app').getAttribute('href'), '#', 'Not now drops the key from the page')
+      await tctx.close()
+      // A pointer-only device goes straight to the consent.
+      calls.length = 0
+      ;({ ctx: tctx, pg: t } = await opened({ touch: false, agent: undefined, hash: good }))
+      await t.locator('#consent').waitFor({ state: 'visible' })
+      assert.equal(calls.length, 0, 'Nothing is sent before the consent')
+      await consentOn(t)
+      await t.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      await tctx.close()
+      // A link that is not complete says so on the plan, and sends nothing.
+      calls.length = 0
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: '#pair=short&service=%2Frendezvous%2F' }))
+      assert.equal(await t.locator('#status').textContent(), 'This pairing link is not complete. Ask whoever runs the service for a new one.')
+      assert.equal(calls.length, 0)
+      await tctx.close()
+      // A link for another service is refused before anything is asked.
+      ;({ ctx: tctx, pg: t } = await opened({ touch: true, agent: undefined, hash: '#pair=' + fixtureKey + '&service=%2Felsewhere%2F' }))
+      assert.equal(await t.locator('#status').textContent(), 'This link is for another service. To use it, open its address.')
+      assert.equal(calls.length, 0)
+      await tctx.close()
+    }
+    // Stage 5: a key the service refuses asks to pair again, and pairing again clears it.
+    {
+      const { ctx: rctx, pg: r } = await fresh({})
+      lastPage = r
+      mock.key = rotatedKey
+      await r.click('#open-service')
+      await r.click('#svc-test')
+      await r.locator('#service-status', { hasText: 'did not accept this key' }).waitFor()
+      await r.click('#service-back')
+      await r.locator('#service-card-title', { hasText: 'Pair again with your service' }).waitFor()
+      assert.equal(await r.evaluate(() => document.getElementById('service-card').parentElement.id), 'card-foot', 'The card sits in the footer')
+      assert.match(await r.locator('#card-lead').textContent(), /did not accept this device's key\. If the key was changed, open the new pairing link\./)
+      await shot(r, 'plan-key-refused')
+      await r.evaluate((l) => (window.__clip = l), link(rotatedKey))
+      await r.click('#card-connect')
+      await r.click('#paste')
+      await consentOn(r)
+      await r.locator('#service-status', { hasText: 'Connected to' }).waitFor()
+      await r.click('#service-back')
+      assert.equal(await r.locator('#service-card').isHidden(), true, 'Pairing again clears the card')
+      mock.key = fixtureKey
+      await rctx.close()
+    }
+    console.log('Your service, the not-paired plan, feature gating, consent wording and Privacy and data passed')
+  }
   assert.deepEqual(unexpected, [], 'No context requested anything outside the app origin')
   assert.deepEqual(errors, [], 'No page in any context reported an error')
 } catch (e) {
