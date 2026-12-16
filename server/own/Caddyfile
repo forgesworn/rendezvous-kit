@@ -19,7 +19,7 @@
 			method GET HEAD
 			# Never serve a request that needed path cleaning to match.
 			not expression {http.request.orig_uri.path}.contains('..') || {http.request.orig_uri.path}.contains('%') || {http.request.orig_uri.path}.contains('//') || {http.request.orig_uri.path}.contains('\\')
-			path / /index.html /app.css /app.js /core.js /host.js /map.js /glyphs.js /picker.js /core.wasm /manifest.webmanifest /icon.svg /sw.js /shared/cities.json.gz /shared/landmarks.json.gz /shared/centres.bin.gz /shared/land.json
+			path / /index.html /app.css /app.js /core.js /host.js /map.js /glyphs.js /picker.js /stops.js /service.js /core.wasm /manifest.webmanifest /icon.svg /shared/cities.json.gz /shared/landmarks.json.gz /shared/centres.bin.gz /shared/land.json /sw.js
 		}
 		handle @shell {
 			header {
