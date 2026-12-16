@@ -1,6 +1,7 @@
 // Platform services for the web host. Native hosts implement the same small
 // set: fetch from the chosen service, device location, local voices and
 // local storage. Nothing here keeps a position, a search or a route history.
+import { canPair, failure, readPairing, statusKind } from './service.js'
 
 /** The routing and data service. Set it in index.html to self-host. */
 export function serviceBase(doc = document) {
@@ -12,23 +13,34 @@ export function serviceBase(doc = document) {
   return url
 }
 
-/** Read a bounded response. Never send cookies, a referrer or follow redirects. */
-export async function request(url, { body, limit = 4 << 20, timeout = 20000, signal } = {}) {
+/**
+ * Read a bounded response from the service, with this browser's key. Never
+ * send cookies or a referrer, and never follow a redirect: the key would go
+ * with it. A failure carries its class, so every screen says the same words.
+ * `key` tries a key that is not stored yet, for the one request that connects it.
+ */
+export async function request(url, { body, limit = 4 << 20, timeout = 20000, signal, key } = {}) {
+  const host = new URL(url).host
+  const paired = key ? { key } : readPairing()
+  if (!paired || !canPair(location)) throw failure('unpaired', { host })
+  const headers = { Authorization: 'Bearer ' + paired.key }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
   const res = await fetch(url, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'omit',
-    redirect: 'error',
+    redirect: 'manual',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
   }).catch((e) => {
     if (e?.name === 'AbortError' && signal?.aborted) throw e
-    // No connection, or the service cannot be reached or did not answer.
-    throw Object.assign(Error(e?.name === 'TimeoutError' ? 'The service did not answer in time.' : 'The service cannot be reached.'), { offline: true })
+    throw failure(e?.name === 'TimeoutError' ? 'timeout' : 'unreachable', { host })
   })
-  if (!res.ok) throw Error(res.status === 429 ? 'The service is busy. Try again in a minute.' : 'Service unavailable (' + res.status + ').')
+  // A refused redirect arrives opaque, so its target cannot be read or followed.
+  if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw failure('redirect', { host })
+  if (!res.ok) throw failure(statusKind(res.status, new URL(url).pathname.endsWith('/info.json')), { host, status: res.status, address: new URL('./', url).href })
   if (Number(res.headers.get('content-length')) > limit) throw Error('Response too large')
   const reader = res.body.getReader()
   const parts = []

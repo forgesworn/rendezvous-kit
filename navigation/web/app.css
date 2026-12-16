@@ -72,7 +72,7 @@ h3 { font-size: 1rem; font-weight: 700; margin: 24px 0 8px; }
 #map { position: relative; min-height: 0; overflow: hidden; background: var(--surface); }
 #canvas { width: 100%; height: 100%; display: block; }
 .sheet { background: var(--canvas); overflow-y: auto; min-height: 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
-body[data-view='plan'] #map { display: none; }
+body:is([data-view='plan'], [data-view='service']) #map { display: none; }
 body[data-view='routes'] #app { grid-template-rows: clamp(160px, 30dvh, 320px) 1fr; }
 body[data-view='routes'] #map { grid-row: 1; }
 body[data-view='routes'] #routes { grid-row: 2; }
@@ -354,7 +354,7 @@ dialog .actions button { flex: 1 1 140px; min-height: 52px; }
   #app { grid-template-columns: minmax(320px, 420px) 1fr; grid-template-rows: 1fr !important; }
   #map { grid-column: 2; grid-row: 1; }
   .sheet { grid-column: 1; grid-row: 1; border-right: 1px solid var(--line); padding-inline: 16px; }
-  body[data-view='plan'] #map { display: block; }
+  body:is([data-view='plan'], [data-view='service']) #map { display: block; }
   body[data-view='routes'] #map, body[data-view='routes'] #routes { grid-row: 1; }
   .back { position: static; margin-bottom: 12px; }
   .bar { bottom: calc(-16px - env(safe-area-inset-bottom)); margin: 0 -16px calc(-16px - env(safe-area-inset-bottom)); padding-inline: 16px; }
@@ -369,8 +369,8 @@ dialog .actions button { flex: 1 1 140px; min-height: 52px; }
 }
 /* Short landscape (a phone on a mount): the form takes two columns, with no map. */
 @media (orientation: landscape) and (max-height: 479px) {
-  body[data-view='plan'] #app { grid-template-columns: 1fr; }
-  body[data-view='plan'] #map { display: none; }
+  body:is([data-view='plan'], [data-view='service']) #app { grid-template-columns: 1fr; }
+  body:is([data-view='plan'], [data-view='service']) #map { display: none; }
   /* Two columns that scroll on their own, so Find routes stays in view beside a long list of stops. */
   #plan { grid-column: 1; border-right: 0; overflow: hidden; display: flex; flex-direction: column; }
   #plan form { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; align-items: stretch; }
@@ -422,3 +422,45 @@ dialog .actions button { flex: 1 1 140px; min-height: 52px; }
   .switch[aria-checked='true'] .track { background: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; transition: none !important; animation: none !important; } }
+
+/* ---------- Your service ---------- */
+.service-card { margin: 0 0 16px; }
+.service-card h2 { font-size: 1rem; margin-bottom: 4px; }
+.service-card .row { margin-top: 12px; }
+#card-foot .service-card { margin: 8px 0 16px; }
+.footer-buttons { display: flex; flex-direction: column; align-items: flex-start; }
+.footer-buttons button.text, .about summary { padding-inline: 0; }
+.service-body { max-width: 560px; margin: 0 auto; }
+@media (min-width: 600px) { .service-body { max-width: 640px; } }
+.service-back { margin-bottom: 8px; }
+#service-title { margin-bottom: 8px; overflow-wrap: anywhere; }
+.service-intro { margin-bottom: 8px; }
+#service h3 { margin-top: 24px; }
+#paste { width: 100%; min-height: 56px; }
+.field-hint { margin: 8px 0 8px; }
+#key-toggle { padding-inline: 0; }
+#key-form { margin-top: 8px; }
+#key-form label { font-weight: 700; margin-bottom: 4px; }
+.key-row { display: flex; gap: 8px; align-items: stretch; }
+.key-row input { flex: 1 1 0; min-width: 0; min-height: 52px; padding: 14px 16px; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--outline); border-radius: 12px; appearance: none; }
+.key-row input:focus-visible { outline: 0; border: 2px solid var(--accent); padding: 13px 15px; }
+.key-row input[aria-invalid='true'] { border: 2px solid var(--danger); padding: 13px 15px; }
+#key-connect { margin-top: 12px; width: 100%; }
+.service-facts { margin-bottom: 8px; }
+.service-facts dd { overflow-wrap: anywhere; }
+.features { list-style: none; padding: 0; margin: 0 0 16px; }
+.features li { display: grid; grid-template-columns: 24px 1fr; gap: 0 8px; margin: 8px 0; }
+.features svg { width: 24px; height: 24px; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.features .on svg { stroke: var(--accent); }
+.features .off svg { stroke: var(--muted); }
+.features .detail { grid-column: 2; color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+#svc-test { width: 100%; }
+.credit-list { list-style: none; padding: 0; color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+.credit-list li { margin: 4px 0; }
+@media (orientation: landscape) and (max-height: 479px) { #service-title { font-size: 1.25rem; } }
+@media (forced-colors: active) { .key-row input { border: 1px solid ButtonText; } }
+body[data-service='off'] #reroute { display: none; }
+body[data-walks='off'] :is(#check-first-walk, #check-walk) { display: none; }
+body[data-traffic='off'] #traffic-section { display: none; }
+@media (orientation: landscape) and (max-height: 479px) { .service-card .rest { display: none; } }
+#service button.text { padding-inline: 0; }

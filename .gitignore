@@ -12,3 +12,6 @@ dist/
 .claude/
 .mcp.json
 /artifacts/
+
+# Your own service for test builds: address and key, never committed
+/navigation/local/

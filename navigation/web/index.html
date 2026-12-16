@@ -28,6 +28,7 @@
         <form id="search" autocomplete="off" novalidate>
           <div class="plan-a">
             <h1 id="plan-title">Where to?</h1>
+            <div id="card-top"></div>
             <div class="field">
               <label for="to" class="sr-only">Destination</label>
               <input id="to" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="to-results" aria-describedby="to-error" />
@@ -72,6 +73,7 @@
             <button id="find" type="submit" class="primary">Find routes</button>
             <button id="cancel-find" type="button" class="secondary" hidden>Cancel</button>
             <p id="status" class="status" role="status" aria-live="polite"></p>
+            <div id="card-foot"></div>
             <div id="saved" class="card saved" hidden>
               <h2 id="saved-title">Saved route</h2>
               <p class="saved-name"><strong id="saved-name"></strong></p>
@@ -82,7 +84,10 @@
                 <button id="forget-saved" type="button" class="text danger">Delete</button>
               </div>
             </div>
-            <p class="privacy-line">Postcodes, routes, traffic reports and the full place lists are requested from <span class="host"></span> only after you agree, and each request shows <span class="host"></span> your IP address. No account, ads, analytics or tracking.</p>
+            <p id="privacy-line" class="privacy-line"></p>
+            <div class="footer-buttons">
+              <button id="open-service" type="button" class="text">Your service</button>
+            </div>
             <details class="about">
               <summary>Privacy and data</summary>
               <h3>What this app never does</h3>
@@ -90,20 +95,23 @@
               <h3>What leaves this device, and when</h3>
               <p>You are asked first. Saying no sends nothing.</p>
               <ul>
-                <li>A postcode lookup sends only the area letters to <span class="host"></span>.</li>
-                <li>Finding routes sends your start and destination to <span class="host"></span>. If you set the start with Use my location, that start is your position.</li>
+                <li>A postcode lookup sends only the area letters to <span class="svc"></span>.</li>
+                <li>Finding routes sends your start and destination to <span class="svc"></span>. If you set the start with Use my location, that start is your position.</li>
                 <li>A trip with stops sends one request for each leg, carrying only that leg's two points. Requests from one IP address can be linked, so together they can show the whole trip.</li>
                 <li>A new route from where you are sends your current position and the destination.</li>
                 <li>Checking traffic downloads two shared files and sends nothing about your routes.</li>
                 <li>Searching the full place lists downloads two shared files and sends nothing about your search. They are kept only until you close this page.</li>
                 <li>Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.</li>
-                <li>Every request shows <span class="host"></span> your IP address.</li>
+                <li>Every request carries your service key and shows <span class="svc"></span> your IP address. Whoever runs it can see each request.</li>
+                <li>Your service key is sent only to your service, with every request. It is not a device ID: every device paired with the service uses the same key.</li>
+                <li>This app sends nothing to its makers. They run no service for it.</li>
+                <li>This browser keeps your service key until you unpair it.</li>
                 <li>While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.</li>
                 <li>A route you save stays on this device until you delete it. This app keeps its own files so it opens without a connection.</li>
               </ul>
               <h3>Data</h3>
               <ul>
-                <li>Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).</li>
+                <li>Road routes are calculated by your service, with Valhalla, from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright). Your service lists its own data and dates under Your service.</li>
                 <li>Town names and postcodes from GeoNames, CC BY 4.0.</li>
                 <li>Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.</li>
                 <li>Contains Royal Mail data © Royal Mail copyright and database right 2022.</li>
@@ -114,6 +122,55 @@
             </details>
           </div>
         </form>
+      </section>
+
+      <section id="service-card" class="card service-card" aria-labelledby="service-card-title" hidden>
+        <h2 id="service-card-title">Pair this browser</h2>
+        <p id="service-card-body"><span id="card-lead"></span><span id="card-rest" class="rest"></span></p>
+        <div class="row">
+          <button id="card-connect" type="button" class="secondary">Pair this browser</button>
+          <button id="card-later" type="button" class="text">Not now</button>
+        </div>
+      </section>
+
+      <section id="service" class="sheet" aria-labelledby="service-title" hidden>
+        <div class="service-body">
+          <button id="service-back" type="button" class="secondary service-back">Back</button>
+          <h2 id="service-title" tabindex="-1">Your service</h2>
+          <p id="service-intro" class="service-intro"></p>
+          <p id="service-status" class="status" role="status" aria-live="polite"></p>
+          <div id="svc-none">
+            <h3 id="connect-title" tabindex="-1">Connect</h3>
+            <button id="paste" type="button" class="primary">Paste pairing link</button>
+            <p class="hint field-hint">Copy the link from your service’s setup.</p>
+            <button id="key-toggle" type="button" class="text" aria-expanded="false" aria-controls="key-form">Enter the key</button>
+            <form id="key-form" hidden novalidate>
+              <label for="key">Key</label>
+              <div class="key-row">
+                <input id="key" type="password" autocomplete="current-password" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="key-error" />
+                <button id="key-show" type="button" class="text" aria-pressed="false" aria-label="Show key">Show</button>
+              </div>
+              <p id="key-error" class="error" hidden></p>
+              <button id="key-connect" type="submit" class="secondary">Connect</button>
+            </form>
+            <p id="svc-nolink" class="hint"></p>
+          </div>
+          <div id="svc-yes" hidden>
+            <dl id="svc-facts" class="facts service-facts"></dl>
+            <h3>What it offers</h3>
+            <ul id="svc-features" class="features"></ul>
+            <button id="svc-test" type="button" class="secondary">Test connection</button>
+            <p class="hint field-hint">Sends one request to <span class="host"></span>.</p>
+            <p class="hint">To use another service, open its address.</p>
+            <button id="svc-forget" type="button" class="text danger">Unpair this browser</button>
+            <h3>Who sees your routes</h3>
+            <p id="svc-sees"></p>
+            <div id="svc-credits">
+              <h3>Credits from this service</h3>
+              <ul id="svc-credit-list" class="credit-list"></ul>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section id="routes" class="sheet" aria-labelledby="routes-title" hidden>
