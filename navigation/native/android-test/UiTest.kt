@@ -17,6 +17,8 @@ fun main() {
     check(missedWay(0.0, 0.0) == null, "a route that reaches both ends misses nothing")
     check(missedWay(0.0, 120.2) == "Ends about 120 m from the destination", "a road that ends short")
     check(missedWay(1234.0, 40.0) == "Starts about 1.2 km from your start and ends about 40 m from the destination", "both ends")
+    check(legEnds(0, 3) == Pair("your start", "stop 1") && legEnds(1, 3) == Pair("stop 1", "stop 2") && legEnds(2, 3) == Pair("stop 2", "the destination"), "a leg's ends")
+    check(missedWay(70.0, 40.0, "stop 1", "stop 2") == "Starts about 70 m from stop 1 and ends about 40 m from stop 2", "a leg between stops names them")
     check(glyphFor(10) == Glyph("right", false, null), "right")
     check(glyphFor(15) == Glyph("right", true, null), "left is the right glyph mirrored")
     check(glyphFor(7)?.shape == "straight", "becomes shows straight")

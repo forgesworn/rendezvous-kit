@@ -350,7 +350,10 @@ async function runGallery() {
       await sleep(1800)
       for (const n of (await screen()).filter((n) => n.scrollable === 'true' && n.bounds)) {
         const [x1, y1, x2, y2] = n.bounds.match(/\d+/g).map(Number)
-        for (let i = 0; i < 3; i++) await adb('shell', 'input', 'swipe', String((x1 + x2) >> 1), String(y2 - 60), String((x1 + x2) >> 1), String(y1 + 60), '250')
+        // Well inside the list: a swipe from its foot starts in the gesture bar on an edge-to-edge screen, which goes home.
+        const from = Math.round(y1 + (y2 - y1) * 0.7)
+        const to = Math.round(y1 + (y2 - y1) * 0.25)
+        for (let i = 0; i < 3; i++) await adb('shell', 'input', 'swipe', String((x1 + x2) >> 1), String(from), String((x1 + x2) >> 1), String(to), '250')
       }
     }
     if (state === 'guide-lanes') await waitFor((n) => /^Lanes? [\d–, ]+ of \d+$/.test(n.text ?? ''), 'the lane diagram')
@@ -1031,7 +1034,10 @@ try {
   await adb('shell', 'am', 'force-stop', PACKAGE)
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
   await waitFor(withText('Find routes'), 'the plan screen after a cold start')
-  await waitFor(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line, from the device\'s own connection record')
+  // The line sits under Find routes, which the "Add a stop" row moves below the fold on a
+  // phone: scroll to it, then back to the top for the saved card.
+  await scrolled(withText('You are offline. Your saved route works; a new route needs a connection.'), 'the offline line, from the device\'s own connection record')
+  for (let i = 0; i < 4; i++) await adb('shell', 'input', 'swipe', '540', '700', '540', '1500', '300')
   await scrolled(withText('Saved route'), 'the saved route card')
   await scrolled(containing(`${dest}`), 'the saved route name')
   await scrolled((n) => n['content-desc'] === `Open saved route to ${dest}`, 'Open')
@@ -1108,9 +1114,22 @@ try {
     await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
     await waitFor(withText('Find routes'), 'the plan screen in a new visit')
   }
+  // The emulator's keyboard now and then adds a stray letter to typed text, so what lands in the
+  // field is read back, and cleared and typed again when it differs.
+  const typeChecked = async (test, text) => {
+    for (let tries = 0; ; tries++) {
+      await adb('shell', 'input', 'text', text)
+      await sleep(300)
+      const now = (await screen()).find(test)?.text
+      if (now === text || tries === 2) return
+      await adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END')
+      await adb('shell', 'input', 'keyevent', ...Array(40).fill('KEYCODE_DEL'))
+    }
+  }
+  const focusedField = (n) => n.class === 'android.widget.EditText' && n.focused === 'true'
   const place = async (node, p) => {
     await tap(node)
-    await adb('shell', 'input', 'text', `${p.lat},${p.lon}`)
+    await typeChecked(focusedField, `${p.lat},${p.lon}`)
     await tap(await waitFor(containing('Typed coordinates'), 'the typed coordinates match'))
     await waitFor((n) => n.class === 'android.widget.EditText' && n.text === name5(p), 'the chosen ' + name5(p))
   }
@@ -1120,8 +1139,11 @@ try {
     await tap(await scrolled(withText('Add a stop'), 'Add a stop'))
     // The new row takes focus and the keyboard.
     await waitFor(stopField(i), 'the new stop field')
-    await adb('shell', 'input', 'text', `${p.lat},${p.lon}`)
-    await tap(await waitFor(containing('Typed coordinates'), 'the stop match'))
+    await typeChecked(stopField(i), `${p.lat},${p.lon}`)
+    // A lower stop's matches can sit under the keyboard, which is drawn over the plan, so the
+    // keyboard goes down before the tap rather than the tap landing on a key.
+    await keyboardDown()
+    await tap(await scrolled(containing('Typed coordinates'), 'the stop match'))
     await waitFor((n) => stopField(i)(n) && n.text === name5(p), 'the chosen stop ' + i)
   }
   const routeCalls = () => service_calls().filter((c) => c.path === '/rendezvous/api/route')
@@ -1249,6 +1271,9 @@ try {
   await waitFor(withText(pinNames[1] + ' to ' + pinNames[2] + ' · Car'), 'the leg supporting line')
   const legNow = tripBy([0, 0, 0]).summary(stays).legs[1]
   await waitFor(withText(`In this trip: ${duration(legNow.minutes)} · ${distance(legNow.km * 1000)}`), 'the trip figure for the leg')
+  // A leg between stops names them where a single route says "your start" and "the destination".
+  await scrolled(withText('Starts about 70 m from stop 1 and ends about 40 m from stop 2'), 'the gap, named by stop')
+  assert.ok(!(await screen()).some(containing('from your start')), 'A later leg does not say "your start"')
   await tap(await scrolled(withText('Check the final walk'), 'the final walk offer'))
   assert.ok(!(await screen()).some(withText('Check the first walk')), 'No first walk after leg 1')
   await asking('Check the final walk')
@@ -1261,12 +1286,21 @@ try {
   await tap(await waitFor(isNo, 'Not now'))
   await sleep(600)
   assert.equal(calls.length, beforeStopWalk, 'Refusing the walk check sends nothing')
-  const legOptions = (await screen()).filter((n) => n.checkable === 'true' && /^\d+ min, /.test(n.text ?? ''))
+  // The option cards sit above the walk offer, so they are gathered from the top of the view down.
+  const isOption = (n) => n.checkable === 'true' && /^\d+ min, /.test(n.text ?? '')
+  await toTop()
+  const seenOptions = new Map()
+  for (let i = 0; i < 6 && seenOptions.size < 2; i++) {
+    for (const n of (await screen()).filter(isOption)) seenOptions.set(n.text, n)
+    if (seenOptions.size < 2) await adb('shell', 'input', 'swipe', '540', '1400', '540', '1000', '300')
+  }
+  const legOptions = [...seenOptions.values()]
   assert.equal(legOptions.length, 2, 'Both options of the leg')
   await shot('8-routes-stops-leg')
-  await tap(legOptions[1])
+  await tap(await scrolled((n) => isOption(n) && n.text === legOptions[1].text, 'the leg\'s second option'))
   words = wordsFor([0, 1, 0])
   const legAfter = tripBy([0, 1, 0]).summary(stays).legs[1]
+  await toTop()
   await waitFor(withText(`In this trip: ${duration(legAfter.minutes)} · ${distance(legAfter.km * 1000)}`), 'the trip figure after the change')
   await tap(await waitFor(withBack, 'Back to the trip'))
   await waitFor(withText('Trip to ' + pinNames[3]), 'the trip again')
@@ -1450,8 +1484,9 @@ try {
   assert.ok(!(await screen()).some(containing('Open a trip with stops one part at a time')), 'No core refusal reaches the person')
   await shot('8-routes-saved-stops')
   await begin(false)
-  await fix([pins[0].lat, pins[0].lon])
-  await waitFor(startsWith('Drive south on the bay road.'), 'the saved trip followed offline, part 0')
+  // On the road where leg 1 begins: the start pin is off the road, and the saved trip has no walks.
+  await fix(legPath[0][0])
+  await waitFor(startsWith(stopsFix.legs[0].response.trip.legs[0].maneuvers[0].instruction), 'the saved trip followed offline, part 0')
   await tap(await waitFor(withText('Stop'), 'Stop'))
   await toTop()
   await waitFor(containing('Guidance stopped on leg 1 of 3. Location is off.'), 'back on the saved trip')

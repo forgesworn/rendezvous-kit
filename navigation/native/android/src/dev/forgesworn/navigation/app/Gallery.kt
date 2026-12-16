@@ -71,11 +71,11 @@ object Gallery {
         // ---------- Trips with stops: bayStops through the real core ----------
         val bay = data.getJSONObject("stops")
         val bayLegs = bay.getJSONArray("legs")
-        val bayNames = bay.getJSONObject("names")
+        val bayNames = bay.getJSONArray("names")
         fun at(o: JSONObject) = Pair(o.getDouble("lat"), o.getDouble("lon"))
         val bayPlaces = listOf(bayLegs.getJSONObject(0).getJSONObject("request").getJSONObject("from"), bayLegs.getJSONObject(0).getJSONObject("request").getJSONObject("to"),
             bayLegs.getJSONObject(1).getJSONObject("request").getJSONObject("to"), bayLegs.getJSONObject(2).getJSONObject("request").getJSONObject("to"))
-        val bayNameList = listOf(names.getString("from"), "Senedd", "Harbour Road", "Cardiff Castle")
+        val bayNameList = listOf(names.getString("from")) + (0 until bayNames.length()).map { bayNames.getString(it) }
         fun placeAt(i: Int, name: String = bayNameList[i]) = Place(name, at(bayPlaces[i]).first, at(bayPlaces[i]).second)
         val stays = bay.getJSONArray("stays").let { a -> (0 until a.length()).map { a.getInt(it) } }
 

@@ -973,6 +973,8 @@ class MainActivity : Activity() {
     private fun openLeg(k: Int) {
         v.openLeg(k)
         render()
+        // A leg view opens at its heading, not at the trip list's scroll position.
+        generateSequence(routesTo.parent) { it.parent }.filterIsInstance<ScrollView>().forEach { it.scrollTo(0, 0) }
         routesTo.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED)
     }
 
@@ -1128,7 +1130,8 @@ class MainActivity : Activity() {
             val via = if (viaArray.length() > 0) "via " + (0 until min(2, viaArray.length())).joinToString(" and ") { viaArray.getString(it) } else null
             val reasons = route.getJSONArray("reasons").let { r -> (0 until r.length()).map { r.getString(it) } }
             val gaps = route.getJSONArray("gaps")
-            val missed = missedWay(gaps.getDouble(0), gaps.getDouble(1))
+            val ends = if (t != null && leg != null) legEnds(leg, t.legs.size) else Pair("your start", "the destination")
+            val missed = missedWay(gaps.getDouble(0), gaps.getDouble(1), ends.first, ends.second)
             val walks = route.optString("walks").takeIf { it.isNotEmpty() }
             val flags = listOfNotNull(
                 if (route.optBoolean("toll")) "Tolls" else null,
