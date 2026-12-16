@@ -108,6 +108,12 @@
           <p id="routes-from" class="supporting"></p>
           <p id="routes-status" class="status" role="status" aria-live="polite"></p>
           <ol id="route-list" class="route-list"></ol>
+          <section id="walks-section" class="walks" aria-labelledby="walks-title" hidden>
+            <h3 id="walks-title">Walking</h3>
+            <p id="walks-note" class="hint"></p>
+            <button id="check-first-walk" type="button" class="text" hidden>Check the first walk</button>
+            <button id="check-walk" type="button" class="text" hidden>Check the final walk</button>
+          </section>
           <section id="traffic-section" class="traffic" aria-labelledby="traffic-title">
             <h3 id="traffic-title">Traffic</h3>
             <button id="check-traffic" type="button" class="text">Check traffic reports</button>
@@ -148,6 +154,7 @@
           <p class="trip"><span id="eta"></span> <span id="left"></span></p>
           <p id="arrival" class="trip arrival" hidden></p>
           <button id="reroute" type="button" class="action" hidden>New route from here</button>
+          <button id="next-stage" type="button" class="action" hidden></button>
           <div class="controls">
             <button id="voice" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span><span>Voice</span></button>
             <button id="stop" type="button" class="stop">Stop</button>

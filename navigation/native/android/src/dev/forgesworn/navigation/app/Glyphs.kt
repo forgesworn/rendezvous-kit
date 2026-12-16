@@ -57,7 +57,8 @@ val GLYPH_PATHS = mapOf(
 data class Lane(val directions: List<String>, val active: Boolean, val selected: String?)
 
 /** The core's cue for the junction ahead; [at] is the time of the fix it came with, in ms. */
-class LaneCue(val order: Int, val lanes: List<Lane>, val until: Double, val choice: String, val described: String, val at: Double)
+/** [atTurn]: the lanes are at the turn itself, whose own distance says when. */
+class LaneCue(val order: Int, val lanes: List<Lane>, val until: Double, val choice: String, val described: String, val at: Double, val atTurn: Boolean = false)
 
 /** Lane arrows on the planner's 32 x 36 grid (docs/lanes.js), the same strings as web/glyphs.js.
  *  A left arrow is the right one mirrored; Valhalla gives no side for a U-turn, so it is a plain U. */

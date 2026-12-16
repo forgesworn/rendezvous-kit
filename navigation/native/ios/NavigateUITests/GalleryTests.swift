@@ -44,6 +44,9 @@ final class GalleryTests: XCTestCase {
         case "guide-rerouting": return app.buttons["Finding a new route…"]
         case "guide-rerouted": return text("label CONTAINS 'New route ready'")
         case "guide-arrived", "guide-arrived-gap": return text("label == 'Arrived'")
+        case "routes-walks": return text("identifier == 'walks-note' AND label BEGINSWITH 'First walk · '")
+        case "guide-first-walk-end": return app.buttons["Next · Drive"]
+        case "guide-road-end": return app.buttons["Next · Final walk"]
         // The picker's readout appears once its map has settled after the first layout.
         case "picker-wide": return text("identifier == 'picker-readout' AND label CONTAINS 'Zoom in'")
         case "picker-ready": return app.buttons["picker-use"]
@@ -83,7 +86,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -142,13 +145,14 @@ final class GalleryTests: XCTestCase {
                                     let pinned = [app.buttons["stop"], app.switches["Voice"], app.buttons["save"], app.buttons["start"]]
                                         .filter { $0.exists }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
                                     let underPinned = issue.compactDescription.hasPrefix("Contrast failed") && (issue.element?.frame.intersects(pinned) ?? false)
-                                    // Beside a dark fill (the new-route button off route, the "New route ready." banner) the audit
+                                    // Beside a dark fill (the new-route button off route, the "New route ready." banner, the Next button
+                                    // at the end of a stage, above "Location stopped.") the audit
                                     // judges the arrival lines failed, although they are guide tokens on white (7.59:1 at their
                                     // palest). The same run measures them from the pixels on iPhone and iPad at the default text size
                                     // (scripts/contrast-guidance.mjs, which fails under 7:1); at AX5 they are the same tokens, read by
                                     // eye. Recorded here, not counted.
                                     let arrival = name.hasPrefix("guide-") && issue.compactDescription.hasPrefix("Contrast failed")
-                                        && (issue.element.map { $0.label.hasPrefix("Arrive about") || $0.label.contains(" · ") } ?? false)
+                                        && (issue.element.map { element in ["Arrive about", "First walk ends about", "Road route ends about", "Location stopped."].contains { element.label.hasPrefix($0) } || element.label.contains(" · ") } ?? false)
                                     // On iPad a consent sheet floats over the screen it was asked from. That screen's text shows dimmed
                                     // behind it but is hidden from VoiceOver while the sheet is up, which the audit reports as text
                                     // without an element.

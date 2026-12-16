@@ -122,7 +122,7 @@ extension UIViewController {
 }
 
 /// Disclosures asked about every time, whose answer is never kept.
-let everyTimeDisclosures: Set<String> = ["reroute", "save"]
+let everyTimeDisclosures: Set<String> = ["reroute", "save", "firstWalk", "walk"]
 
 /// What each consent says: title, lede, labelled facts and the verb.
 struct Disclosure {
@@ -146,8 +146,20 @@ func disclosure(_ kind: String, _ arg: String?) -> Disclosure {
                           facts: [("Sent to", Service.host), ("What is sent", "Your start and destination, nothing else."),
                                   ("The server sees", "Your IP address and these two points. Repeated requests can reveal your movement."), ("On this device", "Comparing the routes.")], verb: "Find routes")
     case "reroute":
+        // `arg` is "staged" when the journey has walks, so a new route runs to this part's end.
+        let what = arg == "staged" ? "Your current position and where this part of the journey ends." : "Your current position and the destination."
         return Disclosure(title: "New route from here", lede: "A new route is calculated on the server.",
-                          facts: [("Sent to", Service.host), ("What is sent", "Your current position and the destination."), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
+                          facts: [("Sent to", Service.host), ("What is sent", what), ("The server sees", "Your IP address and where you are now.")], verb: "Find new route")
+    case "firstWalk", "walk":
+        // `arg` is the straight-line gap in metres.
+        let first = kind == "firstWalk"
+        let gap = distance(Double(arg ?? "") ?? 0)
+        return Disclosure(title: first ? "Check the first walk" : "Check the final walk",
+                          lede: first ? "The road route starts about \(gap) from your start, in a straight line." : "The road route ends about \(gap) from the destination, in a straight line.",
+                          facts: [("Sent to", Service.host),
+                                  ("What is sent", first ? "Your start and where the road route begins, nothing else." : "Where the road route ends and your destination, nothing else."),
+                                  ("The server sees", "Your IP address and these two points."),
+                                  ("Then", "A walk that reaches both points is added to this route. Check parking and access.")], verb: "Check walk")
     case "traffic":
         return Disclosure(title: "Check traffic reports", lede: "Two shared files, the same for everyone.",
                           facts: [("Sent to", Service.host), ("What is sent", "Nothing about your routes."), ("The server sees", "Your IP address."),

@@ -19,7 +19,12 @@ const full = fullLists()
 // The mocked ForgeSworn service. It runs in the local server, so every
 // browser sends it real requests, including through a service worker.
 const calls = []
-const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null }
+const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null, rerouteShort: false, refuseWalk: false, walks: [] }
+const walkTurns = [
+  { type: 1, text: 'Walk south on the footway.' },
+  { type: 10, text: 'Turn right onto the footway.' },
+  { type: 4, text: 'You have arrived at your destination.' },
+]
 const edinburgh = edinburghDrive()
 // Carlisle to Lockerbie: it crosses the border at Gretna, so only part of it is in Scotland.
 const border = trip(
@@ -39,13 +44,26 @@ async function answer(req, res, path) {
   calls.push(entry)
   const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
   if (path === 'api/route' && req.method === 'POST') {
-    const [from] = JSON.parse(entry.body).locations
+    const sent = JSON.parse(entry.body)
+    const [from] = sent.locations
+    // A walk check: one walking route between the two points, with a dog-leg,
+    // or, when told to refuse, one that stops 45 m short.
+    if (sent.costing === 'pedestrian' && !sent.alternates) {
+      const to = sent.locations[1]
+      const corners = mock.refuseWalk
+        ? [[from.lat, from.lon], [to.lat + 45 / 111_320, to.lon]]
+        : [[from.lat, from.lon], [(from.lat + to.lat) / 2, from.lon + 0.0004], [to.lat, to.lon]]
+      const walked = trip(corners, walkTurns.slice(corners.length === 2 ? 1 : 0), { speed: 1.4 })
+      mock.walks.push(walked.path)
+      return json({ trip: walked.trip })
+    }
     if (from.lat > 55) return json({ trip: edinburgh.trip })
     if (from.lat > 54.5) return json({ trip: border.trip })
     // A router snaps a new start to the road; rejoin the first drive.
     if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+      // Told to fall short, it stops 80 m before the route's end.
       mock.rerouted = trip(
-        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [mock.rerouteShort ? 51.4643 + 80 / 111_320 : 51.4643, -3.1632]],
         [
           { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
           { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
@@ -335,7 +353,7 @@ try {
   await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 120)])
   await $('lanes').waitFor({ state: 'visible' })
   assert.equal(await $('lanes-choice').textContent(), 'Lanes 2–3 of 3')
-  assert.match(await $('lanes-when').textContent(), /^In \d+ m$/)
+  assert.ok(await $('lanes-when').isHidden(), "These lanes are at the turn, so the turn's own distance says when")
   assert.equal(await $('lanes-row').getAttribute('aria-label'), 'From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right')
   assert.deepEqual(await $('lanes-row').locator('> span').evaluateAll((tiles) => tiles.map((t) => t.className)), ['other', 'preferred', 'preferred'])
   await shot(page, 'guide-lanes')
@@ -672,6 +690,157 @@ try {
   await shot(w, 'routes-gap')
   await walks.close()
   console.log('route ends passed')
+
+  // First and final walks: each is a separate, consented request for a walking
+  // route between a pin and the road's end; guidance then runs in stages.
+  const walking = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(walking)
+  await walking.addInitScript(devices)
+  const k = await walking.newPage()
+  k.setDefaultTimeout(15000)
+  await k.goto(server.site)
+  await k.waitForSelector('body[data-ready=true]')
+  const pin = [Number((roadEnd[0] - 120 / 111_000).toFixed(5)), Number(roadEnd[1].toFixed(5))]
+  await k.fill('#to', pin.join(', '))
+  await k.locator('#to-results button').first().click()
+  await k.fill('#from', '51.48310, -3.18220')
+  await k.locator('#from-results button').first().click()
+  await k.click('#find')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#walks-section').waitFor()
+  assert.ok((await k.locator('#check-first-walk').isVisible()) && (await k.locator('#check-walk').isVisible()), 'Both walks are offered')
+  const routeCalls = () => calls.filter((c) => c.url === 'api/route')
+  const asked = routeCalls().length
+  await k.click('#check-walk')
+  await k.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
+  assert.match(await k.locator('#consent-facts').innerText(), /Where the road route ends and your destination, nothing else\.\nThe server sees\nYour IP address and these two points\./)
+  await shot(k, 'consent-walk')
+  await k.locator('#consent button[value=no]').click()
+  await k.locator('#routes-status', { hasText: 'No request sent.' }).waitFor()
+  assert.equal(routeCalls().length, asked, 'Refusing a walk check sends nothing')
+  mock.refuseWalk = true
+  await k.click('#check-walk')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: 'Could not confirm a walking connection. Check access across the 120 m gap.' }).waitFor()
+  mock.refuseWalk = false
+  await k.click('#check-walk')
+  await k.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: /^Final walk added\.$/ }).waitFor()
+  await k.locator('#walks-note', { hasText: /^Final walk · \d+ m · \d+ min\. Check parking and access\.$/ }).waitFor()
+  await k.click('#check-first-walk')
+  await k.locator('#consent-title', { hasText: 'Check the first walk' }).waitFor()
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: /^First walk added\.$/ }).waitFor()
+  await k.locator('#walks-note', { hasText: /^First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min\. Check parking and access\.$/ }).waitFor()
+  const checks = routeCalls().slice(asked)
+  assert.equal(checks.length, 3, 'One request per consented check')
+  const decoded = (p) => [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6]
+  const ends = [
+    [decoded(paths[0].at(-1)), pin],
+    [decoded(paths[0].at(-1)), pin],
+    [[51.4831, -3.1822], decoded(paths[0][0])],
+  ]
+  checks.forEach((c, i) => {
+    const body = JSON.parse(c.body)
+    assert.equal(body.costing, 'pedestrian')
+    assert.equal(body.alternates, undefined, 'A walk check asks for one route')
+    assert.deepEqual(body.locations.map((l) => [l.lat, l.lon]), ends[i], 'A walk check carries only the two points')
+    assert.deepEqual(Object.keys(body).sort(), ['costing', 'directions_type', 'language', 'locations', 'units'])
+  })
+  const card = k.locator('#route-list li').first()
+  assert.match(await card.innerText(), /First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min/)
+  assert.equal(await card.locator('.route-missed').count(), 0, 'A checked walk replaces the straight-line gap')
+  assert.match(await card.locator('input').getAttribute('aria-label'), /First walk · \d+ m · \d+ min · Final walk/)
+  assert.ok(!(await k.locator('#check-first-walk').isVisible()) && !(await k.locator('#check-walk').isVisible()), 'A checked walk is not offered again')
+  assert.match(await k.locator('#walks-note').textContent(), /\. Check parking and access\.$/)
+  await shot(k, 'routes-walks')
+  // Saved with both walks.
+  await k.click('#save')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: 'Saved on this device' }).waitFor()
+  // Stage 1, the first walk. Location starts on Start.
+  await k.click('#start')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide').waitFor({ state: 'visible' })
+  await k.waitForFunction(() => window.__geo.starts === 1)
+  assert.equal(await k.locator('#turn-text').textContent(), 'Walk south on the footway.')
+  assert.match(await k.locator('#eta').textContent(), /^First walk ends about \d\d:\d\d$/)
+  const firstPath = mock.walks.at(-1)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(firstPath, 0, Infinity, 15)])
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[firstPath.at(-1), firstPath.at(-1), firstPath.at(-1)]])
+  await k.locator('#turn-text', { hasText: 'First walk ends here. Check access, then select Drive when ready.' }).waitFor()
+  assert.equal(await k.locator('#turn-distance').textContent(), '')
+  assert.equal(await k.locator('#next-stage').textContent(), 'Next · Drive')
+  assert.equal(await k.locator('#stop').textContent(), 'Stop')
+  assert.deepEqual(await k.evaluate(() => [window.__geo.watches.size, window.__geo.starts]), [0, 1], 'A stage end stops location')
+  await shot(k, 'guide-first-walk-end')
+  // Stage 2, the road, starts only on the tap.
+  await k.click('#next-stage')
+  await k.waitForFunction(() => window.__geo.starts === 2)
+  assert.match(await k.locator('#eta').textContent(), /^Road route ends about \d\d:\d\d$/)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 600, 40)])
+  // Off the road: a new route runs to the road's end, never past it.
+  const [olat, olon] = along(paths[0], 600, 600)[0]
+  const off = Array.from({ length: 6 }, (_, n) => [olat, olon + (250 + n * 10) / 69000])
+  for (let n = 0; n < off.length; n++) await k.evaluate(([pts, t]) => window.__emit(pts, 8, t), [[off[n]], n * 1000])
+  await k.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  mock.rerouteShort = true
+  await k.click('#reroute')
+  await k.locator('#consent-title', { hasText: 'New route from here' }).waitFor()
+  assert.match(await k.locator('#consent-facts').innerText(), /Your current position and where this part of the journey ends\./)
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide-status', { hasText: 'No new route that keeps to this journey. Head back to the route.' }).waitFor()
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 1, 'A refused replacement keeps location running')
+  mock.rerouteShort = false
+  await k.click('#reroute')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide-status', { hasText: 'New route ready.' }).waitFor()
+  const reroutes = routeCalls().slice(asked + 3).map((c) => JSON.parse(c.body).locations.map((l) => [l.lat, l.lon]))
+  assert.equal(reroutes.length, 2)
+  for (const [from, to] of reroutes) {
+    assert.deepEqual(from, off.at(-1), 'A new route starts at the last position')
+    assert.deepEqual(to, decoded(paths[0].at(-1)), "and ends at the road's end, not the destination")
+  }
+  await k.evaluate(([pts]) => window.__emit(pts), [along(mock.rerouted.path, 0, Infinity, 25)])
+  const roadLast = decoded(paths[0].at(-1))
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[roadLast, roadLast, roadLast]])
+  await k.locator('#turn-text', { hasText: /^Road route ends here\. Once stopped, select Final walk for the last \d+ min\. Check access\.$/ }).waitFor()
+  assert.equal(await k.locator('#next-stage').textContent(), 'Next · Final walk', 'A new road route keeps the final walk')
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 0)
+  await shot(k, 'guide-road-end')
+  // Stage 3, the final walk, to the pin.
+  await k.click('#next-stage')
+  await k.waitForFunction(() => window.__geo.starts === 3)
+  assert.match(await k.locator('#eta').textContent(), /^Arrive about \d\d:\d\d$/)
+  const finalPath = mock.walks.find((p) => Math.abs(p[0][0] - roadLast[0]) < 1e-5 && Math.abs(p.at(-1)[0] - pin[0]) < 1e-5)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(finalPath, 0, Infinity, 15)])
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[finalPath.at(-1), finalPath.at(-1), finalPath.at(-1)]])
+  await k.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  assert.equal(await k.locator('#turn-text').textContent(), 'You have arrived.')
+  assert.ok(!(await k.locator('#next-stage').isVisible()))
+  assert.equal(await k.locator('#stop').textContent(), 'Done')
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 0)
+  assert.equal(routeCalls().length, asked + 5, 'Following the stages sent only the two new routes asked for')
+  await k.click('#stop')
+  await k.locator('#routes-status', { hasText: 'You arrived. Location is off.' }).waitFor()
+  // The saved route keeps its walks, and starts with the first one.
+  await k.reload()
+  await k.waitForSelector('body[data-ready=true]')
+  await k.locator('#open-saved').click()
+  await k.locator('#route-list li', { hasText: /First walk · \d+ m · \d+ min · Final walk/ }).waitFor()
+  await k.click('#start')
+  await k.locator('#consent button[value=yes]').click()
+  await k.waitForFunction(() => window.__geo.starts === 1) // counted afresh since the reload
+  assert.match(await k.locator('#eta').textContent(), /^First walk ends about \d\d:\d\d$/)
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[firstPath.at(-1), firstPath.at(-1), firstPath.at(-1)]])
+  await k.locator('#next-stage', { hasText: 'Next · Drive' }).waitFor()
+  // Stop at a stage end is a stop, not an arrival.
+  await k.click('#stop')
+  await k.locator('#routes-status', { hasText: 'Guidance stopped. Location is off.' }).waitFor()
+  assert.equal(routeCalls().length, asked + 5, 'A saved journey with walks sends nothing')
+  await walking.close()
+  console.log('walks passed')
 
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })

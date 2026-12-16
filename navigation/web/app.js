@@ -172,15 +172,28 @@ const disclosures = {
     ],
     yes: 'Start guidance',
   }),
-  reroute: () => ({
+  reroute: (staged) => ({
     title: 'New route from here',
     lede: 'A new route is calculated on the server.',
     facts: [
       ['Sent to', service.host],
-      ['What is sent', 'Your current position and the destination.'],
+      ['What is sent', staged ? 'Your current position and where this part of the journey ends.' : 'Your current position and the destination.'],
       ['The server sees', 'Your IP address and where you are now.'],
     ],
     yes: 'Find new route',
+  }),
+  walk: (first, gap) => ({
+    title: first ? 'Check the first walk' : 'Check the final walk',
+    lede: first
+      ? 'The road route starts about ' + distance(gap) + ' from your start, in a straight line.'
+      : 'The road route ends about ' + distance(gap) + ' from the destination, in a straight line.',
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', first ? 'Your start and where the road route begins, nothing else.' : 'Where the road route ends and your destination, nothing else.'],
+      ['The server sees', 'Your IP address and these two points.'],
+      ['Then', 'A walk that reaches both points is added to this route. Check parking and access.'],
+    ],
+    yes: 'Check walk',
   }),
   lists: () => ({
     title: 'Download the full place lists',
@@ -224,8 +237,8 @@ function ask(kind, ...args) {
       'close',
       () => {
         const yes = dialog.returnValue === 'yes'
-        // Saving and rerouting are confirmed every time.
-        if (yes && !['save', 'reroute'].includes(kind)) state.allowed.add(key)
+        // Saving, rerouting and checking a walk are confirmed every time.
+        if (yes && !['save', 'reroute', 'walk'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -582,7 +595,7 @@ function renderRoutes() {
     ...state.summary.map((route, i) => {
       const via = route.via.length ? 'via ' + route.via.slice(0, 2).join(' and ') : null
       const slower = route.slowerSeconds >= 30 ? duration(route.slowerSeconds / 60) + ' slower' : null
-      const missed = missedWay(route.startGap, route.endGap)
+      const missed = missedWay(route.gaps[0], route.gaps[1])
       const flags = [route.toll ? 'Tolls' : null, route.motorway ? 'Motorway' : null, route.ferry ? 'Ferry' : null].filter(Boolean)
       const tag = traffic ? trafficTag(traffic.routes[i] ?? [], traffic.cover[i]) : null
       const reports = traffic?.routes[i] ?? []
@@ -593,6 +606,7 @@ function renderRoutes() {
         ...flags.map((f) => f.toLowerCase()),
         slower,
         via,
+        route.walks,
         missed?.toLowerCase(),
         tag,
       ].filter(Boolean)
@@ -607,6 +621,7 @@ function renderRoutes() {
         element('span', { className: 'route-distance', textContent: distance(route.metres) }),
         slower ? element('span', { className: 'route-extra', textContent: slower }) : null,
         via ? element('span', { className: 'route-extra', textContent: via }) : null,
+        route.walks ? element('span', { className: 'route-extra', textContent: route.walks }) : null,
         missed ? element('span', { className: 'route-extra route-missed', textContent: missed }) : null,
         element(
           'span',
@@ -637,6 +652,7 @@ function renderRoutes() {
       ),
     ),
   )
+  renderWalks()
   const journey = state.plan.journey(state.selected, state.planTo.name)
   renderSteps(journey)
   drawMap($('canvas'), {
@@ -647,6 +663,55 @@ function renderRoutes() {
     alerts: reports,
   })
 }
+
+// ---------- Walks ----------
+// A road that starts or ends 15-500 m from a pin may add a walking route for
+// that gap, asked for separately; the core checks it meets both points.
+function renderWalks() {
+  const route = state.summary?.[state.selected]
+  const offer = !!route && (route.checkFirstWalk || route.checkWalk || route.walks)
+  $('walks-section').hidden = !offer
+  if (!offer) return
+  $('check-first-walk').hidden = !route.checkFirstWalk
+  $('check-walk').hidden = !route.checkWalk
+  const access = state.request.mode === 'cycle' ? 'Check cycle parking and access.' : 'Check parking and access.'
+  $('walks-note').textContent = route.walks ? route.walks + '. ' + access : 'Optional. A walking route across the gap, asked for separately.'
+}
+async function checkWalk(key) {
+  const plan = state.plan
+  const index = state.selected
+  const first = key === 'firstWalk'
+  const gap = state.summary[index].gaps[first ? 0 : 1]
+  if (!(await ask('walk', first, gap))) return ($('routes-status').textContent = 'No request sent.')
+  if (state.plan !== plan) return
+  let req
+  try {
+    req = plan.walkRequest(index, key)
+  } catch {
+    return
+  }
+  // One check at a time.
+  const buttons = [$('check-first-walk'), $('check-walk')]
+  for (const b of buttons) b.disabled = true
+  $('routes-status').textContent = first ? 'Checking the path to the road…' : 'Checking the path to your destination…'
+  try {
+    const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 4 << 20, timeout: 30000 })
+    if (state.plan !== plan) return
+    state.summary = plan.walk(index, key, bytes)
+    $('routes-status').textContent = first ? 'First walk added.' : 'Final walk added.'
+    renderRoutes()
+  } catch (e) {
+    if (state.plan !== plan) return
+    $('routes-status').textContent =
+      e.offline || !navigator.onLine
+        ? (navigator.onLine ? e.message : 'You are offline.') + ' Checking a walk needs a connection.'
+        : 'Could not confirm a walking connection. Check access across the ' + distance(gap) + ' gap.'
+  } finally {
+    for (const b of buttons) b.disabled = false
+  }
+}
+$('check-first-walk').addEventListener('click', () => checkWalk('firstWalk'))
+$('check-walk').addEventListener('click', () => checkWalk('walk'))
 
 function renderSteps(journey) {
   const guide = core.guide(journey)
@@ -804,7 +869,9 @@ function setLanes(lane, time) {
     return ($('lanes').hidden = true)
   }
   $('lanes').hidden = false
-  $('lanes-when').textContent = 'In ' + distance(lane.until)
+  // At the turn itself the turn's own distance says when; "In N m" would repeat it.
+  $('lanes-when').hidden = !!lane.atTurn
+  $('lanes-when').textContent = lane.atTurn ? '' : 'In ' + distance(lane.until)
   if (state.laneOrder !== lane.order) {
     state.laneOrder = lane.order
     $('lanes-choice').textContent = lane.choice
@@ -843,9 +910,12 @@ function setThen(step, next) {
 function setTrip(minutes, left, planned = false) {
   $('arrival').hidden = true
   document.querySelector('.guide-bar .trip').hidden = false
-  $('eta').replaceChildren('Arrive about ', element('b', { textContent: clock(Date.now() + minutes * 60000) }))
+  $('eta').replaceChildren(endsAbout(), element('b', { textContent: clock(Date.now() + minutes * 60000) }))
   $('left').textContent = planned ? duration(minutes) + ' · ' + distance(left) : duration(minutes) + ' · ' + distance(left) + ' left'
 }
+/** The time line names the end of this stage when another follows. */
+const endsAbout = () =>
+  state.info.stage === 'firstWalk' ? 'First walk ends about ' : state.info.next ? 'Road route ends about ' : 'Arrive about '
 
 function wakeWarning() {
   if (state.wakeNoted) return
@@ -869,12 +939,16 @@ function releaseScreen() {
   wake?.release?.().catch?.(() => {})
 }
 
-async function startGuidance(journey) {
+/** Follow `journey` from `stage`, or from its first stage: the first walk when it has one. */
+async function startGuidance(journey, stage) {
   if (!(await ask('follow'))) return ($('routes-status').textContent = 'Location not used. You can still read the directions below.')
   stopGuidance()
   state.journey = journey
-  state.session = core.guide(journey)
+  state.session = core.guide(journey, stage ?? (journey.firstWalk ? 'firstWalk' : 'road'))
   state.info = state.session.info()
+  // The road's own gap to the destination, kept through a new route, which ends at the road's end.
+  state.stageGap = state.info.stage === 'road' ? (state.info.endGap ?? 0) : 0
+  state.nextStage = null
   state.arrived = false
   state.paused = false
   show('guide')
@@ -888,6 +962,7 @@ async function startGuidance(journey) {
   setTrip(state.info.minutes, state.info.metres, true)
   $('reroute').hidden = true
   $('reroute').disabled = false
+  $('next-stage').hidden = true
   guideStatus('Waiting for your position…', true)
   drawGuide(null)
   state.stopWatch = watchLocation(onFix, onLocationError)
@@ -978,22 +1053,45 @@ function onLocationError(error) {
 function arrive() {
   stopLocation()
   releaseScreen()
-  state.arrived = true
+  const { next, endNote, stage, stages, rerouted, endGap } = state.info
+  // A stage that hands on to another: location stops, and the next starts on a tap.
+  state.arrived = !next
   $('panel').classList.remove('away')
   setGlyph(4)
   setLanes(null)
-  $('turn-distance').textContent = 'Arrived'
-  $('turn-text').textContent = state.info.endGap ? 'The road ends about ' + state.info.endGap + ' m from the destination. Check the way in.' : 'You have arrived.'
+  const gap = state.stageGap
+  const text = next
+    ? endNote
+    : rerouted && (gap || endGap)
+      ? 'The new route ends near the original one. Check access to the destination.'
+      : gap
+        ? 'The road ends about ' + gap + ' m from the destination. Check the way in.'
+        : 'You have arrived.'
+  // At a stage end the note says it ("First walk ends here."), so the large line stays empty.
+  $('turn-distance').textContent = next ? '' : 'Arrived'
+  $('turn-text').textContent = text
   $('then').replaceChildren()
   document.querySelector('.guide-bar .trip').hidden = true
   $('arrival').hidden = false
   $('arrival').textContent = 'Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'
   $('reroute').hidden = true
-  $('stop').textContent = 'Done'
+  $('next-stage').hidden = !next
+  $('next-stage').textContent = next ?? ''
+  $('stop').textContent = next ? 'Stop' : 'Done'
   guideStatus('')
-  say('You have arrived.')
-  announce('You have arrived.')
+  say(next ? endNote : 'You have arrived.')
+  announce(next ? endNote : 'You have arrived.')
+  if (next) {
+    state.nextStage = stages[stages.indexOf(stage) + 1]
+    $('next-stage').focus({ preventScroll: true })
+  }
 }
+$('next-stage').addEventListener('click', () => {
+  if (!state.journey || !state.nextStage) return
+  const stage = state.nextStage
+  state.nextStage = null
+  startGuidance(state.journey, stage)
+})
 
 function stopLocation() {
   state.stopWatch?.()
@@ -1003,6 +1101,7 @@ function stopLocation() {
 }
 
 function stopGuidance() {
+  state.nextStage = null
   setLanes(null)
   stopLocation()
   releaseScreen()
@@ -1011,13 +1110,13 @@ function stopGuidance() {
   voice?.stop()
 }
 
-$('stop').addEventListener('click', () => {
+$('stop').addEventListener('click', async () => {
   const arrived = state.arrived
   stopGuidance()
   if (state.plan) {
     show('routes')
     renderRoutes()
-  } else openSaved()
+  } else await openSaved().catch((e) => status(e.message))
   $('routes-status').textContent = arrived ? 'You arrived. Location is off.' : 'Guidance stopped. Location is off.'
 })
 
@@ -1056,10 +1155,16 @@ $('voice').addEventListener('click', async () => {
 
 $('reroute').addEventListener('click', async () => {
   const here = state.lastFix
-  if (!here || !state.journey) return
-  if (!(await ask('reroute'))) return
-  const end = state.journey.path.at(-1)
-  const req = { from: here, to: { lat: end[0], lon: end[1] }, mode: state.journey.mode, ...(state.journey.avoid ? { avoid: state.journey.avoid } : {}) }
+  if (!here || !state.session) return
+  if (!(await ask('reroute', state.info.stages.length > 1))) return
+  if (!state.session || !state.lastFix) return
+  // To this stage's planned end, by its own mode and with the same roads avoided.
+  let req
+  try {
+    req = state.session.reroute(state.lastFix.lat, state.lastFix.lon)
+  } catch (e) {
+    return guideStatus('No new route: ' + e.message)
+  }
   guideStatus('Finding a new route…')
   $('reroute').disabled = true
   const label = $('reroute').textContent
@@ -1070,13 +1175,9 @@ $('reroute').addEventListener('click', async () => {
   try {
     const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 16 << 20, timeout: 30000 })
     if (!current()) return
-    const plan = core.plan(req, bytes)
-    const journey = plan.journey(0, state.journey.name)
-    plan.free()
-    state.session.free()
-    state.journey = journey
-    state.session = core.guide(journey)
-    state.info = state.session.info()
+    // Followed in place only if it still starts here, ends at this stage's end
+    // and meets the next stage; otherwise this route stays.
+    state.info = session.replace(req, bytes)
     $('reroute').hidden = true
     $('panel').classList.remove('away')
     setGlyph(state.info.steps[0].type, state.info.steps[0].roundaboutExit)
@@ -1088,7 +1189,13 @@ $('reroute').addEventListener('click', async () => {
     setTimeout(() => $('guide-status').textContent === 'New route ready.' && guideStatus(''), 4000)
   } catch (e) {
     if (!current()) return
-    guideStatus(navigator.onLine && !e.offline ? 'No new route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.')
+    guideStatus(
+      navigator.onLine && !e.offline
+        ? e.message === 'No suitable replacement'
+          ? 'No new route that keeps to this journey. Head back to the route.'
+          : 'No new route: ' + e.message
+        : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.',
+    )
   } finally {
     $('reroute').disabled = false
     $('reroute').textContent = label
@@ -1097,11 +1204,12 @@ $('reroute').addEventListener('click', async () => {
 
 function drawGuide(out) {
   state.lastOut = out
+  const path = state.info.path
   drawMap($('canvas'), {
-    routes: [state.journey.path],
+    routes: [path],
     selected: 0,
-    start: { lat: state.journey.path[0][0], lon: state.journey.path[0][1] },
-    end: { lat: state.journey.path.at(-1)[0], lon: state.journey.path.at(-1)[1] },
+    start: { lat: path[0][0], lon: path[0][1] },
+    end: { lat: path.at(-1)[0], lon: path.at(-1)[1] },
     position: out?.point ? { lat: out.point[0], lon: out.point[1], away: out.state === 'away' } : null,
     follow: true,
   })
@@ -1146,6 +1254,7 @@ async function openSaved() {
   state.plan = null
   clearTraffic()
   state.journey = saved.journey
+  $('walks-section').hidden = true
   const guide = core.guide(saved.journey)
   const info = guide.info()
   guide.free()
@@ -1167,6 +1276,7 @@ async function openSaved() {
         element('span'),
         element('span', { className: 'route-time', textContent: duration(info.minutes) }),
         element('span', { className: 'route-distance', textContent: distance(info.metres) }),
+        info.walks ? element('span', { className: 'route-extra', textContent: info.walks }) : null,
         element('span', { className: 'route-extra', textContent: 'Saved on this device' }),
       ),
     ),
@@ -1203,7 +1313,7 @@ addEventListener('resize', () => {
   resizing = setTimeout(() => {
     const view = document.body.dataset.view
     if (view === 'plan') drawHome()
-    else if (view === 'guide' && state.journey) drawGuide(state.lastOut)
+    else if (view === 'guide' && state.info) drawGuide(state.lastOut)
     else if (view === 'routes' && state.plan) renderRoutes()
   }, 120)
 })

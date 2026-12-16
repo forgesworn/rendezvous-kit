@@ -295,53 +295,68 @@ final class Trip {
     var lastFix: (lat: Double, lon: Double, at: Date)?
     var rerouting = false
 
-    /// The request for a new route from the last position to this route's end,
-    /// by the same mode and avoiding the same roads; nil without a position to
-    /// start from. Asked for every time, and never sent unasked.
+    /// The core's request for a new route from the last position to this
+    /// stage's end, by the same mode and avoiding the same roads; nil without
+    /// a current position to start from. Asked for every time, and never sent unasked.
     func rerouteRequest() -> String? {
         // Only a current position is sent: not one from before a pause.
-        guard following, !rerouting, let here = lastFix, abs(here.at.timeIntervalSinceNow) <= 20, let journey,
-              let made = try? parsed(journey) as? [String: Any],
-              let path = made["path"] as? [[Double]], let end = path.last, end.count >= 2,
-              let mode = made["mode"] as? String, ["drive", "cycle", "walk"].contains(mode) else { return nil }
-        var request = "{\"from\":{\"lat\":\(number(here.lat)),\"lon\":\(number(here.lon))},\"to\":{\"lat\":\(number(end[0])),\"lon\":\(number(end[1]))},\"mode\":\"\(mode)\""
-        let avoid = (made["avoid"] as? [String] ?? []).filter { ["tolls", "motorways", "ferries"].contains($0) }
-        if !avoid.isEmpty { request += ",\"avoid\":[" + avoid.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
-        return request + "}"
+        guard following, !rerouting, let here = lastFix, abs(here.at.timeIntervalSinceNow) <= 20, let session else { return nil }
+        return try? session.reroute(lat: here.lat, lon: here.lon)
     }
 
     /// Ask for a new route and, if the guidance that asked is still
-    /// following, follow it in place of the current one with location still
-    /// running. `done` runs on the main queue with the new route's details,
-    /// or the error; it does not run for guidance that has ended.
+    /// following, follow it in place with location still running, when the
+    /// core finds it still fits the journey. `done` runs on the main queue
+    /// with the new details, or the error; it does not run for guidance that has ended.
     func reroute(_ request: String, done: @escaping (Result<[String: Any], Error>) -> Void) {
-        guard let asked = session, let journey, let name = (try? parsed(journey) as? [String: Any])?["name"] as? String else { return }
+        guard let asked = session else { return }
         rerouting = true
         Task { @MainActor [self] in
-            let outcome = await Task.detached { try await Trip.newRoute(request, name: name) }.result
+            let outcome = await Task.detached { try await Trip.answer(request, limit: 16 << 20) }.result
             guard session === asked, following else { return }
             rerouting = false
             do {
-                let next = try outcome.get()
-                let made = try NavCore.guide(journey: next)
-                let details = try parsed(made.info()) as? [String: Any] ?? [:]
-                session = made
+                let details = try parsed(asked.replace(request: request, response: outcome.get())) as? [String: Any] ?? [:]
                 info = details
-                self.journey = next
-                asked.close()
                 done(.success(details))
             } catch { done(.failure(error)) }
         }
     }
 
-    /// Ask the service for `request` and return its fastest route as a journey named `name`.
-    static func newRoute(_ request: String, name: String) async throws -> String {
+    /// The service's answer to the route request `request`.
+    static func answer(_ request: String, limit: Int) async throws -> String {
         let body = NavCore.routeRequest(request)
         _ = try parsed(body)
-        let bytes = try await Service.request("api/route", body: body, limit: 16 << 20, timeout: 30)
-        let plan = try NavCore.plan(request: request, response: String(decoding: bytes, as: UTF8.self))
-        defer { plan.close() }
-        return try plan.journey(0, name: name)
+        let bytes = try await Service.request("api/route", body: body, limit: limit, timeout: 30)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    // MARK: Walks
+
+    /// Whether a walk is being checked.
+    var checkingWalk = false
+
+    /// Ask for a walking route across one gap of the chosen route, after
+    /// consent; the core adds it only if it meets both points. `done` runs on
+    /// the main queue, with nil once it is added, while the plan is still open.
+    func checkWalk(_ stage: NavCore.Stage, done: @escaping (Error?) -> Void) {
+        guard let plan, !checkingWalk, let request = try? plan.walkRequest(UInt32(selected), stage: stage) else { return }
+        let index = selected
+        checkingWalk = true
+        Task { @MainActor [self] in
+            let outcome = await Task.detached { try await Trip.answer(request, limit: 4 << 20) }.result
+            checkingWalk = false
+            guard self.plan === plan else { return }
+            do {
+                try tookWalk(plan, index, stage, outcome.get())
+                done(nil)
+            } catch { done(error) }
+        }
+    }
+
+    /// Add a walk from the router's `response`, as a check or the gallery does.
+    func tookWalk(_ plan: NavCore.Plan, _ index: Int, _ stage: NavCore.Stage, _ response: String) throws {
+        summary = try parsed(plan.walk(UInt32(index), stage: stage, response: response)) as? [[String: Any]] ?? summary
     }
 
     func stopGuidance() {

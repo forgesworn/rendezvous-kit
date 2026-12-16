@@ -60,8 +60,8 @@ const far = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
 
 // The tokens (spec 8.1) for each mode.
 const tokens = {
-  light: { panel: '#0D1B2A', canvas: '#FFFFFF', ink: '#F1F5F9', muted: '#B6C3D1', text: '#0D1B2A', subtle: '#41566B', arrow: '#FFB627', caution: '#FF8A80' },
-  dark: { panel: '#13263A', canvas: '#08121C', ink: '#F1F5F9', muted: '#B6C3D1', text: '#F1F5F9', subtle: '#B6C3D1', arrow: '#FFB627', caution: '#FF8A80' },
+  light: { panel: '#0D1B2A', canvas: '#FFFFFF', ink: '#F1F5F9', muted: '#B6C3D1', text: '#0D1B2A', subtle: '#41566B', arrow: '#FFB627', caution: '#FF8A80', action: '#005A75', onAction: '#FFFFFF' },
+  dark: { panel: '#13263A', canvas: '#08121C', ink: '#F1F5F9', muted: '#B6C3D1', text: '#F1F5F9', subtle: '#B6C3D1', arrow: '#FFB627', caution: '#FF8A80', action: '#4CC9F0', onAction: '#04121F' },
 }
 
 /** The pairs an element is expected to show: [name, foreground token, background token]. */
@@ -69,6 +69,8 @@ function pairsFor(e) {
   const t = e.text
   if (e.id === 'stop' || /^(Stop|Done)$/.test(t)) return [['Stop / Done', 'ink', 'panel']]
   if (t === 'Voice') return [['Voice label', 'text', 'canvas']]
+  // The filled actions in the trip block: a new route off route, and the next part of a journey with walks.
+  if (/^(New route from here|Next · .+)$/.test(t)) return [['Action button', 'onAction', 'action']]
   if (/^(Arrive about|Location stopped)/.test(t)) return /^Arrive/.test(t) ? [['Arrive about (label)', 'subtle', 'canvas'], ['Arrive about (time)', 'text', 'canvas']] : [['Arrival line', 'text', 'canvas']]
   if (/ left$/.test(t)) return [['Trip detail', 'subtle', 'canvas']]
   if (/^Then\b/.test(t)) return [['Then row', 'muted', 'panel']]

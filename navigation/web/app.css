@@ -165,8 +165,9 @@ legend { font-weight: 700; padding: 0; margin-bottom: 8px; }
 .tag svg { width: 10px; height: 10px; }
 .tag .works { fill: var(--works); }
 .tag .event { fill: var(--event); }
-.traffic { margin-top: 24px; }
-.traffic h3 { margin-top: 0; }
+.traffic, .walks { margin-top: 24px; }
+.traffic h3, .walks h3 { margin-top: 0; }
+.walks .hint { margin-bottom: 4px; }
 .alerts { list-style: none; padding: 0; }
 .alert { margin: 8px 0; display: grid; grid-template-columns: 20px 1fr; gap: 0 8px; font-size: 0.9375rem; }
 .alert svg { width: 14px; height: 14px; margin-top: 4px; }

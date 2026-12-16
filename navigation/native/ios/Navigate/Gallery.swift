@@ -48,8 +48,18 @@ enum Gallery {
             return navigation.topViewController as! RoutesController
         }
 
-        func guide(_ key: String, _ list: String, then after: ((GuideController) -> Void)? = nil) {
-            let routesScreen = plan(key)
+        let answers = data["answers"] as! [String: Any]
+        /// The walks plan with both walks checked, from the router's fixture answers.
+        func walks() -> RoutesController {
+            let screen = plan("walks")
+            try! trip.tookWalk(trip.plan!, 0, .walk, json(answers["walk"]!))
+            try! trip.tookWalk(trip.plan!, 0, .firstWalk, json(answers["firstWalk"]!))
+            screen.walked(.firstWalk)
+            return screen
+        }
+
+        func guide(_ key: String, _ list: String, stage: NavCore.Stage? = nil, then after: ((GuideController) -> Void)? = nil) {
+            let routesScreen = key == "walks" ? walks() : plan(key)
             let journey = try! made(trip, name: names["to"]!)
             let sequence = fixes[list] ?? []
             // The routes screen must have appeared before guidance covers it: UIKit ends a
@@ -59,7 +69,7 @@ enum Gallery {
                     if attempt < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { start(attempt + 1) } }
                     return
                 }
-                routesScreen.begin(journey, gallery: true)
+                routesScreen.begin(journey, gallery: true, stage: stage)
                 feed(0)
             }
             // The push completes a turn later; the fixes go in once the guide screen has laid out.
@@ -113,6 +123,7 @@ enum Gallery {
         case "consent-postcode": consent("postcode", "CF", over: planScreen)
         case "consent-location": consent("location", nil, over: planScreen)
         case "consent-reroute": consent("reroute", nil, over: planScreen)
+        case "consent-walk": consent("walk", "127", over: plan("walks"))
         case "plan-saved": saved(); planScreen.galleryScrollToEnd()
         case "plan-offline-saved": saved(offline: true)
         case "consent-save": saved(); consent("save", trip.saved?.name, over: plan("routes-2"))
@@ -134,6 +145,7 @@ enum Gallery {
         case "routes-2": _ = plan("routes-2")
         case "routes-3": _ = plan("routes-3", to: names["toLong"]!)
         case "routes-gap": _ = plan("gap")
+        case "routes-walks": _ = walks()
         case "guide-waiting": guide("routes-2", "waiting")
         case "guide-following": guide("routes-2", "following")
         case "guide-then": guide("routes-2", "then")
@@ -142,9 +154,11 @@ enum Gallery {
         case "guide-uncertain": guide("routes-2", "uncertain")
         case "guide-away": guide("routes-2", "away")
         case "guide-rerouting": guide("routes-2", "away") { $0.galleryReroute(nil) }
-        case "guide-rerouted": guide("routes-2", "away") { $0.galleryReroute(try? trip.plan?.journey(1, name: names["to"]!)) }
+        case "guide-rerouted": guide("routes-2", "away") { $0.galleryReroute(json(answers["rerouted"]!)) }
         case "guide-arrived": guide("routes-2", "arrived")
         case "guide-arrived-gap": guide("gap", "arrived")
+        case "guide-first-walk-end": guide("walks", "firstWalkEnd")
+        case "guide-road-end": guide("walks", "arrived", stage: .road)
         case "privacy": navigation.pushViewController(PrivacyController(), animated: false)
         default: fatalError("Unknown gallery state \(state)")
         }

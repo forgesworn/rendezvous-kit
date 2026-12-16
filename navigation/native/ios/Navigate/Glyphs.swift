@@ -57,6 +57,8 @@ struct LaneCue {
     let choice: String
     let described: String
     let at: Double
+    /// The lanes are at the turn itself, whose own distance says when.
+    var atTurn = false
 }
 
 /// Lane arrows on the planner's 32 x 36 grid (docs/lanes.js), the same strings as web/glyphs.js.

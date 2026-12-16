@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bayLanes, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayWalks, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 
@@ -60,6 +60,8 @@ const rejoin = (from) => trip(
     { type: 4, text: 'You have arrived at your destination.' },
   ],
 )
+// A road route that starts 135 m from its start and ends 127 m short of its destination, and its two walks.
+const walks = bayWalks()
 let reroutes = 0
 let down = false
 // The saved file is read as the simulator keeps it: under the app's data container, in Application Support.
@@ -96,7 +98,16 @@ if (check) {
     if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
       return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(readFileSync(resolve(here, '../docs/map', req.url.split('/').at(-1))))
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
-      const [from] = JSON.parse(calls.at(-1).body).locations
+      const sent = JSON.parse(calls.at(-1).body)
+      const [from] = sent.locations
+      // A walk check: the walk between the start and the road, or the road and the destination.
+      if (sent.costing === 'pedestrian') {
+        const walk = metres([from.lat, from.lon], [walks.request.from.lat, walks.request.from.lon]) < 1 ? walks.firstWalk : walks.walk
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(walk.response))
+      }
+      // The journey with walks: its road starts 135 m from its start and ends 127 m short.
+      if (metres([from.lat, from.lon], [walks.request.from.lat, walks.request.from.lon]) < 1)
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(walks.response))
       if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400 && ++reroutes === 1) return res.writeHead(503).end()
       const answer = reroutes > 1 ? { trip: rejoin([from.lat, from.lon]).trip } : response
       return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(answer))
@@ -151,6 +162,11 @@ writeFileSync(join(out, 'track.json'), JSON.stringify({
   again: [[away.at(-1)[0] + 0.00002, away.at(-1)[1]]],
   // Arrival takes two fixes at the end, a few metres apart for the same reason.
   rest: [...along(0, fresh.lengthMetres - 10, 60, fresh), fresh.pointAt(fresh.lengthMetres - 6), fresh.pointAt(fresh.lengthMetres - 3), path.at(-1)],
+  // The three stages of the journey with walks, each ending with fixes a few metres apart.
+  ...Object.fromEntries([['firstWalk', walks.firstWalk.path, 20], ['road', path, 80], ['finalWalk', walks.walk.path, 20]].map(([key, p, step]) => {
+    const t = prepareTrack(p)
+    return [key, [...along(0, t.lengthMetres - 10, step, t), t.pointAt(t.lengthMetres - 6), t.pointAt(t.lengthMetres - 3), p.at(-1)]]
+  })),
 }))
 const shots = join(out, 'screens')
 mkdirSync(shots, { recursive: true })
@@ -174,6 +190,8 @@ const runTests = (only, destination, extra = {}) => new Promise((done, fail) => 
         TEST_RUNNER_NAV_MOCK: 'http://127.0.0.1:' + server.address().port + '/',
         TEST_RUNNER_NAV_TO: `${senedd.lat},${senedd.lon}`,
         TEST_RUNNER_NAV_FROM: `${castle.lat},${castle.lon}`,
+        TEST_RUNNER_NAV_WALK_TO: `${walks.request.to.lat},${walks.request.to.lon}`,
+        TEST_RUNNER_NAV_WALK_FROM: `${walks.request.from.lat},${walks.request.from.lon}`,
         TEST_RUNNER_NAV_TRACK: join(out, 'track.json'),
         TEST_RUNNER_NAV_SCREENS: shots,
       },
@@ -248,10 +266,10 @@ try {
   assert.deepEqual(calls.map((c) => c.path).sort(), [
     ...Array(2).fill('/rendezvous/traffic/scotland-v1.json'),
     ...Array(2).fill('/rendezvous/traffic/wales-v1.json'),
-    ...Array(3).fill('/rendezvous/api/route'),
+    ...Array(6).fill('/rendezvous/api/route'),
     '/rendezvous/map/venues.json.gz',
     '/rendezvous/map/streets.bin.gz',
-  ].sort(), 'The routes, the two new routes asked for, the two shared report files twice and the full lists once: nothing else')
+  ].sort(), 'The routes twice, the two new routes and the two walks asked for, the two shared report files twice and the full lists once: nothing else')
   // The shared files are fetched with GET, no body, and the same fixed headers as a route request without its body.
   for (const c of calls.filter((c) => c.path.includes('/traffic/') || c.path.includes('/map/'))) {
     assert.equal(c.method, 'GET')
@@ -261,7 +279,9 @@ try {
   }
   console.log('  ok  the report files carry no body and only fixed headers')
   // The new route: from the last position to the route's end, by the same mode, with no alternatives.
-  for (const asked of sent.slice(1).map((c) => JSON.parse(c.body))) {
+  const bodies = sent.map((c) => JSON.parse(c.body))
+  assert.equal(bodies.filter((b) => b.costing === 'auto' && b.alternates === undefined).length, 2, 'Two new routes')
+  for (const asked of bodies.filter((b) => b.costing === 'auto' && b.alternates === undefined)) {
     assert.deepEqual(Object.keys(asked.locations[0]).sort(), ['lat', 'lon'])
     assert.ok(metres([asked.locations[0].lat, asked.locations[0].lon], away.at(-1)) < 10, 'The new route starts from the last position')
     assert.ok(metres([asked.locations[1].lat, asked.locations[1].lon], path.at(-1)) < 1, "The new route ends at the route's end")
@@ -269,6 +289,13 @@ try {
     assert.equal(asked.alternates, undefined)
   }
   console.log('  ok  each new route carries only the last position and the route end')
+  // Each walk check: one walking route, between exactly its two points.
+  const checked = bodies.filter((b) => b.costing === 'pedestrian').map((b) => b.locations.map((l) => [l.lat, l.lon]))
+  const expected = [[path.at(-1), [walks.request.to.lat, walks.request.to.lon]], [[walks.request.from.lat, walks.request.from.lon], path[0]]]
+  assert.equal(checked.length, 2, 'Two walk checks')
+  assert.ok(checked.every((pair, i) => pair.length === 2 && pair.every((p, j) => metres(p, expected[i][j]) < 0.5)), 'The final walk, then the first, each with only its two points: ' + JSON.stringify(checked))
+  assert.ok(bodies.filter((b) => b.costing === 'pedestrian').every((b) => b.alternates === undefined && b.locations.every((l) => Object.keys(l).sort().join() === 'lat,lon')))
+  console.log('  ok  each walk check carries only its two points')
   assert.deepEqual(JSON.parse(sent[0].body).locations, [{ lat: castle.lat, lon: castle.lon }, { lat: senedd.lat, lon: senedd.lon }], 'Only the two points are sent')
   // Every header, pinned: none may vary with the device, its language or its user.
   const { host, 'content-length': length, ...headers } = sent[0].headers

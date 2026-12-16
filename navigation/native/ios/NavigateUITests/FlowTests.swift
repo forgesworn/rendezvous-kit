@@ -317,6 +317,84 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(try received().count, 3 + 4, "Following sent nothing: the routes, the two new routes, and the shared report files twice")
         pass("following sent nothing; the only requests were the routes, the two new routes asked for, and the shared report files twice")
 
+        // Walks: a road route that starts 135 m from the start and ends 127 m short of the destination.
+        // Each walk check is asked about every time and sends one request with its two points; guidance
+        // then runs in stages, with location off between them.
+        for (field, typed) in [("to", try setting("NAV_WALK_TO")), ("from", try setting("NAV_WALK_FROM"))] {
+            let box = app.textFields[field]
+            box.tap()
+            if box.buttons["Clear text"].exists { box.buttons["Clear text"].tap() }
+            box.typeText(typed)
+            let match = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Typed coordinates'")).firstMatch
+            wait(match, "the walk match for " + field)
+            match.tap()
+        }
+        app.buttons["Find routes"].tap()
+        wait(app.staticTexts["consent-title"], "the route consent, asked again after the absence")
+        app.buttons["consent-yes"].tap()
+        let finalWalk = app.buttons["check-walk"]
+        wait(finalWalk, "the final walk offer")
+        let beforeWalks = try received().count
+        finalWalk.tap()
+        wait(app.staticTexts["consent-title"], "the final walk consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Check the final walk")
+        // Each fact is one element to VoiceOver: its name, then its value.
+        let fact = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "What is sent: Where the road route ends and your destination, nothing else.")).firstMatch
+        XCTAssertTrue(fact.exists, "The consent says what a walk check sends")
+        try shot("3-consent-walk")
+        app.buttons["consent-no"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try received().count, beforeWalks, "Refusing a walk check sends nothing")
+        finalWalk.tap()
+        wait(app.staticTexts["consent-title"], "the final walk consent, asked every time")
+        app.buttons["consent-yes"].tap()
+        let note = { (start: String) in self.app.staticTexts.containing(NSPredicate(format: "identifier == 'walks-note' AND label BEGINSWITH %@", start)).firstMatch }
+        wait(note("Final walk · "), "the final walk in the Walking note")
+        app.buttons["check-first-walk"].tap()
+        wait(app.staticTexts["consent-title"], "the first walk consent")
+        XCTAssertEqual(app.staticTexts["consent-title"].label, "Check the first walk")
+        app.buttons["consent-yes"].tap()
+        wait(note("First walk · "), "both walks in the Walking note")
+        XCTAssertTrue(note("First walk · ").label.hasSuffix(". Check parking and access."))
+        XCTAssertFalse(app.buttons["check-walk"].exists || app.buttons["check-first-walk"].exists, "A checked walk is not offered again")
+        XCTAssertEqual(try received().count, beforeWalks + 2, "One request for each consented check")
+        try shot("3-routes-walks")
+        pass("a walk check is asked about every time; refusing sends nothing, and each check sends one request")
+
+        // Stage 1, the first walk: location starts on Start and stops at its end.
+        app.buttons["Start"].tap()
+        wait(app.staticTexts["consent-title"], "the guidance consent, asked again after the absence")
+        app.buttons["consent-yes"].tap()
+        wait(app.buttons["Stop"], "the first walk under way")
+        wait(text("First walk ends about "), "the first walk's time line")
+        for point in track["firstWalk"] ?? [] { fix(point) }
+        let turn = { (start: String) in self.app.staticTexts.containing(NSPredicate(format: "identifier == 'turn-text' AND label BEGINSWITH %@", start)).firstMatch }
+        wait(turn("First walk ends here. Check access, then select Drive when ready."), "the first walk end note")
+        let next = app.buttons["next-stage"]
+        wait(next, "the Next button")
+        XCTAssertEqual(next.label, "Next · Drive")
+        XCTAssertFalse(app.buttons["Done"].exists, "A stage end is not an arrival")
+        try shot("4-first-walk-end")
+        // Stage 2, the road: location starts again only on the tap.
+        next.tap()
+        wait(text("Road route ends about "), "the road under way")
+        for point in track["road"] ?? [] { fix(point) }
+        wait(turn("Road route ends here. Once stopped, select Final walk for the last "), "the road end note")
+        XCTAssertEqual(next.label, "Next · Final walk")
+        try shot("4-road-end")
+        // Stage 3, the final walk, to the destination.
+        next.tap()
+        wait(text("Arrive about "), "the final walk under way")
+        for point in track["finalWalk"] ?? [] { fix(point) }
+        wait(app.staticTexts["Arrived"], "arrival at the destination")
+        XCTAssertTrue(turn("You have arrived.").exists)
+        XCTAssertEqual(try received().count, beforeWalks + 2, "Following the stages sent nothing")
+        app.buttons["Done"].tap()
+        wait(text("You arrived. Location is off."), "the arrival message after the walks")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        wait(app.textFields["to"], "the plan screen after the walks")
+        pass("guidance runs in stages: each stage end stops location and says what next, and Next starts it again")
+
         // The full lists: refusing sends nothing; after consent, two shared files, then searching sends nothing.
         let beforeLists = try received().count
         to.tap()
