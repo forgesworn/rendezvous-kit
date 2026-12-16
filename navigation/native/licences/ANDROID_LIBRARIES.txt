@@ -1,0 +1,31 @@
+Libraries in the Android app's street map
+
+The street map is drawn by MapLibre Native, with the libraries it needs. They
+are fetched from their publishers by navigation/scripts/vendor-maplibre.mjs,
+checked against pinned SHA-256 values, and kept out of this repository.
+
+MapLibre Native Android, android-sdk-opengl 13.8.0 (BSD 2-Clause: see
+MapLibre-Native-BSD-2-Clause.txt)
+  with maplibre-android-gestures 0.0.4, android-sdk-geojson 6.0.1 and
+  android-sdk-turf 6.0.1, from the MapLibre project (BSD 2-Clause and
+  Apache 2.0 as each artifact's POM states)
+
+Apache License 2.0 (see Apache-2.0.txt)
+  OkHttp 4.12.0 (Square, Inc.)
+  Okio 3.6.0 (Square, Inc.)
+  Gson 2.10.1 (Google Inc.)
+  Timber 5.0.1 (Jake Wharton)
+  kotlinx.coroutines 1.10.2 (JetBrains s.r.o. and contributors)
+  AndroidX annotation 1.8.2, collection 1.1.0, core 1.13.1 and
+  interpolator 1.0.0 (The Android Open Source Project)
+
+The native library inside MapLibre Native carries further notices of its own,
+listed in MapLibre's platform/android/LICENSE.md: Apache 2.0, BSD, ISC, Boost
+1.0, MIT, the FreeType License and the "JSON License" (for json.org code and
+JSON_checker), whose "good, not evil" condition is not an OSI-approved term.
+Their full texts are not reproduced here yet. The app's "Software licences"
+screen must reproduce them before release, and the JSON License needs the
+legal-cover check first.
+
+Map glyphs are Noto Sans, under the SIL Open Font License 1.1 (see
+docs/map/glyphs/Noto-OFL.txt, copied into the app's assets with the glyphs).

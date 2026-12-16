@@ -76,6 +76,8 @@ go-pmtiles verify islands.pmtiles
 node evenway.mjs tiles islands.pmtiles
 ```
 
+The same tiles draw the street map in the apps. The service tells the apps about them in `info.json` under `features.tiles`: the schema (`protomaps-v4`), the highest zoom (15), the bounds of the islands, the most squares one batch may ask for (128) and the mean size of a square at zoom 10, 12, 14 and 15, which default to typical figures for a cut of the islands, and you may measure your own file and put them in `data/stamps/tiles.json` as `mean`. The apps draw the street map only when this is present and the person has agreed for your service. They ask for squares as the person looks at a route, and once along the route when guidance starts, through `POST api/tiles` with a zoom from 10 to 15.
+
 The bundle does not build the planner's house number and search area packs or the Greater Manchester walking network: they come from OpenStreetMap extracts by the steps in `server/README.md`. If you have built them, copy them in with `node evenway.mjs packs DIR`, where `DIR` holds `search/<date>/numbers.bin.gz`, `search/<date>/areas/NN.bin.gz` and `timetable/greater-manchester-walks-v1.bin.gz`. The planner offers only what the service says it has. Downloading a map area for offline use (the planner's `extract` request) is not offered by the Compose bundle.
 
 Then start everything:
