@@ -90,7 +90,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     try {
       const url = endpoint('valhalla')
       if (mode === 'drive' && avoid.length && !routerAvailable())
-        throw Error('Driving options need ForgeSworn routing. Restore it or clear the trip.')
+        throw Error('Driving options need routing from your service. Restore it or clear the trip.')
       if (
         !(await permission(
           'Compare stop orders?',
@@ -975,7 +975,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
     try {
       const url = endpoint('valhalla')
       if (avoid.length && !routerAvailable())
-        throw Error('Driving options need ForgeSworn routing. Restore it or clear the trip.')
+        throw Error('Driving options need routing from your service. Restore it or clear the trip.')
       if (
         !(await permission(
           'Compare road routes?',
@@ -1027,7 +1027,7 @@ export function directTrips(map, basemap, { enter, leave, canMeet, meet }) {
         paint(false)
         status.textContent = roads
           ? 'Could not refresh routes. Choose a previously checked mode.'
-          : 'Road routes unavailable. Times are straight-line estimates. ForgeSworn routing covers the UK.'
+          : 'Road routes unavailable. Times are straight-line estimates. Routing from your service covers the UK.'
         return
       }
       options = pins.length === 2 ? Object.fromEntries(found) : {}

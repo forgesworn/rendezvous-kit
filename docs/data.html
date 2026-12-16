@@ -36,11 +36,24 @@
       <a href="./">← Back to Rendezvous Kit</a>
       <h1>What gets shared</h1>
       <p>
-        You can open the planner
-        <a href="https://dl.forgesworn.dev/rendezvous/">directly on ForgeSworn’s Hetzner host</a> or on
-        <a href="https://forgesworn.github.io/rendezvous-kit/">GitHub Pages</a>. The chosen host receives
-        ordinary requests for the page, fonts, town list and other assets, including your IP address. No
-        sign-in, analytics or central group database is required.
+        The planner runs on your own service. ForgeSworn publishes the software and runs no service for
+        it. The copy on <a href="https://forgesworn.github.io/rendezvous-kit/">GitHub Pages</a> is published
+        software only: it contacts no service, and its host receives ordinary requests for the page, fonts, town
+        list and other assets, including your IP address. To use roads, postcodes, street tiles and timetables, run the planner
+        on a service of your own, which serves the planner at its own address. No sign-in, analytics or central
+        group database is required.
+      </p>
+      <h2 id="service">Your service</h2>
+      <p>
+        Under Your service you paste the pairing link your service printed, or type its address and key.
+        Connect asks first, then sends one request to read what the service offers. After that, each
+        request to your service carries the key in a header, never in an address, and goes only to the
+        service that served this page. The planner shows the key only by its last four characters and keeps it in
+        this browser until you forget the service. Whoever runs the service, and the company hosting
+        it if there is one, can see each request, your IP address and when you asked, and may keep them.
+        Whoever runs a service for other people has duties under data protection law. The
+        <a href="https://github.com/forgesworn/rendezvous-kit/blob/main/navigation/docs/own-service.md">setup guide</a>
+        lists them. Until a service is connected, nothing is sent to it.
       </p>
       <h2>On your device</h2>
       <p>
@@ -58,14 +71,14 @@
       </p>
       <p>
         For a numbered address, <strong>Check house number</strong> asks before downloading
-        a separate 20.9 MB file from dl.forgesworn.dev on Hetzner. The host sees your IP address and a
+        a separate 20.9 MB file from your service. Whoever runs it sees your IP address and a
         request for the same file as everyone else. Both searches run here on your device. Only the
         public file is cached if the browser allows it. Use Maps &amp; offline → Delete house numbers
         and search area to remove the address files. Each site has separate storage.
       </p>
       <p>
         <strong>Save a search area</strong> is optional. Choose a town or use the area option for a
-        numbered address. After you confirm, dl.forgesworn.dev receives your IP and an identifier for a
+        numbered address. After you confirm, your service receives your IP and an identifier for a
         region one degree of latitude by two degrees of longitude. That can reveal your general area.
         Your typed address stays here. The file includes nearby streets, house numbers and places plus
         an overlap for searches up to 25 km from towns inside the region. Other same-origin pages may
@@ -130,7 +143,7 @@
         Compare road routes asks separately. It sends each consecutive pair of coordinates and a travel
         mode to the chosen router once each for walking, cycling and driving. The router sees your IP and
         can infer the order of stops. These requests exclude names, stays, arrival time and group details.
-        ForgeSworn can return up to three paths per mode for each leg. Choosing a route or changing
+        Your service can return up to three paths per mode for each leg. Choosing a route or changing
         mode reuses the replies. Guidance uses the selected path for each leg. Times exclude traffic and ferry schedules. Dotted ends are gaps between the pins and
         the road network. Reported gaps over 15 metres are straight-line distances. Travel times exclude
         these gaps. Check access at both ends. Returning to the group clears the personal trip.
@@ -139,9 +152,9 @@
       </p>
       <h2>Driving options</h2>
       <p>
-        Select Drive to avoid tolls, motorways or ferries with ForgeSworn routing. Setting options
+        Select Drive to avoid tolls, motorways or ferries with routing from your service. Setting options
         before comparing routes stays on your device. Preview drive asks before sending each
-        consecutive pair of coordinates, your options and your IP to dl.forgesworn.dev on Hetzner.
+        consecutive pair of coordinates, your options and your IP to your service.
         The comparison map uses local data. Your original trip stays in place until you choose
         Use this drive. The comparison excludes walks, time at stops and live traffic.
       </p>
@@ -158,16 +171,16 @@
         After comparing road routes, choose Drive and Road alerts &amp; detours. You can preview each
         loaded alternative locally and choose Use route to switch drives without adding a restriction.
         For drives near Wales, Check Welsh roads asks before downloading one file for the whole of Wales
-        from dl.forgesworn.dev.
+        from your service.
         This reveals your IP and ordinary connection details. The route, search, stops and times stay on
         your device during this check. The planner matches reports in memory and discards them when you
         close the panel. Reports are excluded from saved journeys and offline installation.
       </p>
       <p>
         Adapted from <a href="https://traffic.wales/rss" rel="noreferrer">Traffic Wales</a> © Crown copyright 2026.
-        Contains public sector information licensed under the
-        <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/" rel="noreferrer">Open Government Licence v3.0</a>.
-        Our server checks the public incidents, events and roadworks feeds every five minutes.
+        Traffic Wales’ developer terms apply to the feed.
+        A service that offers these reports checks the public incidents, events and roadworks feeds every five minutes.
+        The licence of this feed is unconfirmed, and Traffic Wales may revoke access to it.
         The time shown is the earlier feed timestamp. Reports expire after 20 minutes. We show reports
         within 500 m of each drive, including planned works. The leg selector counts reports near each
         selected drive. A report near a stop can appear on both legs. Previewing a route compares reports
@@ -181,7 +194,7 @@
         You can preview loaded alternatives that clear every marked 150 m circle. Clear mark drops
         the provisional circle. The areas you previously accepted stay in place.
         Find detour asks before sending both ends of that leg, driving options, up to three marked points
-        on the leg and your IP to the ForgeSworn router on Hetzner. The browser checks every segment of
+        on the leg and your IP to your service. The browser checks every segment of
         the returned drive against all its circles. This cannot guarantee avoidance of a whole closure.
         Use detour applies the change. Undo detour restores the previous drive. Remove drops an area
         from future checks while keeping the current path.
@@ -197,7 +210,7 @@
       <p>
         For gaps over 15 metres at either end of a drive or cycle, Open journey can offer Check first walk
         and Check final walk. Each check asks separately before sending your IP, walking mode and two points
-        to the ForgeSworn router on Hetzner. The first walk goes from your planned starting pin to the road
+        to your service. The first walk goes from your planned starting pin to the road
         start. The final walk goes from the road end to the destination pin. An approximate start stays
         approximate. The planner accepts a walking
         route only if each end is within 15 metres of its requested point and there is no ferry.
@@ -235,7 +248,7 @@
         For drives, All steps shows a Lanes tab where diagrams are available. Count lanes from the left.
         Light green marks the preferred lanes. Outlined lanes also follow the route. A dash means the
         router supplied no arrow for that lane. Select a diagram to see the junction on your route.
-        The router checks the same journey for lane markings on the same Hetzner host. Browsing, following
+        The router checks the same journey for lane markings on your service. Browsing, following
         and saving the diagrams require no further lane requests. Following can show a diagram up to 400 m
         ahead. It cannot tell which lane you are in. Markings may be missing or out of date. Check road signs.
       </p>
@@ -261,8 +274,8 @@
       </p>
       <p>
         Both maps are limited to 24 MiB unpacked. The planner counts only missing tiles before asking.
-        Full route sends their addresses in groups of up to 128 to our gateway. With the default map
-        and no local archive open, dl.forgesworn.dev on Hetzner receives your IP and tile addresses,
+        Full route sends their addresses in groups of up to 128 to your service. With the default map
+        and no local archive open, your service receives your IP and tile addresses,
         which can reveal the route. Changing a walk clears the route map. Closing the journey discards it
         unless you choose Save offline.
       </p>
@@ -277,8 +290,8 @@
       <p>
         During a preview, Turn map asks before loading the area around the selected intermediate step.
         Start map on the first walk and Arrival map on the other stages load the planned start or end
-        with separate permission. With the default map and no local archive open, dl.forgesworn.dev on
-        Hetzner receives your IP and up to nine tile addresses per map. These can reveal the selected
+        with separate permission. With the default map and no local archive open, your service
+        receives your IP and up to nine tile addresses per map. These can reveal the selected
         area. Moving the map, changing steps and following your location request no further tiles.
         A new turn map replaces the previous one. Closing the journey discards these local areas.
         Choose Route map to include a fixed map in an offline save.
@@ -296,9 +309,9 @@
         The planner does not fall back to an online voice. Choose Voice again to mute.
       </p>
       <p>
-        With the default router, New route asks before sending your current precise position, the route
-        destination, travel mode, driving options and marked centres on this leg once to dl.forgesworn.dev. This can reveal your precise location even if
-        the original plan had approximate starts. The server also receives your IP address. Auto reroute is
+        With your service as the router, New route asks before sending your current precise position, the route
+        destination, travel mode, driving options and marked centres on this leg once to your service. This can reveal your precise location even if
+        the original plan had approximate starts. The service also receives your IP address. Auto reroute is
         off by default. If you enable it, the same data can be sent after sustained off-route readings, at
         most once every 30 seconds automatically. Turn Auto reroute off to withdraw permission. Rerouting
         needs a connection. The planner pauses rerouting while the reported position and its accuracy
@@ -317,7 +330,7 @@
       <h2 id="timetable">Greater Manchester buses and trams</h2>
       <p>
         Choose Transit in Directions or compare journeys with a group. After you agree, this tab downloads
-        one Greater Manchester timetable from dl.forgesworn.dev on Hetzner, about 4 MB. The host sees your IP
+        one Greater Manchester timetable from your service, about 4 MB, if it offers one. Whoever runs it sees your IP
         and the region. With Route walks on this device selected, the same host also supplies one walking
         map for the whole region (about 11 MB). Neither download sends stops, coordinates or travel time. Your browser
         calculates the journeys and holds the files in memory until 15 minutes of inactivity. The offline
@@ -336,24 +349,26 @@
         Walking map © <a href="https://www.openstreetmap.org/copyright" rel="noreferrer">OpenStreetMap contributors</a>,
         from Geofabrik’s 12 December 2026 Great Britain extract. We selected pedestrian links, filtered access
         restrictions and retained shared junctions.
-        <a href="https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-walks-v1.bin.gz" rel="noreferrer">Download the walking network (gzip FPK1)</a>
+        A service that has installed it serves the derived walking network (gzip FPK1) under timetable/. It is offered
         under the <a rel="noreferrer" href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence 1.0</a>.
       </p>
       <p>
         Contains Transport for Greater Manchester data. Contains OS data © Crown copyright and database right 2025. Contains public sector information licensed under the Open Government Licence v3.0. © OpenStreetMap contributors.
         We filter the <a rel="noreferrer" href="https://ckan.publishing.service.gov.uk/dataset/gm-public-transport-schedules-gtfs">TfGM schedule</a>
         to a rolling 24-day window, simplify route shapes and combine repeated timings.
-        <a href="https://dl.forgesworn.dev/rendezvous/timetable/greater-manchester-v1.json.gz" rel="noreferrer">Download the derived timetable (gzip JSON)</a>
+        A service that offers it serves the derived timetable (gzip JSON) under timetable/, made by server/manchester.py,
         under the <a rel="noreferrer" href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence 1.0</a>.
       </p>
       <h2>Optional services</h2>
       <p>
         The default map and town search run on this device. Street maps, postcode areas, venue tiles, map
-        downloads, road reports and road routes are separate choices. Our default server is dl.forgesworn.dev on Hetzner. It
-        receives your IP and ordinary connection details. We run our own copy of the data and Valhalla. These
-        requests do not go to another mapping company. Access logs are disabled for these services. The road
-        gateway uses your IP in memory for a short-lived rate limit. This does not prevent network providers from seeing
-        connection details.
+        downloads, road reports and road routes are separate choices, and each needs your service. Your service
+        receives your IP and ordinary connection details. Its operator chooses what it keeps: the bundle we publish
+        has no access log, but Docker keeps what Caddy prints and the hosting company may keep more.
+        The road gateway uses your IP in memory for a short-lived rate limit. This does not prevent network providers
+        from seeing connection details. The data is OpenStreetMap, GeoNames, Protomaps, Transport for Greater Manchester,
+        Traffic Wales and the Scottish Road Works Register, under the licences in
+        <a href="credits.txt">Sources and licences</a>.
       </p>
       <ul>
         <li>
@@ -370,7 +385,7 @@
         </li>
         <li>
           A group road comparison sends the displayed road travellers’ starts, modes, limits and up to 25 candidate coordinates to
-          our router. Custom routers and plans with transit use up to five. Directions use the selected
+          your service. Custom routers and plans with transit use up to five. Directions use the selected
           destination. Approximate starts use area centres. Ask everyone first. Road reach uses the road
           network and is still an estimate of travel time. Direct estimates ignore roads and barriers.
           Coverage varies. Changing priorities reuses the times for the checked shortlist in memory. Selecting

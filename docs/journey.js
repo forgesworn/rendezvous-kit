@@ -291,7 +291,7 @@ export function openJourney(
     remoteRoute = remote
     $('guide-label').textContent =
       modes[mode] +
-      (remote || loadingStreets ? ' · ForgeSworn' : ' · On this device') +
+      (remote || loadingStreets ? ' · Your service' : ' · On this device') +
       (includesFerry ? ' · Check ferry times' : '')
   }
   serviceLabel(false)
@@ -644,7 +644,7 @@ export function openJourney(
     if (
       !(await permission(
         'Check ' + label.toLowerCase() + '?',
-        'dl.forgesworn.dev on Hetzner will receive the ' +
+        '{Service} will receive the ' +
           points +
           ', walking mode and IP for one request. No live location or group details. A matching walk will be added to this journey. Check access and parking.',
       ))
@@ -705,7 +705,7 @@ export function openJourney(
     if (
       !(await permission(
         junction ? 'Load a map at this turn?' : first ? 'Load a start map?' : 'Load an arrival map?',
-        'dl.forgesworn.dev on Hetzner will receive your IP and a fixed area around the planned ' +
+        '{Service} will receive your IP and a fixed area around the planned ' +
           (junction ? 'turn' : first ? 'start' : 'end') +
           ' of this journey. Up to nine street tiles. No live position or map movements.' +
           (junction

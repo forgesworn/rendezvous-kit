@@ -373,7 +373,7 @@ export function alongJourney({
         (compare ? mode === 'drive' : modes.includes('drive')) &&
         !routerAvailable()
       )
-        throw Error('Driving options need ForgeSworn routing.')
+        throw Error('Driving options need routing from your service.')
       const detail = compare
         ? ' coordinates for both ends of this leg, the ' +
           (places.length === 1 ? 'place' : places.length + ' places') +

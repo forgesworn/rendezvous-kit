@@ -59,7 +59,7 @@ function junctions(parts, count) {
 function mapPaths(parts) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 5) return null
   const paths = parts.map((part) => (part.firstWalk?.path ?? []).concat(part.path, part.walk?.path ?? []))
-  // The bounds of the ForgeSworn islands archive. Never try another source.
+  // The bounds of the islands archive. Never try another source.
   if (paths.some((path) => path.some(([lat, lon]) => lat < 49.5 || lat > 61.1 || lon < -10.8 || lon > 2.1)))
     return null
   return paths

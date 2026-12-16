@@ -6,12 +6,24 @@ import { regionFor } from './regions.js'
 import { savedSearch, regionCentre, regionInfo, installSearchArea, clearRegion } from './search-area.js'
 import { foldName } from './map/names.js'
 import { home, towns, postcode, fromPack, centreRadius } from './places.js'
+import { authHeaders, connected, failure, fillService, hosted, statusKind } from './own.js'
 import { mapStyle, createMapper, tileAt } from './map/index.js'
 import { openArea, saveArea, savedArea, forgetArea } from './map/archive.js'
 
 const $ = (id) => document.getElementById(id)
+// Shown when something needs a service and there is none. Set by the service dialog.
+let needService = () => {}
+export const onNeedService = (fn) => (needService = fn)
+const serviceIds = new Set(['valhalla', 'streets', 'extractor'])
 export function permission(action, detail, offerWalks = false, signal) {
   if (signal?.aborted) return Promise.resolve(false)
+  const filled = fillService(detail)
+  // A disclosure to the service is never asked for until there is a service to disclose to.
+  if (filled.uses && !connected()) {
+    needService()
+    return Promise.resolve(false)
+  }
+  detail = filled.text
   $('walk-option').hidden = !offerWalks
   $('walk-map').checked = true
   const dialog = $('consent')
@@ -37,6 +49,14 @@ export function endpoint(id) {
   try {
     url = new URL($(id).value.trim())
   } catch {
+    if (serviceIds.has(id) && !$(id).value.trim()) {
+      needService()
+      throw Error(
+        hosted()
+          ? 'This needs your service. Choose Your service to connect one.'
+          : 'This needs a service. Run the planner on your own service to use it.',
+      )
+    }
     throw Error('Check the URL in Maps & offline.')
   }
   if (
@@ -58,7 +78,10 @@ export async function read(url, options = {}, timeoutMs = 15000) {
       ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
       : AbortSignal.timeout(timeoutMs),
   })
-  if (!res.ok) throw Error('Service unavailable (' + res.status + ').')
+  if (!res.ok) {
+    if (String(url).startsWith(home)) throw failure(statusKind(res.status), { status: res.status })
+    throw Error('Service unavailable (' + res.status + ').')
+  }
   return res
 }
 let renderer
@@ -686,7 +709,7 @@ export function installMap(map) {
         if (resource.startsWith(new URL('map/glyphs/', location.href).href))
           return { url: resource.replace(/Noto(?:%20| )Sans(?:%20| )Regular\//, '') }
         if (!source && new URL(resource).origin === new URL(url).origin)
-          return { url: resource, credentials: 'omit' }
+          return { url: resource, credentials: 'omit', headers: authHeaders(resource) }
         throw Error('Unexpected map origin')
       },
     })
@@ -705,7 +728,7 @@ export function installMap(map) {
       source
         ? 'Local vector archive · Street and place coverage is limited to the saved area.'
         : owned
-          ? 'ForgeSworn streets · Great Britain and Ireland · Turn Streets off to stop sharing the view.'
+          ? 'Your service streets · Great Britain and Ireland · Turn Streets off to stop sharing the view.'
           : 'Street tiles from ' + new URL(url).host + ' · Turn Streets off to stop sharing the view.',
     )
     view.on('error', (e) => {

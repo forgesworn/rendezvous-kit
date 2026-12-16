@@ -153,7 +153,7 @@ export function drivingOptions({ avoid, current, roads, points, stays, area, dur
         !(await permission(
           'Preview this drive?',
           url.host +
-            ' on Hetzner will receive each pair of consecutive coordinates, driving mode and your IP in ' +
+            ' will receive each pair of consecutive coordinates, driving mode and your IP in ' +
             (count === 1 ? 'one request.' : 'up to ' + count + ' requests.') +
             driveNotice(selection) +
             areaNotice(areas.flat().filter(Boolean).length) +
