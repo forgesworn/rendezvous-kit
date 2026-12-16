@@ -23,9 +23,10 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bayLanes, bayWalks, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayWalks, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
-import { galleryFixtures } from './gallery-fixtures.mjs'
+import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
 
 const here = fileURLToPath(new URL('..', import.meta.url))
 const ios = resolve(here, 'native/ios')
@@ -64,6 +65,12 @@ const rejoin = (from) => trip(
 const walks = bayWalks()
 let reroutes = 0
 let down = false
+// A trip with two stops (bayStops), each leg answered by both of its ends. The test can make one leg fail with the
+// router's own refusal, or hold one leg's answer back until it is released, and reads how many were in flight at once.
+const stopsFix = bayStops()
+const stopsCore = await loadCore(readFileSync(resolve(here, 'web/core.wasm')))
+const legPaths = stopsFix.legs.map((l) => stopsCore.plan(l.request, JSON.stringify(l.response)).summary()[0].path)
+const tripMock = { fail: null, hold: null, inflight: 0, peak: 0 }
 // The saved file is read as the simulator keeps it: under the app's data container, in Application Support.
 const savedFile = () => {
   try {
@@ -88,6 +95,15 @@ if (check) {
     if (req.url === '/__down' || req.url === '/__up') return (down = req.url === '/__down'), res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
     // The saved route's file in the app's own folder, and whether it is excluded from backups.
     if (req.url === '/__saved') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(savedFile()))
+    // Control for the trip test: /__trip?fail=1 refuses leg 2 (-1 stops), ?hold=1 keeps leg 2's answer back, ?release lets it go, ?reset clears the peak.
+    if (req.url.startsWith('/__trip')) {
+      const q = new URL(req.url, 'http://mock').searchParams
+      if (q.has('fail')) tripMock.fail = Number(q.get('fail')) >= 0 ? Number(q.get('fail')) : null
+      if (q.has('hold')) tripMock.hold = Number(q.get('hold')) >= 0 ? { leg: Number(q.get('hold')), gate: new Promise((r) => (tripMock.release = r)), passed: false } : null
+      if (q.has('release')) tripMock.release?.()
+      if (q.has('reset')) tripMock.peak = 0
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ peak: tripMock.peak, passed: tripMock.hold?.passed ?? null }))
+    }
     calls.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() })
     if (down) return req.socket.destroy()
     // The two shared traffic files, as the planner serves them.
@@ -104,6 +120,19 @@ if (check) {
       if (sent.costing === 'pedestrian') {
         const walk = metres([from.lat, from.lon], [walks.request.from.lat, walks.request.from.lon]) < 1 ? walks.firstWalk : walks.walk
         return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(walk.response))
+      }
+      // A leg of the trip with stops, found by both of its ends.
+      const near = (a, b) => metres([a.lat, a.lon], [b.lat, b.lon]) < 5
+      const leg = stopsFix.legs.findIndex((l) => near(l.request.from, sent.locations[0]) && near(l.request.to, sent.locations[1]))
+      if (leg >= 0) {
+        tripMock.peak = Math.max(tripMock.peak, ++tripMock.inflight)
+        res.on('close', () => tripMock.inflight--)
+        if (tripMock.hold?.leg === leg) {
+          await tripMock.hold.gate
+          tripMock.hold.passed = true
+        }
+        if (tripMock.fail === leg) return res.writeHead(routerErrors.noPath.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(routerErrors.noPath.body))
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(stopsFix.legs[leg].response))
       }
       // The journey with walks: its road starts 135 m from its start and ends 127 m short.
       if (metres([from.lat, from.lon], [walks.request.from.lat, walks.request.from.lon]) < 1)
@@ -162,6 +191,11 @@ writeFileSync(join(out, 'track.json'), JSON.stringify({
   again: [[away.at(-1)[0] + 0.00002, away.at(-1)[1]]],
   // Arrival takes two fixes at the end, a few metres apart for the same reason.
   rest: [...along(0, fresh.lengthMetres - 10, 60, fresh), fresh.pointAt(fresh.lengthMetres - 6), fresh.pointAt(fresh.lengthMetres - 3), path.at(-1)],
+  // The roads of the trip's second and third legs, each ending with fixes a few metres apart.
+  ...Object.fromEntries([['leg2', legPaths[1], 100], ['leg3', legPaths[2], 220]].map(([key, p, step]) => {
+    const t = prepareTrack(p)
+    return [key, [...along(0, t.lengthMetres - 10, step, t), t.pointAt(t.lengthMetres - 6), t.pointAt(t.lengthMetres - 3), p.at(-1)]]
+  })),
   // The three stages of the journey with walks, each ending with fixes a few metres apart.
   ...Object.fromEntries([['firstWalk', walks.firstWalk.path, 20], ['road', path, 80], ['finalWalk', walks.walk.path, 20]].map(([key, p, step]) => {
     const t = prepareTrack(p)
@@ -193,6 +227,8 @@ const runTests = (only, destination, extra = {}) => new Promise((done, fail) => 
         TEST_RUNNER_NAV_WALK_TO: `${walks.request.to.lat},${walks.request.to.lon}`,
         TEST_RUNNER_NAV_WALK_FROM: `${walks.request.from.lat},${walks.request.from.lon}`,
         TEST_RUNNER_NAV_TRACK: join(out, 'track.json'),
+        // The trip's four points (the start, two stops, the destination) and its stays.
+        TEST_RUNNER_NAV_STOPS: JSON.stringify([stopsFix.legs[0].request.from, stopsFix.legs[0].request.to, stopsFix.legs[1].request.to, stopsFix.legs[2].request.to].map((p) => [p.lat, p.lon])),
         TEST_RUNNER_NAV_SCREENS: shots,
       },
     })
@@ -310,6 +346,42 @@ try {
   }, 'Only fixed headers are sent')
   assert.equal(Number(length), Buffer.byteLength(sent[0].body))
   console.log('  ok  the request carries only the two points, and every header is a fixed value')
+  // Trips with stops: their own test, after the single route's totals above, so those stay exact.
+  const beforeTrips = calls.length
+  const trips = await runTests('TripFlowTests', sim)
+  writeFileSync(join(out, 'trips.log'), trips.text)
+  for (const line of trips.text.split('\n')) if (line.startsWith('  ok  ')) console.log(line)
+  if (trips.status !== 0) {
+    const failures = trips.text.split('\n').filter((l) => /error:|failed|Timed out/.test(l)).slice(0, 12)
+    throw Error('The trips test failed:\n' + failures.join('\n') + '\nFull log: native/build/ios-app/trips.log')
+  }
+  {
+    const made = calls.slice(beforeTrips).filter((c) => c.path === '/rendezvous/api/route').map((c) => ({ c, body: JSON.parse(c.body) }))
+    const legOf = (b) => stopsFix.legs.findIndex((l) => b.locations.length === 2 && metres([l.request.from.lat, l.request.from.lon], [b.locations[0].lat, b.locations[0].lon]) < 5 && metres([l.request.to.lat, l.request.to.lon], [b.locations[1].lat, b.locations[1].lon]) < 5)
+    // Exactly what the trip test is meant to send: one single route (the first leg's two points), then legs 1-2 (a failing
+    // leg 2), 1-2 (cancelled while leg 2 is held), 1-3 (found) and 1-3 again in the second visit; a refused stops
+    // consent sends none. Leg 1's two walk checks; the refused leg 2 walk check sends nothing. Nothing else on any path.
+    const others = calls.slice(beforeTrips).filter((c) => c.path !== '/rendezvous/api/route')
+    assert.deepEqual(others.map((c) => c.path), [], 'Nothing but route requests was sent by the trip test')
+    const legs = made.filter(({ body }) => body.costing !== 'pedestrian' && legOf(body) >= 0)
+    assert.equal(legs.length, 1 + 2 + 2 + 3 + 3, 'Requests for a leg: the single route of the first leg, then 2, 2, 3 and 3')
+    assert.equal(made.filter(({ body }) => body.costing === 'pedestrian').length, 2, 'Two walk checks, both on leg 1')
+    assert.equal(made.length, legs.length + 2, 'Plus the two walk checks, and nothing else asked the router')
+    // Each leg carries its own two points and what a single route carries, with the same fixed headers; runs of legs are in order.
+    const singleKeys = Object.keys(JSON.parse(sent[0].body)).sort().join()
+    const fixed = { 'content-type': 'application/json', 'cache-control': 'no-cache', connection: 'keep-alive', accept: '*/*', 'user-agent': 'Navigate', 'accept-language': 'en', 'accept-encoding': 'gzip, deflate' }
+    let expected = 0
+    for (const { c, body } of legs) {
+      const k = legOf(body)
+      assert.ok(k === 0 || k === expected, 'Legs are asked for in travel order; a run that stops early is followed by one that starts again at the first')
+      expected = k + 1
+      assert.equal(Object.keys(body).sort().join(), singleKeys, 'A leg carries what a single route carries, and nothing else')
+      assert.equal(body.locations.length, 2, 'Two points')
+      const { host: h, 'content-length': l, ...headers } = c.headers
+      assert.deepEqual(headers, fixed, 'Only fixed headers are sent')
+    }
+    console.log('  ok  the trip sent ' + legs.length + ' leg requests, each with its own two points and only fixed headers, in travel order (' + made.length + ' route requests with the walk checks)')
+  }
   if (gallery) await runGallery()
   console.log('iOS app check: passes on simulator ' + sim)
 } finally {

@@ -50,6 +50,23 @@ final class GalleryTests: XCTestCase {
         // The picker's readout appears once its map has settled after the first layout.
         case "picker-wide": return text("identifier == 'picker-readout' AND label CONTAINS 'Zoom in'")
         case "picker-ready": return app.buttons["picker-use"]
+        // Trips with stops
+        case "plan-stops": return app.textFields["stop-2"]
+        case "plan-stops-full": return app.staticTexts["stops-full"]
+        case "plan-stops-error": return text("label CONTAINS 'Choose stop 2 from the list, or remove it.'")
+        case "plan-stops-finding": return text("label CONTAINS 'Finding leg 2 of 3'")
+        case "plan-stops-failed": return text("label CONTAINS 'No route for leg 2 of 3: Service unavailable (400). 2 of 3 requests were sent.'")
+        case "plan-stops-cancelled": return text("label CONTAINS 'Cancelled. 2 of 3 requests were sent; the rest were not.'")
+        case "routes-stops", "routes-saved-stops": return app.buttons["start"]
+        case "routes-stops-leg", "routes-stops-leg-walk": return app.buttons["start-leg"]
+        case "routes-stops-stopped": return app.buttons["Start leg 2 of 3"]
+        case "plan-saved-stops": return app.buttons["open-saved"]
+        case "delete-confirm-stops": return app.alerts["Delete the saved route?"]
+        case "guide-stop-leg": return text("label BEGINSWITH 'Finish about '")
+        case "guide-stop-end": return app.buttons["Next · Harbour Road"]
+        case "guide-stop-end-gap": return app.buttons["Next · Cardiff Castle"]
+        case "guide-stop-end-gap-long": return app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Next · Senedd, Pierhead Street'")).firstMatch
+        case "guide-trip-arrived": return text("label == 'Arrived'")
         default: return app.staticTexts["consent-title"]
         }
     }
@@ -86,7 +103,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,consent-save-stops,plan-saved-stops,routes-saved-stops,delete-confirm-stops,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -142,7 +159,7 @@ final class GalleryTests: XCTestCase {
                                     // A banner or label scrolled partly under the pinned controls (Voice and Stop in guidance,
                                     // Save and Start on Routes) is sampled half over the fill behind them, and the audit reports a
                                     // contrast failure that is not on screen.
-                                    let pinned = [app.buttons["stop"], app.switches["Voice"], app.buttons["save"], app.buttons["start"]]
+                                    let pinned = [app.buttons["stop"], app.switches["Voice"], app.buttons["save"], app.buttons["start"], app.buttons["start-leg"]]
                                         .filter { $0.exists }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
                                     let underPinned = issue.compactDescription.hasPrefix("Contrast failed") && (issue.element?.frame.intersects(pinned) ?? false)
                                     // Beside a dark fill (the new-route button off route, the "New route ready." banner, the Next button
@@ -152,7 +169,7 @@ final class GalleryTests: XCTestCase {
                                     // (scripts/contrast-guidance.mjs, which fails under 7:1); at AX5 they are the same tokens, read by
                                     // eye. Recorded here, not counted.
                                     let arrival = name.hasPrefix("guide-") && issue.compactDescription.hasPrefix("Contrast failed")
-                                        && (issue.element.map { element in ["Arrive about", "First walk ends about", "Road route ends about", "Location stopped."].contains { element.label.hasPrefix($0) } || element.label.contains(" · ") } ?? false)
+                                        && (issue.element.map { element in ["Arrive about", "Arrive at stop", "Finish about", "First walk ends about", "Road route ends about", "Location stopped."].contains { element.label.hasPrefix($0) } || element.label.contains(" · ") } ?? false)
                                     // On iPad a consent sheet floats over the screen it was asked from. That screen's text shows dimmed
                                     // behind it but is hidden from VoiceOver while the sheet is up, which the audit reports as text
                                     // without an element.
@@ -174,7 +191,8 @@ final class GalleryTests: XCTestCase {
                                     let systemAlert = name.hasPrefix("delete-confirm")
                                     let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.hasPrefix("picker-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
                                     // Plan with a saved route: the audit samples the large title's blur behind the bar and calls the collapsed title unlabelled text.
-                                    let savedPlan = name.contains("-saved-") && (issue.compactDescription.hasPrefix("Contrast nearly passed") || issue.compactDescription.hasPrefix("Potentially inaccessible text"))
+                                    // The same for a long plan with stops, scrolled under its collapsed title (a trip's saved card and its stops lengthen the page).
+                                    let savedPlan = (name.contains("-saved-") || name.hasPrefix("plan-stops")) && (issue.compactDescription.hasPrefix("Contrast nearly passed") || issue.compactDescription.hasPrefix("Potentially inaccessible text"))
                                     if savedPlan || capped || underPinned || arrival || behindSheet || pickerSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }
                                     return true
                                 }

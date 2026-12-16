@@ -27,6 +27,7 @@ enum Gallery {
         let fixes = data["fixes"] as! [String: [[String: Any]]]
         guard let planScreen = navigation.viewControllers.first as? PlanController else { return }
         trip.mode = "drive"
+        trip.seam = nil
         trip.allowed.removeAll()
         // Every state starts with no saved route, so one state's card never shows in another.
         try? Saved.forget()
@@ -106,8 +107,115 @@ enum Gallery {
             return (now, { $0.galleryTraffic(wales: json(files["wales"]!), scotland: json(files["scotland"]!), at: now) })
         }
 
-        func consent(_ kind: String, _ arg: String?, over screen: UIViewController) {
-            screen.present(ConsentSheet(disclosure(kind, arg), yes: {}, no: {}), animated: false)
+        func consent(_ kind: String, _ arg: String?, extra: [String: Any] = [:], over screen: UIViewController) {
+            screen.present(ConsentSheet(disclosure(kind, arg, extra: extra), yes: {}, no: {}), animated: false)
+        }
+
+        // MARK: Trips with stops, from the fixtures' bayStops: each leg's request and the router's answers.
+        let tripData = data["stops"] as! [String: Any]
+        let legData = tripData["legs"] as! [[String: Any]]
+        let stopNames = tripData["names"] as! [String]
+        let tripStays = tripData["stays"] as! [Int]
+        let routerErrors = tripData["errors"] as! [String: [String: Any]]
+        func latlon(_ any: Any?) -> (Double, Double) {
+            let d = any as! [String: Any]
+            return (d["lat"] as! Double, d["lon"] as! Double)
+        }
+        /// The trip's places: the start, the two stops and the destination (or the long-named one).
+        func tripPlaces(long: Bool = false) -> [Place] {
+            let pins = [latlon((legData[0]["request"] as! [String: Any])["from"]), latlon((legData[0]["request"] as! [String: Any])["to"]),
+                        latlon((legData[1]["request"] as! [String: Any])["to"]), latlon((legData[2]["request"] as! [String: Any])["to"])]
+            let called = [names["from"]!, stopNames[0], stopNames[1], long ? names["toLong"]! : stopNames[2]]
+            return zip(called, pins).map { Place(name: $0, lat: $1.0, lon: $1.1) }
+        }
+        /// The trip as the planner makes it: each leg's plan from its fixture answer, leg 1's walks checked, copied into the core's trip.
+        func tripItinerary(legs n: Int = 3, walks: Bool = true, long: Bool = false, stays: [Int]? = nil) -> Itinerary {
+            let p = tripPlaces(long: long)
+            let it = Itinerary(core: try! NavCore.trip(), from: p[0], stops: Array(p[1..<n]), to: p[n], stays: Array((stays ?? tripStays).prefix(n - 1)), mode: "drive")
+            for k in 0..<n {
+                let plan = try! NavCore.plan(request: json(legData[k]["request"]!), response: json(legData[k]["response"]!))
+                if k == 0, walks {
+                    _ = try! plan.walk(0, stage: .walk, response: json(legData[0]["walk"]!))
+                    _ = try! plan.walk(0, stage: .firstWalk, response: json(legData[0]["firstWalk"]!))
+                }
+                try! it.append(plan, from: p[k], to: p[k + 1])
+            }
+            return it
+        }
+        func tripScreen(_ it: Itinerary) -> TripController {
+            planScreen.openTrip(it, animated: false)
+            navigation.view.layoutIfNeeded()
+            return navigation.topViewController as! TripController
+        }
+        /// Which leg a request body asks for, by both its ends.
+        func legIndex(_ body: String) -> Int? {
+            guard let sent = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any],
+                  let at = sent["locations"] as? [[String: Any]], at.count == 2 else { return nil }
+            let near = { (a: [String: Any], b: (Double, Double)) in abs((a["lat"] as! Double) - b.0) < 1e-4 && abs((a["lon"] as! Double) - b.1) < 1e-4 }
+            return legData.firstIndex { leg in
+                let request = leg["request"] as! [String: Any]
+                return near(at[0], latlon(request["from"])) && near(at[1], latlon(request["to"]))
+            }
+        }
+        /// The router's answers to the legs, for the trip request's seam; one leg can be refused or held back for good.
+        func legSeam(fail: Int? = nil, hold: Int? = nil) -> (String) async -> (status: Int, data: Data) {
+            { body in
+                guard let k = legIndex(body) else { return (404, Data()) }
+                if hold == k {
+                    try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+                    return (503, Data())
+                }
+                if fail == k, let refusal = routerErrors["noPath"] { return (refusal["status"] as! Int, Data(json(refusal["body"]!).utf8)) }
+                return (200, Data(json(legData[k]["response"]!).utf8))
+            }
+        }
+        /// Plan filled in as a person would: the start and destination chosen, and the stops added in order.
+        func fillTrip(stops count: Int = 2, emptySecond: Bool = false) {
+            let p = tripPlaces()
+            planScreen.chooseStart(p[0])
+            planScreen.chooseDestination(p[3])
+            let stays = [20, 0, 10, 5]
+            for i in 0..<count {
+                // Four stops repeat the two places, never the same one twice running.
+                let place = i % 2 == 0 ? p[1] : p[2]
+                planScreen.addStop(emptySecond && i == 1 ? nil : place, stay: stays[i])
+            }
+        }
+        /// Follow a part of the trip with fixes along its stage's own path, which the core gives; `fraction` of the way,
+        /// or all of it and its end when `arrive`, then `after`.
+        func guideTrip(_ it: Itinerary, part: Int, stage: NavCore.Stage, fraction: Double = 0.4, arrive: Bool = false, stray: Bool = false, then after: ((GuideController) -> Void)? = nil) {
+            let screen = tripScreen(it)
+            let record = try! it.record()
+            func start(_ attempt: Int) {
+                guard screen.view.window != nil, attempt >= 3 else {
+                    if attempt < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { start(attempt + 1) } }
+                    return
+                }
+                screen.beginTrip(trip, record: record, part: part, stage: stage, gallery: true)
+                feed(0)
+            }
+            func feed(_ attempt: Int) {
+                guard let guide = navigation.topViewController as? GuideController, guide.isViewLoaded, guide.view.window != nil else {
+                    if attempt < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { feed(attempt + 1) } }
+                    return
+                }
+                guide.view.layoutIfNeeded()
+                let path = trip.info["path"] as? [[Double]] ?? []
+                let upTo = arrive ? path.count : max(2, Int(Double(path.count) * fraction))
+                let step = max(1, upTo / 50)
+                var points = Array(stride(from: 0, to: upTo, by: step).map { path[$0] })
+                if arrive, let end = path.last { points += [end, end, end] }
+                if stray, let last = points.last {
+                    // Well east of the road, as the single route's off-route state is.
+                    points += (0..<6).map { [last[0], last[1] + (250 + Double($0) * 10) / 69000] }
+                }
+                let now = Date().timeIntervalSince1970 * 1000
+                for (i, f) in points.enumerated() {
+                    guide.onFix(f[0], f[1], i >= points.count - 3 && arrive ? 4 : 5, now - Double(points.count - 1 - i) * 400)
+                }
+                after?(guide)
+            }
+            start(0)
         }
 
         switch state {
@@ -159,6 +267,52 @@ enum Gallery {
         case "guide-arrived-gap": guide("gap", "arrived")
         case "guide-first-walk-end": guide("walks", "firstWalkEnd")
         case "guide-road-end": guide("walks", "arrived", stage: .road)
+        // Trips with stops
+        case "plan-stops": fillTrip()
+        case "plan-stops-full": fillTrip(stops: 4)
+        case "plan-stops-error": fillTrip(emptySecond: true); planScreen.findRoutes()
+        case "consent-stops": fillTrip(); planScreen.findRoutes()
+        case "plan-stops-finding":
+            fillTrip(); trip.seam = legSeam(hold: 1); planScreen.galleryFindTrip()
+        case "plan-stops-failed":
+            fillTrip(); trip.seam = legSeam(fail: 1); planScreen.galleryFindTrip()
+        case "plan-stops-cancelled":
+            fillTrip(); trip.seam = legSeam(hold: 1); planScreen.galleryFindTrip()
+            // Once leg 1 has been answered and leg 2 is pending.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { planScreen.galleryCancel() }
+        case "routes-stops": _ = tripScreen(tripItinerary())
+        case "routes-stops-leg", "routes-stops-leg-walk":
+            // Leg 2, its walks unchecked: the final walk is offered, and no first walk.
+            _ = tripScreen(tripItinerary())
+            let leg = RoutesController(trip, leg: 1)
+            navigation.pushViewController(leg, animated: false)
+            navigation.view.layoutIfNeeded()
+            if state == "routes-stops-leg-walk" { leg.galleryShowWalks() }
+        case "consent-walk-stop":
+            _ = tripScreen(tripItinerary())
+            let leg = RoutesController(trip, leg: 1)
+            navigation.pushViewController(leg, animated: false)
+            navigation.view.layoutIfNeeded()
+            consent("walk", "42", extra: ["where": "stop 2"], over: leg)
+        case "routes-stops-stopped":
+            guideTrip(tripItinerary(), part: 1, stage: .road, fraction: 0.3) { $0.galleryStop() }
+        case "consent-save-stops":
+            saved()
+            tripScreen(tripItinerary()).gallerySave()
+        case "plan-saved-stops", "routes-saved-stops", "delete-confirm-stops":
+            try! Saved.write(record: try! tripItinerary().record())
+            trip.refreshSaved()
+            if state == "plan-saved-stops" { planScreen.galleryScrollToEnd() }
+            if state == "routes-saved-stops" { planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded() }
+            if state == "delete-confirm-stops" { planScreen.galleryScrollToEnd(); planScreen.confirmDelete() }
+        // The first stop's leg, near its end, with no ferry ahead, so the core gives the minutes after it.
+        case "guide-stop-leg": guideTrip(tripItinerary(legs: 2), part: 0, stage: .walk, fraction: 0.5)
+        case "guide-stop-end": guideTrip(tripItinerary(), part: 0, stage: .walk, arrive: true)
+        case "guide-stop-end-gap": guideTrip(tripItinerary(), part: 1, stage: .road, arrive: true)
+        case "guide-stop-end-gap-long": guideTrip(tripItinerary(long: true, stays: [20, 20]), part: 1, stage: .road, arrive: true)
+        case "guide-trip-arrived": guideTrip(tripItinerary(), part: 2, stage: .road, arrive: true)
+        case "consent-reroute-stop":
+            guideTrip(tripItinerary(), part: 1, stage: .road, fraction: 0.4, stray: true) { $0.galleryAskReroute() }
         case "privacy": navigation.pushViewController(PrivacyController(), animated: false)
         default: fatalError("Unknown gallery state \(state)")
         }

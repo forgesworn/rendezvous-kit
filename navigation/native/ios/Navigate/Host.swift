@@ -59,7 +59,17 @@ enum Service {
         let deadline = DispatchWorkItem { Bounded.shared.expire(task) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
         defer { deadline.cancel() }
-        return try await Bounded.shared.fetch(task, limit: limit)
+        // A cancelled task ends its transfer too, so a trip that is cancelled stops the leg in flight.
+        return try await withTaskCancellationHandler {
+            try await Bounded.shared.fetch(task, limit: limit)
+        } onCancel: {
+            Bounded.shared.abandon(task)
+        }
+    }
+
+    /// What a refused answer says: a router's refusal is a failure of the answer, not of the connection.
+    static func refusal(_ status: Int) -> Failed {
+        Failed(message: status == 429 ? "The service is busy. Try again in a minute." : "Service unavailable (\(status)).")
     }
 
     /// Collects a response up to its limit, refuses redirects and maps failures to messages.
@@ -75,6 +85,12 @@ enum Service {
                 lock.unlock()
                 task.resume()
             }
+        }
+
+        /// Cancelled by the caller: answer now and cancel the transfer.
+        func abandon(_ task: URLSessionTask) {
+            finish(task, .failure(CancellationError()))
+            task.cancel()
         }
 
         /// Past its deadline: answer now and cancel the transfer.
@@ -102,7 +118,7 @@ enum Service {
             let limit = pending[dataTask.taskIdentifier]?.limit ?? 0
             lock.unlock()
             if !(200..<300).contains(status) {
-                finish(dataTask, .failure(Failed(message: status == 429 ? "The service is busy. Try again in a minute." : "Service unavailable (\(status)).")))
+                finish(dataTask, .failure(Service.refusal(status)))
                 return completionHandler(.cancel)
             }
             if response.expectedContentLength > limit {
