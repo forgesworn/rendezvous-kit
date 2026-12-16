@@ -149,6 +149,13 @@ export function readInfo(bytes, host) {
   if (fullLists) features.fullLists = fullLists
   if (wales) features.trafficWales = wales
   if (scotland) features.trafficScotland = scotland
+  // The street map is offered only in the schema the style is made for, with bounds to keep requests inside.
+  const t = offered.tiles
+  if (t && typeof t === 'object' && t.schema === 'protomaps-v4' && t.maxzoom === 15 && Array.isArray(t.bounds) && t.bounds.length === 4 && t.bounds.every(Number.isFinite)) {
+    const batch = Number.isInteger(t.batch) ? Math.min(128, Math.max(1, t.batch)) : 128
+    const mean = Object.fromEntries([10, 12, 14, 15].filter((z) => Number.isFinite(t.mean?.[z])).map((z) => [z, t.mean[z]]))
+    features.tiles = { schema: 'protomaps-v4', maxzoom: 15, bounds: t.bounds.slice(), batch, mean, ...(stamp(t, 'date') && { date: stamp(t, 'date') }) }
+  }
   return {
     name: plain(raw.name, 40),
     version: plain(raw.software?.version, 40),

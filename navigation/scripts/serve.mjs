@@ -29,6 +29,8 @@ const mime = {
   '.css': 'text/css',
   '.js': 'text/javascript',
   '.json': 'application/json',
+  '.pbf': 'application/x-protobuf',
+  '.txt': 'text/plain; charset=utf-8',
   '.gz': 'application/gzip',
   '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
@@ -66,11 +68,13 @@ function handler(options) {
       if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
       if (options.paired && path === '/fixture-seed.js') {
         const sample = info({ features: options.paired === 'partial' ? partial : everything })
-        const record = { key: fixtureKey, checked: Date.now(), info: { name: sample.name, version: sample.software.version, graph: sample.graph.date, features: { routes: true, ...(sample.features.postcodes && { postcodes: sample.features.postcodes.date }), ...(sample.features.fullLists && { fullLists: sample.features.fullLists.date }), ...(sample.features.trafficWales && { trafficWales: sample.features.trafficWales.updated }), ...(sample.features.trafficScotland && { trafficScotland: sample.features.trafficScotland.updated }) }, credits: sample.credits } }
+        const record = { key: fixtureKey, checked: Date.now(), info: { name: sample.name, version: sample.software.version, graph: sample.graph.date, features: { routes: true, ...(sample.features.postcodes && { postcodes: sample.features.postcodes.date }), ...(sample.features.fullLists && { fullLists: sample.features.fullLists.date }), ...(sample.features.trafficWales && { trafficWales: sample.features.trafficWales.updated }), ...(sample.features.trafficScotland && { trafficScotland: sample.features.trafficScotland.updated }), ...(sample.features.tiles && { tiles: sample.features.tiles }) }, credits: sample.credits } }
         res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' })
         return res.end('try { localStorage.setItem("navigation-service-v1", ' + JSON.stringify(JSON.stringify(record)) + ') } catch {}')
       }
-      let file = shared[path]
+      // The street map's library and glyph ranges, from the planner's copies.
+      const mapFile = /^\/map\/(maplibre\.js|maplibre-LICENSE\.txt|glyphs\/[\w-]+\.(?:pbf|txt))$/.exec(path)
+      let file = shared[path] ?? (mapFile && resolve(here, '../docs/map', mapFile[1]))
       if (!file) {
         file = await realpath(resolve(root, '.' + (path.endsWith('/') ? path + 'index.html' : path)))
         if (!file.startsWith(root + sep)) return res.writeHead(404).end()

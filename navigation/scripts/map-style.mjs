@@ -28,16 +28,16 @@ const palettes = {
     minor: '#FFFFFF', minorCase: '#B4BCC3', cCase: '#9DA7AF', b: '#FFFFFF', bCase: '#7F8B95', a: '#FFFFFF', aCase: '#5E6B77',
     trunk: '#CDE4D3', trunkCase: '#2A6247', mway: '#C4D7EE', mwayCase: '#2D5B96', rail: '#A2ABB2',
     label: '#2B3741', place: '#13202A', halo: '#FFFFFF', placeHalo: '#FFFFFF',
-    route: '#B05A00', routeCase: '#FFFFFF', alt: '#5F7790', travelled: '#8C9AA8', accent: '#0B5CAD', onAccent: '#FFFFFF', surface: '#FFFFFF', danger: '#B3261E',
-    works: '#B05A00', event: '#B3261E',
+    route: '#B05A00', routeCase: '#FFFFFF', alt: '#5F7790', travelled: '#8C9AA8', accent: '#006D8F', onAccent: '#FFFFFF', surface: '#E9F1F7', danger: '#B3261E',
+    works: '#9A6A00', event: '#B3261E',
   },
   night: {
     land: '#101B25', water: '#0B2C3C', park: '#14261E', wood: '#132A1F', building: '#1B2834', path: '#56656F',
     minor: '#2E3C49', minorCase: '#2E3C49', cCase: '#384756', b: '#44535F', bCase: '#44535F', a: '#5A6B7B', aCase: '#5A6B7B',
     trunk: '#1F4434', trunkCase: '#4F9A75', mway: '#20385C', mwayCase: '#5A88CC', rail: '#3A4752',
     label: '#C3CED8', place: '#EEF2F6', halo: '#101B25', placeHalo: '#101B25',
-    route: '#FFB627', routeCase: '#101B25', alt: '#6F87A0', travelled: '#56687A', accent: '#6CB4FF', onAccent: '#04121F', surface: '#101B25', danger: '#FF8A80',
-    works: '#FFB627', event: '#FF8A80',
+    route: '#FFB627', routeCase: '#101B25', alt: '#6F87A0', travelled: '#56687A', accent: '#4CC9F0', onAccent: '#04121F', surface: '#13263A', danger: '#FF8A80',
+    works: '#FFD166', event: '#FF6B6B',
   },
 }
 

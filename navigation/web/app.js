@@ -15,6 +15,7 @@ import {
   installShell,
 } from './host.js'
 import { drawMap } from './map.js'
+import { clearCorridor, coveredMetres, createStreet, credit, drawable, fetchCorridor, forgetStreet, remember, remembered } from './street.js'
 import { pickPoint } from './picker.js'
 import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from './glyphs.js'
 import {
@@ -88,6 +89,46 @@ const trafficHint = () => {
 }
 const trafficSources = () => sources.filter((s) => has(s.name === 'wales' ? 'trafficWales' : 'trafficScotland'))
 
+// ---------- The street map ----------
+// Offered only by a checked service that names street tiles, in a browser that can draw them. On only
+// after the person agreed for this service; a refusal is never kept. On Routes it reads the service's
+// squares as they are looked at; while following, only the corridor fetched once at Start.
+const streetOffered = () => paired() && drawable() && !!readPairing()?.info?.features?.tiles
+const streetOn = () => streetOffered() && remembered() === service.host
+const liveTiles = () => service.origin + service.pathname + 'tiles/islands/{z}/{x}/{y}.mvt'
+const street = createStreet({
+  parts: { box: $('street'), caption: $('street-caption'), recentre: $('street-recentre'), orient: $('street-orient') },
+  service,
+  key: () => readPairing()?.key,
+  follow: (step) => core.mapFollow(step),
+  onCaption: (text) => announce(text),
+  onKeyRefused: () => document.dispatchEvent(new Event('service-refusal')),
+})
+/** Draw the map as before, and the street map over it when it is on and has squares for this screen. */
+function paint(args) {
+  drawMap($('canvas'), args)
+  const view = document.body.dataset.view
+  state.painted = args
+  let wanted = null
+  if (streetOn()) {
+    if (view === 'guide') wanted = state.corridor === 'ready' ? 'corridor://follow/{z}/{x}/{y}' : null
+    else if (view === 'routes' && navigator.onLine) wanted = liveTiles()
+  }
+  street.update({ ...args, time: state.lastTime, mode: state.info?.mode ?? 'drive' }, wanted)
+  $('street-pill').hidden = !(view === 'routes' && streetOffered() && !streetOn())
+}
+$('street-pill').addEventListener('click', async () => {
+  if (!(await ask('tiles'))) {
+    $('routes-status').textContent = 'Street map off. Nothing was sent.'
+    return announce('Street map off. Nothing was sent.')
+  }
+  remember(service.host)
+  street.reset()
+  $('routes-status').textContent = 'Street map on.'
+  if (state.painted) paint(state.painted)
+  $('routes-title').focus({ preventScroll: true })
+})
+
 // ---------- Formatting ----------
 /** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
 const missedWay = (start, end, from = 'your start', to = 'the destination') =>
@@ -114,6 +155,10 @@ function show(section) {
   else if (map.parentElement !== $('app')) $('app').prepend(map)
   // A pairing link that arrived during guidance waits until guidance ends.
   if (section !== 'guide' && incoming()) queueMicrotask(handleIncoming)
+  // The street map belongs to Routes and Guidance only, and its pill to Routes.
+  street.caption(null)
+  if (section !== 'routes' && section !== 'guide') street.remove()
+  if (section !== 'routes') $('street-pill').hidden = true
   map.querySelector('svg').toggleAttribute('aria-hidden', section === 'guide')
   if (section === 'guide') map.querySelector('svg').removeAttribute('role')
   else map.querySelector('svg').setAttribute('role', 'img')
@@ -243,6 +288,19 @@ const disclosures = {
     facts: [],
     yes: 'Unpair',
   }),
+  tiles: () => ({
+    title: 'Show the street map',
+    lede: 'Map squares come from your service as you look around.',
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', 'Which map squares to draw: roughly the area you are looking at, and how closely. Nothing else.'],
+      ['Whoever runs this service sees', 'Your IP address and the areas you view. Looking at the same places often can show where you live or go.'],
+      ['While you follow a route', 'The map along the route is fetched in one go when you press Start. That shows ' + service.host + ' when you set off and which route you chose. Nothing is fetched because of where you are.'],
+      ['On this device', 'Map squares are kept only while the app is open. A saved route keeps its own map until you delete it.'],
+      ['Remembered', 'Until you turn off the street map in Map and alerts.'],
+    ],
+    yes: 'Show street map',
+  }),
   follow: () => ({
     title: 'Follow with your location',
     lede: 'Your position guides you turn by turn.',
@@ -251,6 +309,7 @@ const disclosures = {
       ['Positioning', browserPositioning],
       ['In the background', 'Guidance pauses if you leave this page, and resumes when you return.'],
       ['Stops', 'When you arrive or press Stop.'],
+      ...(streetOn() ? [['Street map', 'The map along the route is fetched in one go from ' + service.host + ' as guidance starts, which shows when you set off and which route you chose. Nothing is fetched because of where you are.']] : []),
       ['Permission', 'Your browser asks for permission next.'],
     ],
     yes: 'Start guidance',
@@ -262,6 +321,7 @@ const disclosures = {
       ['Sent to', service.host],
       ['What is sent', staged ? 'Your current position and where this part of the journey ends.' : 'Your current position and the destination.'],
       ['Whoever runs this service sees', 'Your IP address and where you are now.'],
+      ...(streetOn() ? [['Also fetched', 'The map along the new route, once.']] : []),
     ],
     yes: 'Find new route',
   }),
@@ -1051,7 +1111,7 @@ function fillTripBlock(words, open, kinds = []) {
 
 function drawTripMap() {
   const t = state.trip
-  drawMap($('canvas'), {
+  paint({
     legs: t.legs.map((l) => l.summary[l.selected].path),
     stops: t.places.stops,
     start: t.places.from,
@@ -1237,7 +1297,7 @@ function renderRoutes() {
     $('leg-line').hidden = false
   }
   const last = state.trip ? state.trip.legs.length - 1 : 0
-  drawMap($('canvas'), {
+  paint({
     routes: state.summary.map((r) => r.path),
     selected: state.selected,
     start: state.request.from,
@@ -1604,12 +1664,45 @@ async function startGuidance(journey, stage, trip) {
   $('next-stage').hidden = true
   $('next-stage').removeAttribute('aria-describedby')
   guideStatus('Waiting for your position…', true)
+  state.corridor = null
   drawGuide(null)
+  getCorridor()
   state.stopWatch = watchLocation(onFix, onLocationError)
   waitForFix()
   holdScreen()
   $('panel').tabIndex = -1
   $('panel').focus({ preventScroll: true })
+}
+
+/**
+ * Fetch the map along the route being followed, once, in the background: guidance carries on over the
+ * route line meanwhile, and over it again if the fetch fails. Nothing is retried while following.
+ */
+async function getCorridor() {
+  if (!streetOn() || !state.session) return
+  const run = (state.corridorRun = (state.corridorRun ?? 0) + 1)
+  const path = state.info.path
+  state.corridor = 'loading'
+  const gone = () => run !== state.corridorRun || !state.session
+  const squares = core.mapCorridor(path)
+  const result = await fetchCorridor({
+    squares,
+    cancelled: gone,
+    fetchBatch: async (zoom, tiles) => gunzip(await request(new URL('api/tiles', service), { body: { zoom, tiles }, limit: 24 << 20, timeout: 60000 }), 48 << 20),
+  }).catch(() => ({ failed: true }))
+  if (gone()) return
+  state.corridor = result.failed ? 'failed' : 'ready'
+  const said = result.failed
+    ? 'Street map not loaded. Guidance continues on the route line.'
+    : result.stopped
+      ? 'Street map covers the first ' + distance(await coveredMetres(path)) + ' of this route.'
+      : null
+  if (said) {
+    street.caption(said)
+    announce(said)
+    setTimeout(() => run === state.corridorRun && street.caption(credit), 6000)
+  }
+  if (state.painted) paint(state.painted)
 }
 
 function waitForFix() {
@@ -1643,6 +1736,7 @@ function onFix(lat, lon, accuracy, time) {
   }
   setLanes(out.state === 'following' ? out.lane : null, time)
   state.lastFix = { lat, lon }
+  state.lastTime = time
   state.paused = false
   if (out.state === 'uncertain') {
     guideStatus('Position unclear. Waiting for a better signal.')
@@ -1746,6 +1840,9 @@ function stopLocation() {
 }
 
 function stopGuidance() {
+  state.corridorRun = (state.corridorRun ?? 0) + 1
+  if (state.corridor) clearCorridor().catch(() => {})
+  state.corridor = null
   state.nextStep = null
   setLanes(null)
   stopLocation()
@@ -1833,6 +1930,8 @@ $('reroute').addEventListener('click', async () => {
     // Followed in place only if it still starts here, ends at this stage's end
     // and meets the next stage; otherwise this route stays.
     state.info = session.replace(req, bytes)
+    // The new route has its own map, fetched once.
+    getCorridor()
     $('reroute').hidden = true
     $('panel').classList.remove('away')
     setGlyph(state.info.steps[0].type, state.info.steps[0].roundaboutExit)
@@ -1862,7 +1961,7 @@ $('reroute').addEventListener('click', async () => {
 function drawGuide(out) {
   state.lastOut = out
   const path = state.info.path
-  drawMap($('canvas'), {
+  paint({
     routes: [path],
     selected: 0,
     start: { lat: path[0][0], lon: path[0][1] },
@@ -1968,7 +2067,7 @@ async function openSaved() {
   show('routes')
   $('routes-title').tabIndex = -1
   $('routes-title').focus({ preventScroll: true })
-  drawMap($('canvas'), {
+  paint({
     routes: [info.path],
     selected: 0,
     start: { lat: info.path[0][0], lon: info.path[0][1] },
@@ -2020,7 +2119,7 @@ function renderSavedTrip() {
   fillTripBlock(describeTrip(t.summary, { names: savedNames(), choices: parts.map(() => 1), selected: parts.map(() => 0) }), (k) => openSavedLeg(k))
   $('start').textContent = startLabel(state.resume, parts.length)
   $('start').className = 'primary'
-  drawMap($('canvas'), savedMap())
+  paint(savedMap())
 }
 function savedMap(only) {
   const parts = state.savedTrip.record.parts
@@ -2067,7 +2166,7 @@ function openSavedLeg(k) {
       ),
     ),
   )
-  drawMap($('canvas'), savedMap(k))
+  paint(savedMap(k))
   $('routes-title').tabIndex = -1
   $('routes-title').focus({ preventScroll: true })
 }
@@ -2089,7 +2188,7 @@ addEventListener('resize', () => {
     else if (view === 'guide' && state.info) drawGuide(state.lastOut)
     else if (view === 'routes' && state.plan) renderRoutes()
     else if (view === 'routes' && state.trip && state.leg === null) drawTripMap()
-    else if (view === 'routes' && state.savedTrip) drawMap($('canvas'), savedMap(state.leg ?? undefined))
+    else if (view === 'routes' && state.savedTrip) paint(savedMap(state.leg ?? undefined))
   }, 120)
 })
 
@@ -2346,6 +2445,10 @@ $('svc-test').addEventListener('click', async () => {
 /** Forget what was answered, downloaded or matched for the service this browser was paired with. */
 function dropServiceData() {
   state.allowed.clear()
+  forgetStreet()
+  street.remove()
+  state.corridor = null
+  clearCorridor().catch(() => {})
   if (fullLists.state !== 'idle') {
     const old = directory
     directory = null

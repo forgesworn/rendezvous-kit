@@ -33,6 +33,10 @@ if (process.argv.includes('--wasm')) {
   cpSync(resolve(here, 'web'), dist, { recursive: true })
   mkdirSync(resolve(dist, 'shared'))
   for (const file of ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz', 'land.json']) copyFileSync(resolve(here, '../docs/map', file), resolve(dist, 'shared', file))
+  // The street map's library, its licence and its glyph ranges, from the planner's copies.
+  mkdirSync(resolve(dist, 'map/glyphs'), { recursive: true })
+  for (const file of ['maplibre.js', 'maplibre-LICENSE.txt']) copyFileSync(resolve(here, '../docs/map', file), resolve(dist, 'map', file))
+  cpSync(resolve(here, '../docs/map/glyphs'), resolve(dist, 'map/glyphs'), { recursive: true })
   // The shell list in sw.js must name only files that exist in the build.
   const shell = [...readFileSync(resolve(dist, 'sw.js'), 'utf8').matchAll(/'\.\/([^']*)'/g)].map((m) => m[1]).filter(Boolean)
   for (const file of shell) readFileSync(resolve(dist, file))

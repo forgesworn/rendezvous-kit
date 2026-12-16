@@ -23,6 +23,11 @@
     <main id="app">
       <div id="map">
         <svg id="canvas" role="img" aria-label="Route map"></svg>
+        <div id="street" aria-hidden="true" hidden></div>
+        <p id="street-caption" class="street-caption" role="status" hidden></p>
+        <button id="street-pill" type="button" class="street-button street-pill" hidden>Street map</button>
+        <button id="street-orient" type="button" class="street-button street-orient" hidden></button>
+        <button id="street-recentre" type="button" class="street-button street-recentre" aria-label="Recentre the map" hidden>Recentre</button>
       </div>
 
       <section id="plan" class="sheet" aria-labelledby="plan-title">

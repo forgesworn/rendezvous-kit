@@ -11,6 +11,8 @@ import { everything, fixtureKey, info as serviceInfo, keyed, rotatedKey } from '
 import { createServer as listen } from 'node:net'
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
+import { readInfo } from '../web/service.js'
+import { answerTile, roadNames } from './tile-fixtures.mjs'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const engine = process.env.NAV_BROWSER || 'chromium'
@@ -35,6 +37,8 @@ const nodeCore = await loadCore(readFileSync(new URL('../web/core.wasm', import.
 // Each leg's chosen road, as the page decodes it, to drive guidance along.
 const legPaths = stopsFix.legs.map((l) => nodeCore.plan(l.request, JSON.stringify(l.response)).summary()[0].path)
 mock.stops = { fail: null, hold: null, noFerry: false }
+// The street map's tiles: `fail` answers every batch with that status; `redirect` sends one tile elsewhere; `keyRefused` answers tiles 401.
+mock.tiles = { fail: null, redirect: null, keyRefused: false }
 // Readable names for the trip's pins: the built-in landmark list with these public names put at the fixture's own
 // points (the real Cardiff Castle entry moves to the destination's pin), so each pin is chosen by name.
 const stopNames = new Map([
@@ -76,7 +80,7 @@ const border = trip(
 async function answer(req, res, path) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
-  const entry = { url: path, method: req.method, body: chunks.length ? Buffer.concat(chunks).toString() : null, referer: req.headers.referer, cookie: req.headers.cookie, headers: Object.keys(req.headers).sort().join() }
+  const entry = { url: path, method: req.method, body: chunks.length ? Buffer.concat(chunks).toString() : null, referer: req.headers.referer, cookie: req.headers.cookie, auth: req.headers.authorization, agent: req.headers['user-agent'], headers: Object.keys(req.headers).sort().join() }
   entry.authorized = keyed(req.headers, mock.key)
   calls.push(entry)
   if (!entry.authorized) return res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' }).end()
@@ -141,6 +145,13 @@ async function answer(req, res, path) {
   if (path.startsWith('map/') && mock.refuseLists) return res.writeHead(503).end()
   if (path === 'map/venues.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.venues)
   if (path === 'map/streets.bin.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.streets)
+  const tile = answerTile(path, req.method, entry.body)
+  if (tile) {
+    if (mock.tiles.keyRefused && path.startsWith('tiles/')) return res.writeHead(401, { 'Cache-Control': 'no-store' }).end()
+    if (mock.tiles.redirect && path.startsWith('tiles/')) return res.writeHead(302, { Location: mock.tiles.redirect }).end()
+    if (mock.tiles.fail && path === 'api/tiles') return res.writeHead(mock.tiles.fail, { 'Cache-Control': 'no-store' }).end()
+    return res.writeHead(tile.status, { 'Content-Type': tile.type, 'Cache-Control': 'no-store' }).end(tile.body)
+  }
   entry.unknown = true
   return res.writeHead(404).end()
 }
@@ -149,7 +160,7 @@ const unexpected = []
 const errors = []
 const watch = (ctx) => {
   // A redirect the page refused is listed by the browser's tools; the check on its target's own listener shows no connection was made.
-  ctx.on('request', (r) => !r.redirectedFrom() && !r.url().startsWith(server.site) && !r.url().startsWith('data:') && unexpected.push(r.url()))
+  ctx.on('request', (r) => !r.redirectedFrom() && !r.url().startsWith(server.site) && !r.url().startsWith('data:') && !r.url().startsWith('blob:' + server.site.slice(0, -1)) && unexpected.push(r.url()))
   ctx.on('page', (p) => {
     p.on('pageerror', (e) => errors.push(e.message))
     p.on('console', (m) => m.type() === 'error' && !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(m.text()) && errors.push(m.text()))
@@ -2281,6 +2292,277 @@ try {
     }
     console.log('Your service, the not-paired plan, feature gating, consent wording and Privacy and data passed')
   }
+
+  // ---------- The street map ----------
+  {
+    // Another host on this machine: a redirect or a stray style source must never reach it.
+    const other = { hits: 0 }
+    const stray = listen((socket) => (other.hits++, socket.destroy()))
+    await new Promise((done) => stray.listen(0, 'localhost', done))
+    const strayPort = stray.address().port
+    const checked = readInfo(Buffer.from(JSON.stringify(serviceInfo({ features: everything }))), 'x')
+    const record = JSON.stringify({ key: fixtureKey, checked: Date.now(), info: checked })
+    const open = async () => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce', colorScheme: scheme })
+      await ctx.addInitScript(devices)
+      await ctx.addInitScript((r) => {
+        try {
+          localStorage.setItem('navigation-service-v1', r)
+        } catch {}
+      }, record)
+      watch(ctx)
+      const pg = await ctx.newPage()
+      lastPage = pg
+      pg.setDefaultTimeout(20000)
+      return { ctx, pg }
+    }
+    const toRoutes = async (pg) => {
+      await pg.goto(server.site)
+      await pg.waitForSelector('body[data-ready=true]')
+      await pg.fill('#to', '51.4643, -3.1631')
+      await pg.locator('#to-results button').first().click()
+      await pg.fill('#from', '51.4821, -3.1811')
+      await pg.locator('#from-results button').first().click()
+      await pg.click('#find')
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.locator('#routes').waitFor({ state: 'visible' })
+    }
+    const pgid = (pg, id) => pg.locator('#' + id)
+    const tilesCalls = () => calls.filter((c) => c.url.startsWith('tiles/') || c.url === 'api/tiles')
+    {
+      const { ctx, pg } = await open()
+      const first = calls.length
+      await pg.goto(server.site)
+      await pg.waitForSelector('body[data-ready=true]')
+      await pg.waitForTimeout(5000)
+      assert.equal(calls.length, first, 'Launch sends nothing, with a service that offers the street map')
+      assert.equal(await pg.locator('#street-pill').isVisible(), false, 'Plan has no street map pill')
+      await toRoutes(pg)
+      assert.equal(tilesCalls().length, 0, 'No tile is asked for before the person agrees')
+      const pill = pg.locator('#street-pill')
+      assert.equal(await pill.isVisible(), true)
+      // Not now: nothing is sent, nothing is remembered.
+      await pill.click()
+      await pgid(pg, 'consent').waitFor({ state: 'visible' })
+      const facts = await pg.locator('#consent-facts').innerText()
+      assert.match(await pg.locator('#consent-title').textContent(), /^Show the street map$/)
+      assert.ok(facts.includes(new URL(server.site).host), 'The consent names the service it sends to')
+      for (const label of ['Sent to', 'What is sent', 'Whoever runs this service sees', 'While you follow a route', 'On this device', 'Remembered']) assert.ok(facts.includes(label), 'The consent has the fact ' + label)
+      await pg.locator('#consent button[value=no]').click()
+      await pgid(pg, 'consent').waitFor({ state: 'hidden' })
+      assert.equal(tilesCalls().length, 0, 'Not now sends nothing')
+      await pg.locator('#routes-status', { hasText: 'Street map off. Nothing was sent.' }).waitFor()
+      await pg.reload()
+      await toRoutes(pg)
+      assert.equal(await pill.isVisible(), true, 'After a refusal the pill is still offered')
+      assert.equal(await pgid(pg, 'consent').isVisible(), false, 'The consent does not open by itself')
+      assert.equal(tilesCalls().length, 0)
+      // Show street map: squares are asked for and roads are drawn.
+      await pill.click()
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.waitForFunction(() => (window.__street?.roads?.() ?? 0) >= 10, null, { timeout: 40000 })
+      const names = await pg.evaluate(() => [...new Set(window.__street.map().queryRenderedFeatures({ layers: ['service', 'minor', 'c', 'b', 'a', 'trunk', 'mway'] }).map((f) => f.properties.name).filter(Boolean))])
+      assert.ok(names.some((n) => roadNames.includes(n)), 'A named road from the fixture is drawn: ' + names.join(', '))
+      assert.ok(tilesCalls().some((c) => c.url.startsWith('tiles/islands/')), 'Squares were fetched from the service')
+      assert.deepEqual(await pg.evaluate(() => window.__street.errors), [], 'The map reports no error while loading the style and squares')
+      assert.deepEqual(await pg.evaluate(() => window.__street.counts), { refused: 0, failed: 0 })
+      for (const c of tilesCalls()) {
+        assert.equal(c.authorized, true, 'Every tile request carries the key: ' + c.url)
+        assert.equal(c.auth, 'Bearer ' + fixtureKey)
+        assert.ok(!c.url.includes(fixtureKey), 'The key is never in a URL')
+      }
+      assert.equal(await pg.locator('#street').getAttribute('aria-hidden'), 'true', 'The map is hidden from screen readers')
+      assert.equal(await pg.evaluate(() => window.__street.map().getCanvas().getAttribute('tabindex')), '-1')
+      const seen = []
+      for (let k = 0; k < 40; k++) {
+        await pg.keyboard.press('Tab')
+        seen.push(await pg.evaluate(() => (document.activeElement?.tagName ?? '') + ':' + (document.activeElement?.closest?.('#street') ? 'map' : '')))
+      }
+      assert.ok(!seen.some((s) => s.endsWith(':map')), 'Keyboard focus never lands in the map')
+      await pg.waitForFunction(() => window.__street.seen())
+      await pg.waitForTimeout(400)
+      await shot(pg, 'routes-street-map')
+      // Comparing is silent: no request and no camera move.
+      await pg.waitForTimeout(2000)
+      const calm = tilesCalls().length
+      const camera = await pg.evaluate(() => window.__street.camera())
+      const cards = pg.locator('#route-list .route')
+      await cards.nth(1).click()
+      await cards.nth(0).click()
+      await pg.waitForTimeout(1500)
+      assert.equal(tilesCalls().length, calm, 'Choosing another option asks for nothing')
+      const after = await pg.evaluate(() => window.__street.camera())
+      assert.deepEqual([after.lat, after.lon, after.zoom], [camera.lat, camera.lon, camera.zoom], 'Choosing another option does not move the camera')
+      // Start: one corridor, named in the consent, from the route alone.
+      const batches = () => calls.filter((c) => c.url === 'api/tiles')
+      await pg.click('#start')
+      await pgid(pg, 'consent').waitFor({ state: 'visible' })
+      assert.ok((await pg.locator('#consent-facts').innerText()).includes('The map along the route is fetched in one go'), 'The follow consent names the corridor')
+      await pg.locator('#consent button[value=yes]').click()
+      await pgid(pg, 'guide').waitFor({ state: 'visible' })
+      await pg.waitForFunction(() => window.__street?.template?.()?.startsWith('corridor://'), null, { timeout: 40000 })
+      const sent = batches().map((c) => JSON.parse(c.body))
+      assert.ok(sent.length > 0 && sent.every((b) => [10, 12, 14, 15].includes(b.zoom) && b.tiles.length <= 128), 'Batches are at the four levels, at most 128 squares each')
+      assert.deepEqual(sent.flatMap((b) => b.tiles.map(([x, y]) => [b.zoom, x, y])), nodeCore.mapCorridor(paths[0]), 'The batches are the core corridor, in order')
+      assert.ok(batches().every((c) => c.auth === 'Bearer ' + fixtureKey && c.agent), 'Batches carry the key')
+      // Following asks for nothing at all.
+      const quiet = calls.length
+      const trace = along(paths[0], 0, 900, 25)
+      for (let i = 0; i < trace.length; i += 8) {
+        await pg.evaluate(([pts]) => window.__emit(pts, 5, 0), [trace.slice(i, i + 8)])
+        await pg.waitForTimeout(150)
+      }
+      await pg.waitForFunction(() => window.__street.roads() > 0, null, { timeout: 20000 })
+      assert.equal(calls.length, quiet, 'Following a route sends nothing')
+      assert.equal(await pg.evaluate(() => window.__street.camera().duration), 0, 'With reduced motion no camera move is animated')
+      await pg.waitForFunction(() => window.__street.seen())
+      await pg.waitForTimeout(400)
+      await shot(pg, 'guide-street-map')
+      // The orientation control switches to north up and is remembered.
+      const heading = await pg.locator('#street-orient').getAttribute('aria-label')
+      await pg.click('#street-orient')
+      assert.notEqual(await pg.locator('#street-orient').getAttribute('aria-label'), heading)
+      await pg.waitForTimeout(500)
+      assert.equal(Math.round((await pg.evaluate(() => window.__street.camera().bearing)) + 360) % 360, 0, 'North up points the map north')
+      await pg.click('#street-orient')
+      // A drag pauses following; C brings it back.
+      const box = await pg.locator('#street').boundingBox()
+      await pg.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await pg.mouse.down()
+      await pg.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 40, { steps: 5 })
+      await pg.mouse.up()
+      await pg.locator('#street-recentre').waitFor({ state: 'visible' })
+      await pg.keyboard.press('c')
+      await pg.locator('#street-recentre').waitFor({ state: 'hidden' })
+      assert.equal(calls.length, quiet, 'Moving the map asks for nothing')
+      // Accepting a new route fetches exactly one more corridor, then nothing.
+      const beforeBatches = batches().length
+      const [awayLat, awayLon] = along(paths[0], 300, 300)[0]
+      for (let k = 0; k < 6; k++) await pg.evaluate(([pts, off]) => window.__emit(pts, 8, off), [[[awayLat, awayLon + (250 + k * 10) / 69000]], k * 1000])
+      await pg.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+      await pg.click('#reroute')
+      assert.ok((await pg.locator('#consent-facts').innerText()).includes('The map along the new route, once.'), 'The new route consent names its map')
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.locator('#guide-status', { hasText: 'New route ready' }).waitFor()
+      await pg.waitForFunction((n) => window.__street.template?.()?.startsWith('corridor://') && true, beforeBatches)
+      await pg.waitForTimeout(1500)
+      const added = batches().slice(beforeBatches).map((c) => JSON.parse(c.body))
+      assert.ok(added.length > 0 && added.every((b) => b.tiles.length <= 128), 'A new route fetches its own corridor')
+      const settled = calls.length
+      await pg.waitForTimeout(1500)
+      assert.equal(calls.length, settled, 'Then nothing')
+      await pg.click('#stop')
+      await ctx.close()
+    }
+    // Two different traces on the same route fetch the same squares.
+    {
+      const run = async (offset) => {
+        const { ctx, pg } = await open()
+        await toRoutes(pg)
+        await pg.click('#street-pill')
+        await pg.locator('#consent button[value=yes]').click()
+        const from = calls.length
+        await pg.click('#start')
+        await pg.locator('#consent button[value=yes]').click()
+        await pg.waitForFunction(() => window.__street?.template?.()?.startsWith('corridor://') || document.getElementById('street-caption')?.textContent.startsWith('Street map not loaded'), null, { timeout: 40000 })
+        await pg.evaluate(([pts]) => window.__emit(pts, 5), [along(paths[0], offset, offset + 200, 20)])
+        await pg.waitForTimeout(500)
+        const log = calls.slice(from).filter((c) => c.url === 'api/tiles').map((c) => c.body)
+        await ctx.close()
+        return log
+      }
+      const one = await run(0)
+      const two = await run(150)
+      assert.ok(one.length > 0)
+      assert.deepEqual(one, two, 'The corridor never depends on a position')
+    }
+    // A corridor that fails: one failed batch, no retry, the route line stays and guidance goes on.
+    {
+      const { ctx, pg } = await open()
+      mock.tiles.fail = 500
+      await toRoutes(pg)
+      await pg.click('#street-pill')
+      await pg.locator('#consent button[value=yes]').click()
+      const from = calls.length
+      await pg.click('#start')
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.locator('#street-caption', { hasText: 'Street map not loaded. Guidance continues on the route line.' }).waitFor()
+      await pg.waitForTimeout(1500)
+      assert.equal(calls.slice(from).filter((c) => c.url === 'api/tiles').length, 1, 'Exactly one failed batch and no retry')
+      await pg.evaluate(([pts]) => window.__emit(pts, 5), [along(paths[0], 0, 300, 25)])
+      await pgid(pg, 'guide').waitFor({ state: 'visible' })
+      assert.ok(await pgid(pg, 'turn-text').textContent(), 'Guidance carries on')
+      await shot(pg, 'guide-map-failed')
+      mock.tiles.fail = null
+      await ctx.close()
+    }
+    // Hardening: a redirect is not followed and a refused key stops further tile requests.
+    {
+      const { ctx, pg } = await open()
+      mock.tiles.redirect = 'http://localhost:' + strayPort + '/t'
+      await toRoutes(pg)
+      await pg.click('#street-pill')
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.locator('#street-caption', { hasText: 'Some of the street map did not load.' }).waitFor({ timeout: 40000 })
+      assert.equal(other.hits, 0, 'A redirect to another host is never followed')
+      // The browser's tools list the refused target; the listener above shows no connection reached it.
+      for (let i = unexpected.length - 1; i >= 0; i--) if (unexpected[i].startsWith('http://localhost:' + strayPort + '/t')) unexpected.splice(i, 1)
+      mock.tiles.redirect = null
+      await ctx.close()
+      const next = await open()
+      mock.tiles.keyRefused = true
+      await toRoutes(next.pg)
+      await next.pg.waitForTimeout(3000)
+      const refused = tilesCalls().filter((c) => c.url.startsWith('tiles/')).length
+      await next.pg.waitForTimeout(2000)
+      assert.equal(tilesCalls().filter((c) => c.url.startsWith('tiles/')).length, refused, 'After a refused key no further tile is asked for')
+      mock.tiles.keyRefused = false
+      await next.ctx.close()
+    }
+    // A stray style source never reaches another host.
+    {
+      const { ctx, pg } = await open()
+      await toRoutes(pg)
+      await pg.click('#street-pill')
+      await pg.locator('#consent button[value=yes]').click()
+      await pg.waitForFunction(() => (window.__street?.roads?.() ?? 0) > 0, null, { timeout: 40000 })
+      const refusedBefore = await pg.evaluate(() => window.__street.counts.refused)
+      await pg.evaluate((port) => {
+        const map = window.__street.map()
+        map.addSource('stray', { type: 'vector', tiles: ['http://localhost:' + port + '/x/{z}/{x}/{y}.mvt'] })
+        map.addLayer({ id: 'stray', type: 'fill', source: 'stray', 'source-layer': 'roads' })
+      }, strayPort)
+      await pg.waitForTimeout(2500)
+      assert.equal(other.hits, 0, 'A source on another host is never contacted')
+      assert.ok((await pg.evaluate(() => window.__street.counts.refused)) > refusedBefore, 'The request layer refused it')
+      await ctx.close()
+    }
+    // With WebGL unavailable the drawn map stays and no pill is offered.
+    {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', reducedMotion: 'reduce' })
+      await ctx.addInitScript(devices)
+      await ctx.addInitScript((r) => {
+        try {
+          localStorage.setItem('navigation-service-v1', r)
+        } catch {}
+      }, record)
+      await ctx.addInitScript(() => {
+        const real = HTMLCanvasElement.prototype.getContext
+        HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+          return /webgl/.test(kind) ? null : real.call(this, kind, ...rest)
+        }
+      })
+      watch(ctx)
+      const pg = await ctx.newPage()
+      lastPage = pg
+      await toRoutes(pg)
+      assert.equal(await pg.locator('#street-pill').isVisible(), false, 'No pill without WebGL')
+      assert.ok((await pg.locator('#canvas path, #canvas polyline').count()) > 0, 'The drawn route stays')
+      await ctx.close()
+    }
+    stray.close()
+    console.log('Street map consent, tiles, corridor, follow, failure and hardening passed')
+  }
   assert.deepEqual(unexpected, [], 'No context requested anything outside the app origin')
   assert.deepEqual(errors, [], 'No page in any context reported an error')
 } catch (e) {
@@ -2303,6 +2585,9 @@ try {
       })
       .catch((e) => String(e))
     if (picker) console.error(picker)
+    // The street map, when there is one: what it was asked to draw and what it said.
+    const drawn = await lastPage.evaluate(() => window.__street && { template: window.__street.template(), seen: window.__street.seen(), errors: window.__street.errors.slice(0, 5), counts: window.__street.counts, roads: window.__street.roads() }).catch((e) => String(e))
+    if (drawn) console.error('Street map:', JSON.stringify(drawn))
     console.error('Service requests:', calls.map((c) => c.method + ' ' + c.url).join(', '))
     console.error('Controlled by a service worker:', await lastPage.evaluate(() => !!navigator.serviceWorker?.controller).catch(() => 'unknown'))
   }
