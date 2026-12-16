@@ -23,7 +23,8 @@
     <color name="guide_action">#005A75</color>
     <color name="guide_on_action">#FFFFFF</color>
     <color name="map_land">#D4E2EC</color>
-    <color name="map_route">#C26A00</color>
+    <color name="map_route">#B05A00</color>
+    <color name="map_route_travelled">#8C9AA8</color>
     <color name="map_route_alt">#5F7790</color>
     <color name="map_works">#9A6A00</color>
     <color name="map_event">#B3261E</color>

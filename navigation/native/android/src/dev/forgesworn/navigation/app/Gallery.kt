@@ -38,6 +38,10 @@ object Gallery {
         v.svcBusy = false
         v.mode = "drive"
         v.allowed.clear()
+        // The street map is off in every state that does not turn it on, and no corridor lingers from another.
+        Street.turnOff(screen)
+        Street.folder(screen).deleteRecursively()
+        screen.captionFromGallery(null)
         // Every state starts with no saved route, so one state's card never shows in another.
         Saved.forget(screen)
         v.offline = false
@@ -70,6 +74,21 @@ object Gallery {
             for (i in 0 until list.length()) {
                 val f = list.getJSONObject(i)
                 v.feed(f.getDouble("lat"), f.getDouble("lon"), f.getDouble("accuracy"), (now - (list.length() - 1 - i) * 400L).toDouble())
+            }
+        }
+
+        /** The street map on, with the fixture squares standing in for a corridor, drawn from the device with nothing requested. */
+        fun street(withTiles: Boolean = true) {
+            Street.turnOn(screen)
+            if (withTiles) {
+                val files = HashMap<String, ByteArray>()
+                fun walk(path: String) {
+                    val names = screen.assets.list(path) ?: return
+                    if (names.isEmpty()) files[path.removePrefix("tiles/")] = screen.assets.open(path).use { it.readBytes() }
+                    else for (n in names) walk("$path/$n")
+                }
+                walk("tiles")
+                Street.place(screen, files)
             }
         }
 
@@ -259,6 +278,15 @@ object Gallery {
                 v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now"))
                 v.galleryLater(files.getLong("now") + 21 * 60_000L)
             }
+            "routes-street-map" -> { street(); plan("routes-2") }
+            "routes-fallback" -> { connectedAs("full"); plan("routes-2") }
+            "routes-loading" -> { street(withTiles = false); plan("routes-2"); screen.captionFromGallery("Loading the street map\u2026") }
+            "guide-street-map" -> { street(); guide("routes-2", "following") }
+            "guide-fallback" -> guide("routes-2", "following")
+            "guide-map-failed" -> { street(withTiles = false); guide("routes-2", "following"); screen.captionFromGallery("Street map not loaded. Guidance continues on the route line.") }
+            "guide-map-heading-up" -> { street(); Street.setHeadingUp(screen, true); guide("routes-2", "following") }
+            "guide-map-north-up" -> { street(); Street.setHeadingUp(screen, false); guide("routes-2", "following") }
+            "consent-tiles" -> screen.showConsentFromGallery("tiles", null)
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))

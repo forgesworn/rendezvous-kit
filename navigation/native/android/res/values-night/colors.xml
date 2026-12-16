@@ -18,6 +18,7 @@
     <color name="guide_on_action">#04121F</color>
     <color name="map_land">#1D3349</color>
     <color name="map_route">#FFB627</color>
+    <color name="map_route_travelled">#56687A</color>
     <color name="map_route_alt">#6F87A0</color>
     <color name="map_works">#FFD166</color>
     <color name="map_event">#FF6B6B</color>

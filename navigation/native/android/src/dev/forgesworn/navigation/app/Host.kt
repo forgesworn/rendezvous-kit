@@ -176,6 +176,14 @@ object Service {
         offered.optJSONObject("fullLists")?.optString("date")?.takeIf { it.isNotEmpty() }?.let { features.put("fullLists", plain(it, 40)) }
         offered.optJSONObject("trafficWales")?.optString("updated")?.takeIf { it.isNotEmpty() }?.let { features.put("trafficWales", plain(it, 40)) }
         offered.optJSONObject("trafficScotland")?.optString("updated")?.takeIf { it.isNotEmpty() }?.let { features.put("trafficScotland", plain(it, 40)) }
+        // The street map is offered only with the schema the style is made for and bounds to keep requests inside.
+        offered.optJSONObject("tiles")?.takeIf { it.optString("schema") == "protomaps-v4" && it.optInt("maxzoom") == 15 && it.optJSONArray("bounds")?.length() == 4 }?.let { t ->
+            val tiles = JSONObject().put("schema", "protomaps-v4").put("maxzoom", 15).put("bounds", t.getJSONArray("bounds"))
+            t.optString("date").takeIf { it.isNotEmpty() }?.let { tiles.put("date", plain(it, 40)) }
+            tiles.put("batch", t.optInt("batch", 128).coerceIn(1, 128))
+            t.optJSONObject("mean")?.let { tiles.put("mean", it) }
+            features.put("tiles", tiles)
+        }
         out.put("features", features)
         val credits = org.json.JSONArray()
         raw.optJSONArray("credits")?.let { list -> for (i in 0 until minOf(list.length(), 12)) credits.put(plain(list.optString(i, ""), 200)) }

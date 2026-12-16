@@ -21,6 +21,7 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +31,7 @@ import { leakedPaths } from './build.mjs'
 import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures, routerErrors } from './gallery-fixtures.mjs'
+import { answerTile, tileBytes, tilesAt, zooms } from './tile-fixtures.mjs'
 import { everything, fixtureKey, info as serviceInfo, keyed, partial, rotatedKey } from './service-fixtures.mjs'
 import { localService } from './local-service.mjs'
 import { loadCore } from '../web/core.js'
@@ -53,6 +55,12 @@ const sdk = process.env.ANDROID_HOME ?? join(homedir(), 'Library/Android/sdk')
 const tools = join(sdk, 'build-tools', newest(join(sdk, 'build-tools')))
 const androidJar = join(sdk, 'platforms', newest(join(sdk, 'platforms')), 'android.jar')
 const PACKAGE = 'dev.forgesworn.navigation.placeholder'
+// The map libraries, fetched and checked by vendor-maplibre.mjs and kept out of git. Their archives hold resources
+// as well as classes, so each library with resources is compiled and linked with the app's, and the R classes the
+// libraries expect are generated for their own packages.
+const vendorDir = resolve(here, 'native/vendor/android')
+const vendored = ['maplibre', 'geojson', 'turf', 'gestures', 'gson', 'okhttp', 'okio', 'timber', 'coroutines', 'annotation', 'collection', 'core', 'interpolator']
+const withResources = ['maplibre', 'gestures', 'core']
 
 // The mocked service must be listening before the build names its port.
 const calls = []
@@ -70,6 +78,8 @@ const stopsFix = bayStops()
 const legMock = { fail: null, hold: null, open: 0, peak: 0, traffic: false }
 // The mocked service answers as the real front door does: the exact key, else 401 before anything else.
 const mockState = { key: fixtureKey, features: everything, infoStatus: 200, redirectTo: null }
+// The street map's tiles: `fail` answers every batch with that status, `redirect` sends a tile elsewhere, `keyRefused` answers tiles 401.
+const tileMock = { fail: null, redirect: null, keyRefused: false }
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
   // The bay drives, the first with lane diagrams from the gateway's lane pass.
@@ -146,6 +156,13 @@ if (check) {
     // The planner's full lists, whole, so the bounds and memory are those of the real files.
     if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
       return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(readFileSync(resolve(here, '../docs/map', req.url.split('/').at(-1))))
+    const tile = req.url.startsWith('/rendezvous/') ? answerTile(req.url.slice('/rendezvous/'.length), req.method, entry.body) : null
+    if (tile) {
+      if (tileMock.keyRefused && req.url.includes('/tiles/')) return res.writeHead(401).end()
+      if (tileMock.redirect && req.url.includes('/tiles/')) return res.writeHead(302, { Location: tileMock.redirect }).end()
+      if (tileMock.fail && req.url.endsWith('/api/tiles')) return res.writeHead(tileMock.fail).end()
+      return res.writeHead(tile.status, { 'Content-Type': tile.type, 'Cache-Control': 'no-store' }).end(tile.body)
+    }
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -160,7 +177,9 @@ const service = seed?.address ?? ''
 // test both rules.
 const limits = check ? { stale: 10_000, idle: 8_000 } : { stale: 5 * 60_000, idle: 30 * 60_000 }
 run('node', [resolve(here, 'scripts/native.mjs'), 'android'])
-for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86_64']) mkdirSync(join(out, dir), { recursive: true })
+if (!existsSync(join(vendorDir, 'jars/maplibre.jar'))) throw Error('The map libraries are not here yet: run node navigation/scripts/vendor-maplibre.mjs --fetch android --unpack')
+run('node', [resolve(here, 'scripts/map-style.mjs'), '--check'])
+for (const dir of ['gen', 'assets', 'dex', 'stage/lib/arm64-v8a', 'stage/lib/x86_64', 'rgen', 'rclasses']) mkdirSync(join(out, dir), { recursive: true })
 writeFileSync(
   join(out, 'gen/Config.kt'),
   `package dev.forgesworn.navigation.app\n\n/** Fixed when the app is built. */\ninternal object Config {\n` +
@@ -173,27 +192,51 @@ writeFileSync(
     `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n` +
     `    /** The debug state gallery: true only in the check's own build. */\n    const val GALLERY = ${gallery}\n}\n`,
 )
+// The street map's glyphs, drawn from the app's own files; no font is ever requested.
+mkdirSync(join(out, 'assets/glyphs'), { recursive: true })
+for (const file of readdirSync(resolve(here, '../docs/map/glyphs'))) copyFileSync(resolve(here, '../docs/map/glyphs', file), join(out, 'assets/glyphs', file))
 for (const file of ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz']) copyFileSync(resolve(here, '../docs/map', file), join(out, 'assets', file))
 writeFileSync(join(out, 'assets/land.json.gz'), gzipSync(readFileSync(resolve(here, '../docs/map/land.json')), { level: 9 }))
 // Fixture data for the gallery goes into the check build's assets only.
 const galleryFile = join(out, 'assets/gallery.json')
-if (gallery) writeFileSync(galleryFile, JSON.stringify(galleryFixtures()))
+if (gallery) {
+  writeFileSync(galleryFile, JSON.stringify(galleryFixtures()))
+  // The gallery draws the street map from these squares, on the device, with nothing requested.
+  for (const z of zooms) for (const [x, y] of tilesAt(z)) {
+    mkdirSync(join(out, 'assets/tiles', String(z), String(x)), { recursive: true })
+    writeFileSync(join(out, 'assets/tiles', String(z), String(x), y + '.mvt'), tileBytes(z, x, y))
+  }
+}
 // A build without the gallery never carries its data: move an earlier file aside.
 else if (existsSync(galleryFile)) renameSync(galleryFile, join(homedir(), '.Trash', 'gallery-' + Date.now() + '.json'))
 run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res'), '-o', join(out, 'res.zip')])
+const libraryRes = withResources.map((id) => {
+  run(join(tools, 'aapt2'), ['compile', '--dir', join(vendorDir, id, 'res'), '-o', join(out, 'res-' + id + '.zip')])
+  return join(out, 'res-' + id + '.zip')
+})
+const libraryPackages = withResources.map((id) => readFileSync(join(vendorDir, id, 'AndroidManifest.xml'), 'utf8').match(/package="([^"]+)"/)[1])
 // The check build alone overlays a network config that allows plain http to this device itself.
 if (check) run(join(tools, 'aapt2'), ['compile', '--dir', join(app, 'res-check'), '-o', join(out, 'res-check.zip')])
 run(join(tools, 'aapt2'), ['link', '-o', join(out, 'unsigned.apk'), '-I', androidJar, '--manifest', join(app, 'AndroidManifest.xml'),
   '-A', join(out, 'assets'), '--min-sdk-version', '26', '--target-sdk-version', '35',
   // The check's own build is debuggable, so run-as can read the app's private folders; no other build is.
-  ...(check ? ['--debug-mode', '-R', join(out, 'res-check.zip')] : []), join(out, 'res.zip')])
+  '--auto-add-overlay', '--java', join(out, 'rgen'), '--extra-packages', libraryPackages.join(':'), '--non-final-ids',
+  ...(check ? ['--debug-mode', '-R', join(out, 'res-check.zip')] : []), join(out, 'res.zip'), ...libraryRes])
+// The libraries were built against their own R classes; make them from the linked resources.
+run('javac', ['--release', '11', '-nowarn', '-d', join(out, 'rclasses'), ...readdirSync(join(out, 'rgen'), { recursive: true }).filter((f) => String(f).endsWith('R.java')).map((f) => join(out, 'rgen', String(f)))])
+run('jar', ['cf', join(out, 'rclasses.jar'), '-C', join(out, 'rclasses'), '.'])
+const libraryJars = vendored.map((id) => join(vendorDir, 'jars', id + '.jar'))
 const sources = [resolve(here, 'native/kotlin/NavCore.kt'), ...readdirSync(join(app, 'src/dev/forgesworn/navigation/app')).map((f) => join(app, 'src/dev/forgesworn/navigation/app', f)), join(out, 'gen/Config.kt')]
-run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', androidJar, '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
+run('kotlinc', ['-nowarn', '-no-jdk', '-jvm-target', '11', '-cp', [androidJar, ...libraryJars, join(out, 'rclasses.jar')].join(':'), '-include-runtime', '-d', join(out, 'classes.jar'), ...sources])
 // Quiet: it warns about Kotlin metadata newer than it knows, which a dex does not need.
-run(join(tools, 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', join(out, 'dex'), join(out, 'classes.jar')], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 256 << 20 })
-for (const abi of ['arm64-v8a', 'x86_64']) copyFileSync(resolve(here, 'native/build/android', abi, 'libnavjni.so'), join(out, 'stage/lib', abi, 'libnavjni.so'))
+run(join(tools, 'd8'), ['--release', '--min-api', '26', '--lib', androidJar, '--output', join(out, 'dex'), join(out, 'classes.jar'), join(out, 'rclasses.jar'), ...libraryJars], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 256 << 20 })
+for (const abi of ['arm64-v8a', 'x86_64']) {
+  copyFileSync(resolve(here, 'native/build/android', abi, 'libnavjni.so'), join(out, 'stage/lib', abi, 'libnavjni.so'))
+  copyFileSync(join(vendorDir, 'jni', abi, 'libmaplibre.so'), join(out, 'stage/lib', abi, 'libmaplibre.so'))
+}
 // -X: no owner or extra timestamps from this machine in the entries.
-run('zip', ['-q', '-X', '-j', join(out, 'unsigned.apk'), join(out, 'dex/classes.dex')])
+const dexFiles = readdirSync(join(out, 'dex')).filter((f) => f.endsWith('.dex')).map((f) => join(out, 'dex', f))
+run('zip', ['-q', '-X', '-j', join(out, 'unsigned.apk'), ...dexFiles])
 // Stored, so Android maps the libraries from the APK at 16 KB pages.
 run('zip', ['-q', '-X', '-0', '-r', join(out, 'unsigned.apk'), 'lib'], { cwd: join(out, 'stage') })
 run(join(tools, 'zipalign'), ['-f', '-P', '16', '4', join(out, 'unsigned.apk'), join(out, 'aligned.apk')])
@@ -204,7 +247,8 @@ if (!existsSync(keystore))
 const apk = join(out, check ? 'navigate-check.apk' : 'navigate-debug.apk')
 run(join(tools, 'apksigner'), ['sign', '--ks', keystore, '--ks-pass', 'pass:android', '--out', apk, join(out, 'aligned.apk')])
 run(join(tools, 'apksigner'), ['verify', apk])
-for (const file of [join(out, 'dex/classes.dex'), join(out, 'unsigned.apk')]) {
+// Our own code and native library only: the map library's prebuilt binary carries its publisher's build paths.
+for (const file of [...dexFiles, join(out, 'stage/lib/arm64-v8a/libnavjni.so'), join(out, 'stage/lib/x86_64/libnavjni.so')]) {
   const leaks = leakedPaths(readFileSync(file))
   if (leaks.length) throw Error(file + ' names local paths: ' + leaks.join(', '))
 }
@@ -1761,6 +1805,180 @@ try {
       mockState.redirectTo = null
       mockState.key = fixtureKey
       mockState.features = everything
+    }
+  }
+
+  // ---------- The street map ----------
+  {
+    const nodeCore = await loadCore(readFileSync(new URL('../web/core.wasm', import.meta.url)))
+    const tilesIn = (list) => list.filter((c) => c.path.startsWith('/rendezvous/tiles/') || c.path === '/rendezvous/api/tiles')
+    const hooks = async (what) =>
+      (await adb('logcat', '-d', '-s', 'NavMap:I'))
+        .split('\n')
+        .map((l) => l.match(/NavMap\s*: (\{.*\})/)?.[1])
+        .filter(Boolean)
+        .map((t) => JSON.parse(t))
+        .filter((h) => h.what === what)
+        .map((h) => h.value)
+    const lastCamera = async () => (await hooks('camera')).at(-1)
+    const until = async (test, what, timeout = 40000) => {
+      for (const end = Date.now() + timeout; Date.now() < end; await sleep(500)) {
+        const hit = await test()
+        if (hit) return hit
+      }
+      throw Error('Timed out waiting for ' + what)
+    }
+    const launch = async (...extra) => {
+      await adb('shell', 'am', 'force-stop', PACKAGE)
+      await adb('logcat', '-c')
+      await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity', ...extra)
+      await waitFor(withText('Find routes'), 'the plan screen')
+    }
+    const toRoutes = async () => {
+      await tap(await field(0))
+      await adb('shell', 'input', 'text', `${senedd.lat},${senedd.lon}`)
+      await tap(await waitFor(containing('Typed coordinates'), 'the destination match'))
+      await waitFor((n) => n.class === 'android.widget.EditText' && n.text === '51.46430, -3.16310', 'the chosen destination')
+      await tap(await field(1))
+      await adb('shell', 'input', 'text', `${castle.lat},${castle.lon}`)
+      await tap(await waitFor(containing('Typed coordinates'), 'the start match'))
+      await keyboardDown()
+      await tap(await waitFor(withText('Find routes'), 'Find routes'))
+      await waitFor(withText('Find routes online'), 'the route consent')
+      await tap(await waitFor(isYes, 'Find routes'))
+      await waitFor(containing('Routes to '), 'the routes screen')
+    }
+    const strays = { hits: 0 }
+    const other = createNetServer((socket) => (strays.hits++, socket.destroy()))
+    await new Promise((done) => other.listen(0, '127.0.0.1', done))
+    const strayPort = String(other.address().port)
+    await adb('reverse', 'tcp:' + strayPort, 'tcp:' + strayPort)
+    try {
+      // Launch is silent with the street map offered; the pill opens a consent, and Not now sends and keeps nothing.
+      await launch()
+      let n = calls.length
+      await sleep(5000)
+      assert.equal(calls.length, n, 'Launch sends nothing, with a service that offers the street map')
+      await toRoutes()
+      n = calls.length
+      assert.equal(tilesIn(calls).length, 0, 'No square is asked for before the person agrees')
+      const pillNode = await waitFor(withText('Street map'), 'the Street map pill')
+      assert.ok((await screen()).every((x) => !/MapView|TextureView|SurfaceView/.test(x.class ?? '')), 'Nothing from the map view is on screen for a screen reader')
+      await tap(pillNode)
+      await waitFor(dialogTitled('Show the street map'), 'the street map consent')
+      const asked = (await screen()).map((x) => x.text ?? '')
+      for (const label of ['Sent to', 'What is sent', 'Whoever runs this service sees', 'While you follow a route', 'On this device', 'Remembered']) assert.ok(asked.includes(label), 'The consent has the fact ' + label)
+      assert.ok(asked.some((t) => t.includes('127.0.0.1')), 'The consent names the service it sends to')
+      await shot('10-consent-tiles')
+      await tap(await waitFor(isNo, 'Not now'))
+      await waitFor(withText('Street map off. Nothing was sent.'), 'the refusal status')
+      assert.equal(calls.length, n, 'Not now sends nothing')
+      await launch()
+      await toRoutes()
+      await waitFor(withText('Street map'), 'the pill, still offered after a refusal')
+      assert.ok(!(await screen()).some(dialogTitled('Show the street map')), 'The consent does not open by itself')
+      assert.equal(tilesIn(calls).length, 0)
+      pass('the street map is offered by the pill with its consent; Not now sends nothing and is not remembered; the map view is hidden from screen readers')
+
+      // Show street map: squares are asked for with the key and the app's own user agent, and roads are drawn.
+      n = calls.length
+      await tap(await waitFor(withText('Street map'), 'the pill'))
+      await tap(await waitFor(isYes, 'Show street map'))
+      const drawn = await until(async () => (await lastCamera())?.roads >= 10 && (await lastCamera()), 'ten road features drawn', 60000)
+      const fetched = tilesIn(calls.slice(n)).filter((c) => c.path.startsWith('/rendezvous/tiles/islands/'))
+      assert.ok(fetched.length > 0, 'Squares were fetched from the service')
+      for (const c of tilesIn(calls.slice(n))) {
+        assert.equal(c.headers.authorization, 'Bearer ' + fixtureKey, 'Every square request carries the key')
+        assert.equal(c.headers['user-agent'], 'Navigate', 'and the app user agent, not the map library: ' + c.path)
+        assert.ok(!c.path.includes(fixtureKey))
+      }
+      assert.equal(drawn.refused, 0, 'The request layer refused nothing')
+      await waitFor(withText('Street map on.'), 'the status')
+      await sleep(1500)
+      await shot('10-routes-street-map')
+      // Comparing is silent: choosing another option asks for nothing and does not move the camera.
+      const calm = calls.length
+      const camera = await lastCamera()
+      const cards = (await screen()).filter((x) => x.checkable === 'true' && /^\d+ min, /.test(x.text ?? ''))
+      await tap(cards[1])
+      await sleep(800)
+      await tap((await screen()).filter((x) => x.checkable === 'true' && /^\d+ min, /.test(x.text ?? ''))[0])
+      await sleep(1500)
+      assert.equal(calls.length, calm, 'Choosing another option asks for nothing')
+      const after = await lastCamera()
+      assert.deepEqual([after.lat, after.lon, after.zoom], [camera.lat, camera.lon, camera.zoom], 'and does not move the camera')
+      pass('the consent turns on a real street map: squares carry the key and the app user agent, ten or more road features are drawn, and comparing routes is silent')
+
+      // Start: one corridor, named in the consent, from the route alone; then guidance asks for nothing.
+      const batches = () => calls.filter((c) => c.path === '/rendezvous/api/tiles')
+      const mark = calls.length
+      await tap(await waitFor(withText('Start'), 'Start'))
+      await waitFor(withText('Follow with your location'), 'the guidance consent')
+      assert.ok((await screen()).some(containing('The map along the route is fetched in one go')), 'The consent names the corridor')
+      await tap(await waitFor(isYes, 'Start guidance'))
+      await tap(await waitFor((x) => /permission_allow_foreground_only_button|permission_allow_one_time_button/.test(x['resource-id'] ?? ''), 'the location permission prompt').catch(() => ({ bounds: '[0,0][1,1]' })))
+      await waitFor(containing('Waiting for your position'), 'the guidance screen', 40000)
+      const done = await until(async () => (await hooks('corridor')).at(-1), 'the corridor', 60000)
+      assert.equal(done.failed, false, 'The corridor was fetched')
+      const sentBatches = calls.slice(mark).filter((c) => c.path === '/rendezvous/api/tiles').map((c) => JSON.parse(c.body)).filter((b) => b.zoom)
+      assert.ok(sentBatches.length > 0 && sentBatches.every((b) => [10, 12, 14, 15].includes(b.zoom) && b.tiles.length <= 128), 'Batches are at the four levels, at most 128 squares each')
+      const route = bayDrives().paths[0]
+      assert.deepEqual(sentBatches.flatMap((b) => b.tiles.map(([x, y]) => [b.zoom, x, y])), nodeCore.mapCorridor(route), 'The batches are the core corridor, in order')
+      assert.ok(tilesIn(calls.slice(mark)).every((c) => c.headers.authorization === 'Bearer ' + fixtureKey && c.headers['user-agent'] === 'Navigate'))
+      const driveFrom = calls.length
+      const drive = prepareTrack(route)
+      for (let m = 0; m <= 240; m += 30) {
+        await adb('emu', 'geo', 'fix', String(drive.pointAt(m)[1]), String(drive.pointAt(m)[0]))
+        await sleep(1100)
+      }
+      await until(async () => (await lastCamera())?.roads > 0, 'a road at the position', 30000)
+      const guided = await lastCamera()
+      assert.equal(guided.connected, false, 'MapLibre is switched off from the network while guiding')
+      assert.equal(calls.length, driveFrom, 'Following a route sends nothing')
+      assert.equal(guided.refused, 0)
+      await shot('10-guide-street-map')
+      pass('Start fetches one corridor, named in the consent and equal to the core list, with the key; then a drive sends nothing, MapLibre is disconnected, and roads are drawn at the position')
+      await tap(await waitFor(withText('Stop'), 'Stop'))
+
+      // A failed corridor keeps guidance whole: one failed batch, no retry, the caption, and the route line.
+      tileMock.fail = 500
+      await waitFor(containing('Routes to '), 'the routes screen')
+      const failFrom = calls.length
+      await tap(await waitFor(withText('Start'), 'Start'))
+      await tap(await waitFor(isYes, 'Start guidance'))
+      await waitFor(containing('Waiting for your position'), 'the guidance screen', 40000)
+      await waitFor(withText('Street map not loaded. Guidance continues on the route line.'), 'the failure caption', 40000)
+      await sleep(1500)
+      assert.equal(calls.slice(failFrom).filter((c) => c.path === '/rendezvous/api/tiles').length, 1, 'Exactly one failed batch and no retry')
+      await shot('10-guide-map-failed')
+      tileMock.fail = null
+      await tap(await waitFor(withText('Stop'), 'Stop'))
+      pass('a failed corridor shows its caption, makes one failed request and no retry, and guidance carries on over the route line')
+
+      // Hardening: a redirect from the service is never followed.
+      await launch()
+      tileMock.redirect = 'http://127.0.0.1:' + strayPort + '/t'
+      await toRoutes()
+      await waitFor(withText('Some of the street map did not load.'), 'the redirect caption', 40000)
+      assert.equal(strays.hits, 0, 'A redirect to another host is never followed')
+      tileMock.redirect = null
+      pass('a redirect from the service is not followed, with no connection to the other host')
+
+      // A refused key on tiles: the key-refused card, and no further squares.
+      await launch()
+      tileMock.keyRefused = true
+      await toRoutes()
+      await sleep(4000)
+      const first = tilesIn(calls).filter((c) => c.path.startsWith('/rendezvous/tiles/')).length
+      await sleep(3000)
+      assert.equal(tilesIn(calls).filter((c) => c.path.startsWith('/rendezvous/tiles/')).length, first, 'After a refused key no further square is asked for')
+      tileMock.keyRefused = false
+      pass('a refused key on a square stops further tile requests')
+    } finally {
+      other.close()
+      await adb('reverse', '--remove', 'tcp:' + strayPort).catch(() => {})
+      tileMock.fail = tileMock.redirect = null
+      tileMock.keyRefused = false
     }
   }
   if (gallery) await runGallery()

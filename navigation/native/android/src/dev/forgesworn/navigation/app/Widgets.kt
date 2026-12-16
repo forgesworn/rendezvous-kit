@@ -226,6 +226,8 @@ class MapData(
     val follow: Boolean = false,
     val land: Boolean = false,
     val pins: List<Pin> = emptyList(),
+    /** When the position was read, in milliseconds, for the follow camera's speed and course. */
+    val time: Long = 0L,
 )
 
 /** The colour name for a report of this kind. */

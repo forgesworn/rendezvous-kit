@@ -62,6 +62,9 @@ class MainActivity : Activity() {
     /** One stop's row: its field, matches, inline error and controls. */
     private class StopView(val row: LinearLayout, val field: EditText, val error: TextView, val results: LinearLayout, val up: ImageButton, val down: ImageButton, val remove: Button, val stay: Button)
     private val stopViews = HashMap<String, StopView>()
+    /** The street maps built for the screens now showing, which MapLibre needs the activity's lifecycle for. */
+    private val holders = ArrayList<MapHolder>()
+    private var corridorRun = 0
     private var shownStops: List<String>? = null
     private lateinit var stopsHead: TextView
     private lateinit var stopRows: LinearLayout
@@ -92,7 +95,7 @@ class MainActivity : Activity() {
     private lateinit var routeList: LinearLayout
     private lateinit var stepList: LinearLayout
     private lateinit var routesStatus: TextView
-    private lateinit var routesMap: RouteMapView
+    private lateinit var routesMap: MapHolder
     private lateinit var saveButton: Button
     private lateinit var walksBox: LinearLayout
     private lateinit var walksNote: TextView
@@ -141,7 +144,7 @@ class MainActivity : Activity() {
     private lateinit var rerouteButton: Button
     /** At the end of a stage with another to follow: opens it. */
     private lateinit var nextButton: Button
-    private lateinit var guideMap: RouteMapView
+    private lateinit var guideMap: MapHolder
     private lateinit var tripBox: View
     private lateinit var finishLine: TextView
 
@@ -165,6 +168,7 @@ class MainActivity : Activity() {
         Service.init(this, seed = !(Config.LOOPBACK && intent.getBooleanExtra("noseed", false)))
         v.attach(this)
         v.screen = this
+        v.newRoute = ::fetchCorridor
         buildAll()
         // Matches are not kept; look again for a field still being typed.
         if (v.to == null && v.toText.trim().length >= 2) search("to")
@@ -179,6 +183,8 @@ class MainActivity : Activity() {
 
     /** Build every screen for the current size, insets and font; the visit's state is drawn into them afterwards. */
     private fun buildAll() {
+        for (old in holders) old.destroy()
+        holders.clear()
         val frame = FrameLayout(this).apply { setBackgroundColor(col("canvas")) }
         root = frame
         planView = buildPlan()
@@ -233,16 +239,36 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        holders.forEach { it.onStart() }
         v.back()
         render()
     }
 
+    override fun onResume() {
+        super.onResume()
+        holders.forEach { it.onResume() }
+    }
+
+    override fun onPause() {
+        holders.forEach { it.onPause() }
+        super.onPause()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        holders.forEach { it.onLowMemory() }
+    }
+
     override fun onStop() {
+        holders.forEach { it.onStop() }
         if (!isChangingConfigurations) v.away()
         super.onStop()
     }
 
     override fun onDestroy() {
+        for (old in holders) old.destroy()
+        holders.clear()
+        v.newRoute = null
         dialog?.dismiss()
         dialog = null
         picker?.dismiss()
@@ -852,7 +878,8 @@ class MainActivity : Activity() {
                 }
             })
         }
-        routesMap = RouteMapView(this)
+        routesMap = MapHolder(this, guidance = false).also { holders.add(it) }
+        routesMap.source = { if (Street.on(this) && !v.following) (if (Config.GALLERY && Street.hasCorridor(this)) Street.corridorTiles(this) else Street.liveTiles()) else null }
         val back = ImageButton(this).apply {
             val array = theme.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
             setImageDrawable(array.getDrawable(0)?.mutate()?.also { it.setTint(col("ink")) })
@@ -1492,7 +1519,9 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(10), dp(16), dp(10))
             visibility = View.GONE
         })
-        guideMap = RouteMapView(this, guidance = true)
+        guideMap = MapHolder(this, guidance = true).also { holders.add(it) }
+        guideMap.source = { if (Street.on(this) && Street.hasCorridor(this)) Street.corridorTiles(this) else null }
+        guideMap.mode = v.mode
         eta = TextView(this).apply { setTextColor(col("guide_text")); setPadding(0, 0, 0, 0) }
         remaining = big("", s.then, 99f, "guide_subtle", bold = false)
         arrival = big("", s.then, 99f, "guide_text", bold = false).apply { visibility = View.GONE }
@@ -1733,6 +1762,7 @@ class MainActivity : Activity() {
             position = position,
             away = g.away,
             follow = position != null,
+            time = (v.lastFix?.third ?: 0.0).toLong(),
         )
         // The map hides below its minimum height, at large text and in tight windows.
         guideMap.visibility = if (bigText || heightDp < s.mapMin + 200 && !twoPane) View.GONE else View.VISIBLE
@@ -2391,6 +2421,9 @@ class MainActivity : Activity() {
         status.update(v.planStatus)
         routesStatus.update(v.routesStatus)
         renderServiceCard()
+        // The street map is offered on Routes only while it is off; MapLibre may reach the network only while browsing.
+        routesMap.pill(if (Street.offered() && !Street.on(this)) ::askStreetMap else null)
+        Street.connected(!v.following)
         privacyLine.update(
             if (Service.connected) "Routes and other online features come from your service, ${Service.host}, only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking."
             else "No service is connected, so nothing is sent. No account, ads, analytics or tracking.",
@@ -2442,6 +2475,12 @@ class MainActivity : Activity() {
     /** Press Find routes with nothing chosen, to show the inline error. */
     fun findFromGallery() = findRoutes()
 
+    /** The gallery's caption on the map showing, which fixture states set the way a slow or failed load would. */
+    fun captionFromGallery(text: String?) {
+        if (!Config.GALLERY) return
+        if (v.following || v.view == "guide") guideMap.caption(text) else routesMap.caption(text)
+    }
+
     fun showConsentFromGallery(kind: String, arg: String?) = showConsent(kind, arg, yes = {}, no = {})
 
     fun confirmDeleteFromGallery() = confirmDelete()
@@ -2476,6 +2515,19 @@ class MainActivity : Activity() {
             "Your full postcode is matched on this device, from a list for its area.",
             listOf("Sent to" to Service.host, "What is sent" to "Only the area letters, $arg.", "Whoever runs this service sees" to "Your IP address and the area."),
             "Look up",
+        )
+        "tiles" -> Disclosure(
+            "Show the street map",
+            "Map squares come from your service as you look around.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Which map squares to draw: roughly the area you are looking at, and how closely. Nothing else.",
+                "Whoever runs this service sees" to "Your IP address and the areas you view. Looking at the same places often can show where you live or go.",
+                "While you follow a route" to "The map along the route is fetched in one go when you press Start. That shows ${Service.host} when you set off and which route you chose. Nothing is fetched because of where you are.",
+                "On this device" to "Map squares are kept only while the app is open. A saved route keeps its own map until you delete it.",
+                "Remembered" to "Until you turn off the street map in Map and alerts.",
+            ),
+            "Show street map",
         )
         "location" -> Disclosure(
             "Use your location",
@@ -2520,7 +2572,8 @@ class MainActivity : Activity() {
                 "In the background" to "Guidance continues if you switch apps or lock the screen. A notification shows the next turn and a Stop button. Connected watches and apps with notification access can read it. " +
                     "With notifications off, guidance pauses while the app is out of sight.",
                 "Stops" to "When you arrive or press Stop, or close the app from recent apps.",
-            ) + (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
+            ) + (if (Street.on(this)) listOf("Street map" to "The map along the route is fetched in one go from ${Service.host} as guidance starts, which shows when you set off and which route you chose. Nothing is fetched because of where you are.") else emptyList()) +
+                (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
             "Start guidance",
         )
         // [arg] is "staged" when the journey has walks, so a new route runs to this part's end.
@@ -2531,7 +2584,7 @@ class MainActivity : Activity() {
                 "Sent to" to Service.host,
                 "What is sent" to if (arg == "staged") "Your current position and where this part of the journey ends." else "Your current position and the destination.",
                 "Whoever runs this service sees" to "Your IP address and where you are now.",
-            ),
+            ) + (if (Street.on(this)) listOf("Also fetched" to "The map along the new route, once.") else emptyList()),
             "Find new route",
         )
         "traffic" -> {
@@ -2733,7 +2786,7 @@ class MainActivity : Activity() {
                 when {
                     problem != null && stage != null -> v.guide.status = "$problem Allow it to start the next part."
                     problem != null -> v.routesStatus = "$problem You can still read the directions below."
-                    else -> v.startGuidance(journey, stage = stage, record = v.record, part = v.goPart)?.let { v.routesStatus = it }
+                    else -> v.startGuidance(journey, stage = stage, record = v.record, part = v.goPart)?.let { v.routesStatus = it } ?: fetchCorridor()
                 }
             }
         }
@@ -3247,6 +3300,52 @@ class MainActivity : Activity() {
         v.goPart = 0
         v.goStage = null
         ask("follow") { withLocation("follow") }
+    }
+
+    /** The Street map pill: the consent first, then the answer, which is kept only when it is yes. */
+    private fun askStreetMap() {
+        showConsent("tiles", null, yes = {
+            Street.turnOn(this)
+            v.routesStatus = "Street map on."
+            render()
+        }, no = {
+            v.routesStatus = "Street map off. Nothing was sent."
+            render()
+        })
+    }
+
+    /**
+     * Fetch the map along the route being followed, once, in the background; guidance carries on over the route
+     * line meanwhile and over it again if the fetch fails. Nothing is retried while following.
+     */
+    private fun fetchCorridor() {
+        if (!Street.on(this) || !v.following) return
+        val path = v.info?.optJSONArray("path")?.let { flatten(it) } ?: return
+        val run = ++corridorRun
+        val app = applicationContext
+        val started = System.currentTimeMillis()
+        guideMap.postDelayed({
+            if (run == corridorRun && !Street.hasCorridor(app)) guideMap.caption("Getting the street map for this route…")
+        }, 1000)
+        Thread({
+            val result = runCatching { Street.fetchCorridor(app, path) { run != corridorRun || !v.following } }.getOrNull()
+            runOnUiThread {
+                if (run != corridorRun || !v.following) return@runOnUiThread
+                val said = when {
+                    result == null || result.failed -> "Street map not loaded. Guidance continues on the route line."
+                    result.coveredMetres != null -> "Street map covers the first ${distance(result.coveredMetres)} of this route."
+                    else -> null
+                }
+                guideMap.caption(said)
+                if (said != null) {
+                    guideMap.announceForAccessibility(said)
+                    guideMap.postDelayed({ if (run == corridorRun) guideMap.caption(null) }, 6000)
+                }
+                Street.hook("corridor", org.json.JSONObject().put("failed", result == null || result.failed).put("squares", result?.squares ?: 0)
+                    .put("bytes", result?.written ?: 0).put("ms", System.currentTimeMillis() - started))
+                guideMap.data = guideMap.data
+            }
+        }, "corridor").start()
     }
 
     /** Open the next stage. Location starts again only on this tap, and Android may ask for it again. */

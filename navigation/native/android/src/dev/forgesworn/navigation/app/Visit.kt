@@ -103,6 +103,8 @@ object Visit {
     /** The town directory, never waiting behind a request. */
     val lookup = Executors.newSingleThreadExecutor()
     var screen: MainActivity? = null
+    /** Told when guidance takes a new route, so the screen can fetch its map. */
+    var newRoute: (() -> Unit)? = null
 
     var toText = ""
     var fromText = ""
@@ -990,6 +992,7 @@ object Visit {
     /** Follow the new route the core took in place, as [details]; location keeps running. */
     private fun took(details: JSONObject) {
         info = details
+        newRoute?.invoke()
         val first = details.getJSONArray("steps").getJSONObject(0)
         guide.away = false
         guide.distance = ""
