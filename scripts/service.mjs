@@ -178,6 +178,25 @@ try {
       await server.close()
     }
 
+    // A pairing link opened in the page: the key leaves the address bar at once, and Connect still asks first.
+    {
+      const server = await startPreview()
+      const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+      const page = await context.newPage()
+      page.setDefaultTimeout(10000)
+      await page.goto(server.site + '#pair=' + KEY + '&service=%2Frendezvous%2F')
+      await page.locator('#consent').waitFor({ state: 'visible' })
+      assert.ok(!page.url().includes(KEY) && !page.url().includes('#pair'), 'the key was left in the address')
+      assert.match(await page.locator('#action').innerText(), /^Connect to 127\.0\.0\.1:\d+\?/)
+      assert.equal(server.log.length, 0, 'asked before sending')
+      await page.locator('#consent [value=yes]').click()
+      await page.locator('#service-ready').waitFor({ state: 'visible' })
+      assert.deepEqual(server.log.map((r) => [r.path, r.auth]), [['/rendezvous/info.json', 'Bearer ' + KEY]])
+      assert.equal(page.url(), server.site)
+      await context.close()
+      await server.close()
+    }
+
     // A key refused later, on a data request, is said so and offers to connect again.
     {
       const server = await startPreview()

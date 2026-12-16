@@ -9,7 +9,13 @@ import { extname, resolve, sep } from 'node:path'
 
 import { once } from 'node:events'
 import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { plannerHtml } from '../server/own/lib.mjs'
+
+// The policy the bundle's Caddyfile sends with the planner, read from it so these checks run under the same rules.
+// The one addition is loopback http, which the checks' own relay and mock servers use; a real service is https.
+const caddyfile = readFileSync(new URL('../server/own/Caddyfile', import.meta.url), 'utf8')
+const policy = caddyfile.match(/handle @planner \{[\s\S]*?Content-Security-Policy "([^"]+)"/)[1].replace("connect-src 'self' https: blob:", "connect-src 'self' https: blob: http://127.0.0.1:*")
 
 /** The fixture key the mock service accepts. Not a secret: it only exists in these checks. */
 export const KEY = 'fixturekey'.repeat(4) + 'abc'
@@ -36,9 +42,20 @@ export const INFO = {
 }
 const paired = new WeakSet()
 /** Pair a page or context with the mock service before it loads: the key goes in this origin's storage. */
+const unkeyed = []
+process.on('exit', () => {
+  if (!unkeyed.length) return
+  console.error('Requests to the service without the key:', unkeyed)
+  process.exitCode = 1
+})
 export async function pair(target, key = KEY) {
   if (paired.has(target)) return
   paired.add(target)
+  // Every request to the service, from the page, a worker or the map, must carry the key as a header.
+  target.on('request', (r) => {
+    const url = new URL(r.url())
+    if (url.pathname.startsWith('/rendezvous/') && r.headers().authorization !== 'Bearer ' + key) unkeyed.push(r.method() + ' ' + url.pathname)
+  })
   await target.addInitScript(([k, info]) => {
     if (!localStorage.getItem('rendezvous-service-v1')) localStorage.setItem('rendezvous-service-v1', JSON.stringify({ key: k, info, checked: Date.now() }))
   }, [key, INFO])
@@ -84,6 +101,7 @@ const serve = (log, published) => async (req, res) => {
     res.writeHead(200, {
       'Content-Type': mime[extname(file)] ?? 'text/plain; charset=utf-8',
       'Cache-Control': 'no-cache',
+      ...(extname(file) === '.html' ? { 'Content-Security-Policy': policy } : {}),
     })
     res.end(body)
   } catch {
@@ -112,6 +130,7 @@ export async function startPreview(port = 0, { published = false } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { site } = await startPreview(Number(process.env.PREVIEW_PORT || 48162))
+  // The demo has no service, as the published copy has none.
+  const { site } = await startPreview(Number(process.env.PREVIEW_PORT || 48162), { published: true })
   console.log('Preview at ' + site)
 }

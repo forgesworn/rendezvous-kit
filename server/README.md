@@ -1,6 +1,6 @@
 # Hosting the planner
 
-A planner deployment keeps the application, map tiles, postcode packs, map extraction and routing on one HTTPS origin, the origin of a service you run. ForgeSworn runs none. The [own-service bundle](./own) does this with a key on every data path, and its [guide](../navigation/docs/own-service.md) is the way to set one up. The notes below describe the data and the build steps, and the loopback layout that [`routes.caddy`](./routes.caddy) shows is the older, keyless one. No planning request requires an upstream map or geocoding service. Data imports are separate maintenance operations. Town search, examples, estimates, invitations and local archives still work without this server.
+A planner deployment keeps the application, map tiles, postcode packs, map extraction and routing on one HTTPS origin, the origin of a service you run. The planner contacts no service run by its makers. The [own-service bundle](./own) does this with a key on every data path, and its [guide](../navigation/docs/own-service.md) is the way to set one up. The notes below describe the data and the build steps, and the loopback layout that [`routes.caddy`](./routes.caddy) shows is the older, keyless one. No planning request requires an upstream map or geocoding service. Data imports are separate maintenance operations. Town search, examples, estimates, invitations and local archives still work without this server.
 
 ## Data
 

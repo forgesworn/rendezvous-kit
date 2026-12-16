@@ -49,7 +49,7 @@ function line() {
   link.textContent = 'Your service'
   link.addEventListener('click', open)
   if (!hosted()) {
-    el.append('Published copy: no service, nothing is sent. ', link, ' explains how to run the planner on your own.')
+    el.append('Published copy: no service is contacted. ', link, ' explains how to run the planner on your own.')
   } else if (!connected()) {
     el.append('No service is connected, so nothing is sent. Roads, postcodes and street tiles need one. ', link, '.')
   } else if (refusal.on) {

@@ -315,6 +315,44 @@ test('the packs and tiles commands copy fixed files and date them', async () => 
   assert.ok(existsSync(join(dir, 'data', 'planner', 'map', 'tiles.wasm')))
 })
 
+test('the timetable feed works beside its target, so the final rename stays on one disk', { skip: !have('python3') }, () => {
+  const data = tmp()
+  const harness = `
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('ft', sys.argv[1])
+ft = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ft)
+class Response:
+    status = 200
+    headers = {'Last-Modified': 'Wed, 16 Dec 2026 03:00:00 GMT'}
+    def read(self, n): return b'zip'
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+class Opener:
+    def open(self, url, timeout=0):
+        assert url.startswith('https://odata.tfgm.com/')
+        return Response()
+ft.build_opener = lambda *a: Opener()
+calls = []
+def fake(cmd, check):
+    calls.append(cmd)
+    Path(cmd[-2]).write_bytes(b'edition')
+ft.subprocess.run = fake
+ft.main(sys.argv[2])
+target = Path(sys.argv[2]) / 'site' / 'timetable'
+assert (target / 'greater-manchester-v1.json.gz').read_bytes() == b'edition'
+assert Path(calls[0][3]).parent.parent == target, 'the work folder must be inside the target'
+assert Path(calls[0][2]).name == 'manchester.py' and Path(calls[0][2]).exists()
+assert not Path(calls[0][3]).parent.exists(), 'the work folder is removed'
+assert (Path(sys.argv[2]) / 'stamps' / 'timetable.json').exists()
+print('ok')
+`
+  const r = spawnSync('python3', ['-B', '-c', harness, join(here, 'fetch-timetable.py'), data], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
 test('compose pins images, keeps the services private and logs nothing', () => {
   for (const m of compose.matchAll(/^\s+image: (\S+)/gm)) {
     assert.match(m[1], /:\$\{[A-Z_]+_TAG:\?/, m[1] + ' must come from a pinned tag')
