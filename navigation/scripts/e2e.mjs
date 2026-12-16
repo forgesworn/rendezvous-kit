@@ -495,6 +495,13 @@ try {
   await page.waitForSelector('body[data-ready=true]')
   await $('saved').waitFor({ state: 'visible' })
   assert.match(await $('saved-name').textContent(), /Senedd|CF99/)
+  if (engine !== 'webkit') {
+    // The offline line is in the saved card, in view at launch, not under the plan.
+    assert.equal(await $('saved-offline').textContent(), 'You are offline. Your saved route works; a new route needs a connection.')
+    const [note, view] = [await $('saved-offline').boundingBox(), page.viewportSize()]
+    assert.ok(note.y >= 0 && note.y + note.height <= view.height, 'the offline line is above the fold')
+    assert.equal(await $('status').textContent(), '', 'the status line stays empty')
+  } else assert.equal(await $('saved-offline').isHidden(), true)
   await $('open-saved').click()
   await $('routes').waitFor({ state: 'visible' })
   assert.match(await $('step-list').textContent(), /Westgate Street/)

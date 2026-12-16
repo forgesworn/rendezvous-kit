@@ -133,6 +133,7 @@ legend { font-weight: 700; padding: 0; margin-bottom: 8px; }
 .card { background: var(--surface); border: 1px solid var(--outline); border-radius: 12px; padding: 16px; }
 .saved { margin: 16px 0; }
 .saved h2 { font-size: 1rem; }
+.saved-offline { margin: 8px 0 0; }
 .saved-name { margin: 4px 0 0; }
 .privacy-line { color: var(--muted); font-size: 0.875rem; margin: 24px 0 8px; }
 .about summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 700; color: var(--accent); }

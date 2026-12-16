@@ -1851,10 +1851,13 @@ async function refreshSaved() {
       modeName[info.mode] + (info.trip ? ' · ' + info.stops + ' stops' : '') + ' · saved ' + new Date(saved.savedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
     $('open-saved').setAttribute('aria-label', 'Open saved ' + (info.trip ? 'trip' : 'route') + ' to ' + info.name)
     $('forget-saved').setAttribute('aria-label', 'Delete saved ' + (info.trip ? 'trip' : 'route'))
-    // Offline at launch with a saved route: it moves to the top.
+    // Offline at launch with a saved route: it moves to the top and says so in the card, above the fold
+    // however long the plan is.
+    const note = $('saved-offline')
+    note.hidden = navigator.onLine
     if (!navigator.onLine) {
       document.querySelector('.plan-a').prepend($('saved'))
-      status('You are offline. Your saved route works; a new route needs a connection.')
+      note.textContent = 'You are offline. Your saved ' + (info.trip ? 'trip' : 'route') + ' works; a new route needs a connection.'
     } else document.querySelector('.plan-b').insertBefore($('saved'), $('status').nextSibling)
   }
   return saved
