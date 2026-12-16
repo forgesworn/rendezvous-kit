@@ -27,10 +27,14 @@ cp "$SRC/own/systemd/build-graph-native.sh" "$OWN/systemd/"
 mkdir -p /opt/evenway/docs
 cp -R "$SRC/../docs/map" /opt/evenway/docs/map 2>/dev/null || true
 cp -R "$SRC/../docs/lib" /opt/evenway/docs/lib 2>/dev/null || true
+# The web app, built once from the checkout and served without the key.
+[ -f "$SRC/../navigation/dist/index.html" ] || node "$SRC/../navigation/scripts/build.mjs"
+mkdir -p /opt/evenway/navigation
+cp -R "$SRC/../navigation/dist" /opt/evenway/navigation/dist
 
 # One Caddyfile for both routes: the same key check, reached over loopback.
 sed -e 's#info:18573#127.0.0.1:18573#' -e 's#gateway:18571#127.0.0.1:18571#' \
-    -e 's#/data/site#/opt/evenway/server/own/data/site#' "$SRC/own/Caddyfile" > /etc/caddy/Caddyfile
+    -e 's#/data/site#/opt/evenway/server/own/data/site#' -e 's#/data/web#/opt/evenway/server/own/data/web#' "$SRC/own/Caddyfile" > /etc/caddy/Caddyfile
 mkdir -p /etc/systemd/system/caddy.service.d
 cat > /etc/systemd/system/caddy.service.d/evenway.conf <<'C'
 [Service]

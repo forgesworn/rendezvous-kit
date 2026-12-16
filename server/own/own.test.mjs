@@ -3,14 +3,14 @@
 // the Compose test needs docker and only runs `docker compose config`.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { decodePolyline6, leftShare, runChecks } from './check-graph.mjs'
-import { main, resources, writeSetup } from './evenway.mjs'
+import { copyWeb, main, resources, writeSetup } from './evenway.mjs'
 import { buildInfo, checkDomain, generateKey, infoForDir, INFO_LIMIT, isKey, pairingLink, parseEnv } from './lib.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -133,6 +133,16 @@ test('setup writes a private env file with a valid key, and refuses http domains
   assert.throws(() => writeSetup(tmp(), { domain: 'nav.example.org', features: {}, servicePath: '/other/' }))
 })
 
+test('the web app is copied into the bundle from a build, and a missing build is an error', () => {
+  const dir = tmp()
+  writeSetup(dir, { domain: 'nav.example.org', features: {}, graph: 'later' })
+  const dist = tmp()
+  writeFileSync(join(dist, 'index.html'), 'x')
+  copyWeb(dir, dist)
+  assert.equal(readFileSync(join(dir, 'data', 'web', 'index.html'), 'utf8'), 'x')
+  assert.throws(() => copyWeb(dir, join(dist, 'none')), /No built web app/)
+})
+
 test('pair prints the link and rotate-key changes the key', async () => {
   const dir = tmp()
   writeSetup(dir, { domain: 'nav.example.org', name: 'Home', features: {}, graph: 'later' }, { key: KEY })
@@ -161,25 +171,47 @@ test('setup recommends building only on a large machine', () => {
   assert.equal(resources('.', 32 * 2 ** 30, 10 * 2 ** 30).recommend, 'import')
 })
 
-test('the Caddyfile checks the key before every handler and logs nothing', () => {
+test('the Caddyfile serves only the fixed shell without the key and checks the key before everything else', () => {
   const check = caddyfile.indexOf('respond @nokey 401')
   assert.ok(check > 0)
   assert.match(caddyfile, /@nokey not header Authorization "Bearer \{\$EVENWAY_KEY\}"/)
-  // Every directive that serves something comes after the check, inside the same route block.
-  for (const word of ['handle', 'reverse_proxy', 'file_server', 'respond 404']) {
+  const shellAt = caddyfile.indexOf('handle @shell')
+  assert.ok(shellAt > caddyfile.indexOf('route {') && shellAt < check)
+  const shellBlock = caddyfile.slice(shellAt, caddyfile.indexOf('@nokey not'))
+  // The one thing before the check: static files from the web copy, nothing proxied or written.
+  assert.match(shellBlock, /root \* \/data\/web\n\s+file_server/)
+  assert.ok(!/reverse_proxy|respond|rewrite|php|exec/.test(shellBlock))
+  assert.match(caddyfile, /@shell \{\s+method GET HEAD\s[\s\S]*?not expression [^\n]*contains\('\.\.'\)[^\n]*\n\s+path \//)
+  // Everything else comes after the check, inside the same route block.
+  for (const word of ['handle_path', 'reverse_proxy', 'respond 404', 'request_body']) {
     for (const m of caddyfile.matchAll(new RegExp('\\b' + word + '\\b', 'g'))) assert.ok(m.index > check, word + ' before the key check')
   }
-  assert.ok(caddyfile.indexOf('route {') < check)
+  assert.equal([...caddyfile.slice(0, check).matchAll(/file_server/g)].length, 1)
   assert.equal(caddyfile.match(/^\{\$EVENWAY_DOMAIN\} \{/m)?.length, 1)
   assert.ok(!/^\s*log\b/m.test(caddyfile), 'no log directive')
   assert.ok(!/Access-Control/.test(caddyfile))
   assert.ok(!/http:\/\//.test(caddyfile))
-  assert.ok(!/\bencode zstd\b/.test(caddyfile))
   assert.equal([...caddyfile.matchAll(/reverse_proxy/g)].length, 2)
   assert.equal([...caddyfile.matchAll(/header_up -Authorization/g)].length, 2)
   assert.match(caddyfile, /max_size 8KB/)
-  // Only the one route action the apps use reaches the gateway.
   assert.match(caddyfile, /method POST\s+path \/api\/route/)
+  // The shell's headers.
+  assert.match(shellBlock, /Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'/)
+  assert.match(shellBlock, /Referrer-Policy no-referrer/)
+  assert.match(shellBlock, /X-Content-Type-Options nosniff/)
+  assert.match(shellBlock, /Cache-Control no-cache/)
+  assert.ok(!/no-store/.test(shellBlock), 'a stored-never rule would break the service worker update check')
+})
+
+test('the public shell list is exactly the app\'s offline files plus its service worker', () => {
+  const sw = readFileSync(join(here, '..', '..', 'navigation', 'web', 'sw.js'), 'utf8')
+  const offline = [...sw.matchAll(/'\.(\/[^']*)'/g)].map((m) => m[1]).filter((p) => !p.startsWith('/navigation'))
+  const listed = caddyfile.match(/path (\/ \/index\.html[^\n]*)/)[1].split(' ')
+  assert.deepEqual([...new Set([...offline, '/sw.js'])].sort(), [...listed].sort())
+  // The page's own CSP, kept in step with the header.
+  const html = readFileSync(join(here, '..', '..', 'navigation', 'web', 'index.html'), 'utf8')
+  const meta = html.match(/Content-Security-Policy"\s+content="([^"]+)"/)[1]
+  assert.ok(caddyfile.includes(meta), 'the header carries the page\'s own policy')
 })
 
 test('compose pins images, keeps the services private and logs nothing', () => {
@@ -224,6 +256,13 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
   writeFileSync(join(dir, 'site', 'map', 'venues.json.gz'), 'venues')
   writeFileSync(join(dir, 'site', 'traffic', 'wales-v1.json'), '{}')
   writeFileSync(join(dir, 'site', 'secret.txt'), 'nope')
+  mkdirSync(join(dir, 'web', 'shared'), { recursive: true })
+  writeFileSync(join(dir, 'web', 'index.html'), '<!doctype html>SHELL-INDEX')
+  for (const f of ['app.css', 'app.js', 'core.js', 'host.js', 'map.js', 'glyphs.js', 'picker.js', 'core.wasm', 'manifest.webmanifest', 'icon.svg', 'sw.js', 'shared/cities.json.gz', 'shared/landmarks.json.gz', 'shared/centres.bin.gz', 'shared/land.json']) writeFileSync(join(dir, 'web', f), 'shell:' + f)
+  writeFileSync(join(dir, 'web', 'extra-not-listed.js'), 'EXTRA')
+  writeFileSync(join(dir, 'web', '.env'), 'DOTENV-IN-WEB')
+  writeFileSync(join(dir, '.env'), 'DOTENV-OUTSIDE')
+  writeFileSync(join(dir, 'outside.txt'), 'OUTSIDE-SECRET')
   const seen = []
   const stub = (label) =>
     createServer((req, res) => {
@@ -241,7 +280,7 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
   const port = await listen(spare)
   await new Promise((r) => spare.close(r))
   const file = join(dir, 'Caddyfile')
-  writeFileSync(file, caddyfile.replace('info:18573', '127.0.0.1:' + ip).replace('gateway:18571', '127.0.0.1:' + gp).replaceAll('/data/site', join(dir, 'site')).replace('import /etc/caddy/tls/*.caddy', '').replace('admin off', 'admin off\n\tauto_https off'))
+  writeFileSync(file, caddyfile.replace('info:18573', '127.0.0.1:' + ip).replace('gateway:18571', '127.0.0.1:' + gp).replaceAll('/data/site', join(dir, 'site')).replaceAll('/data/web', join(dir, 'web')).replace('import /etc/caddy/tls/*.caddy', '').replace('admin off', 'admin off\n\tauto_https off'))
   const proc = spawn('caddy', ['run', '--config', file, '--adapter', 'caddyfile'], {
     env: { ...process.env, EVENWAY_DOMAIN: 'http://127.0.0.1:' + port, EVENWAY_KEY: KEY, XDG_DATA_HOME: join(dir, 'd'), XDG_CONFIG_HOME: join(dir, 'c') },
     stdio: 'ignore',
@@ -253,7 +292,7 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
       await new Promise((r) => setTimeout(r, 100))
     }
     const get = (path, key, init = {}) => fetch(base + path, { ...init, headers: { ...(key ? { authorization: 'Bearer ' + key } : {}), ...(init.headers || {}) } })
-    const paths = ['/', '/rendezvous/', '/rendezvous/info.json', '/rendezvous/api/route', '/rendezvous/postal/AB.json.gz', '/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz', '/rendezvous/traffic/wales-v1.json', '/rendezvous/traffic/scotland-v1.json', '/secret.txt', '/rendezvous/secret.txt', '/anything/else']
+    const paths = ['/rendezvous/', '/rendezvous/info.json', '/rendezvous/api/route', '/rendezvous/postal/AB.json.gz', '/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz', '/rendezvous/traffic/wales-v1.json', '/rendezvous/traffic/scotland-v1.json', '/secret.txt', '/rendezvous/secret.txt', '/anything/else']
     for (const p of paths) {
       for (const method of ['GET', 'POST']) {
         assert.equal((await get(p, undefined, { method })).status, 401, method + ' ' + p + ' without a key')
@@ -264,6 +303,39 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
       assert.equal((await fetch(base + p, { headers: { authorization: 'Basic ' + KEY } })).status, 401)
     }
     assert.equal(seen.length, 0, 'nothing reached a backend without the key')
+    // The shell: public, GET and HEAD only, with the strict headers.
+    const shellPaths = ['/', '/index.html', '/app.css', '/app.js', '/core.js', '/host.js', '/map.js', '/glyphs.js', '/picker.js', '/core.wasm', '/manifest.webmanifest', '/icon.svg', '/sw.js', '/shared/cities.json.gz', '/shared/landmarks.json.gz', '/shared/centres.bin.gz', '/shared/land.json']
+    for (const p of shellPaths) {
+      for (const method of ['GET', 'HEAD']) {
+        for (const key of [undefined, 'wrongwrongwrongwrongwrongwrongwrongwrong1']) {
+          const r = await get(p, key, { method })
+          assert.equal(r.status, 200, method + ' ' + p)
+          assert.match(r.headers.get('content-security-policy'), /^default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'/)
+          assert.equal(r.headers.get('referrer-policy'), 'no-referrer')
+          assert.equal(r.headers.get('x-content-type-options'), 'nosniff')
+          assert.equal(r.headers.get('cache-control'), 'no-cache')
+        }
+      }
+      for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) assert.equal((await get(p, undefined, { method, body: '{}' })).status, 401, method + ' ' + p)
+    }
+    assert.match(await (await get('/', undefined)).text(), /SHELL-INDEX/)
+    assert.equal(await (await get('/sw.js', undefined)).text(), 'shell:sw.js')
+    // Anything else is not a file from the shell directory, or anywhere.
+    const raw = (path) => new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+        const parts = []
+        res.on('data', (c) => parts.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(parts).toString() }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    for (const p of ['/admin', '/.env', '/extra-not-listed.js', '/shared/', '/shared', '/shared/other.js', '/index.html/', '/app.js/x', '/../', '/../.env', '/..%2f.env', '/%2e%2e/.env', '/%2e%2e%2foutside.txt', '/shared/../.env', '/shared/%2e%2e/.env', '/rendezvous/../.env', '/rendezvous/%2e%2e/%2e%2e/outside.txt', '/app.js%00', '//etc/passwd', '/\\..\\.env', '/rendezvous/api/route', '/rendezvous/info.json']) {
+      const r = await raw(p)
+      assert.ok([400, 401, 404].includes(r.status), p + ' answered ' + r.status)
+      assert.ok(!/DOTENV|OUTSIDE|EXTRA|nope|root:/.test(r.body), p + ' leaked a file')
+    }
+    assert.equal(seen.length, 0, 'still nothing reached a backend')
     assert.equal((await get('/rendezvous/info.json', KEY)).status, 200)
     const r = await get('/rendezvous/api/route', KEY, { method: 'POST', body: '{"a":1}', headers: { 'content-type': 'application/json', cookie: 'x=1' } })
     assert.equal(r.status, 200)
@@ -278,6 +350,8 @@ test('caddy refuses every path without the key and forwards with it', { skip: !h
     assert.equal(await (await get('/rendezvous/postal/AB.json.gz', KEY)).text(), 'postal')
     assert.equal((await get('/rendezvous/postal/ab.json.gz', KEY)).status, 404)
     assert.equal((await get('/rendezvous/secret.txt', KEY)).status, 404)
+    assert.equal((await get('/.env', KEY)).status, 404)
+    assert.equal((await get('/extra-not-listed.js', KEY)).status, 404)
     assert.equal((await get('/secret.txt', KEY)).status, 404)
     assert.equal((await get('/rendezvous/map/venues.json.gz', KEY)).headers.get('cache-control'), 'no-store')
     assert.equal(await (await get('/rendezvous/map/venues.json.gz', KEY)).text(), 'venues')

@@ -12,6 +12,8 @@ Whoever runs the machine, and its hosting company if you rent one, can see the s
 
 The service has one secret, a key. The apps send it with every request to your service and to nowhere else.
 
+The service also serves the Evenway web app at its address, so the pairing link can open a page. That page, and only the app's own fixed files (its pages, scripts, styles and place data that ship with the app), is public: it shows only that this host runs the app, never anyone's routes. Everything else needs the key: routes, postcodes, place lists, traffic files and the information file. Anything else, including a guessed address, is refused.
+
 ## 2. Choose where it runs
 
 Pick one.
@@ -52,7 +54,7 @@ Setup asks for:
 - The features. Routing, with lane guidance and walking, is always on. Choose by yes or no: postcode lookup, the full place lists, Welsh traffic reports, and Scottish road works.
 - Whether to build the map here or import one built elsewhere. Setup shows this machine's memory and disk and recommends one.
 
-It then makes your key, writes it to `.env` (readable only by you) and prints the pairing link.
+It then copies in the web app (building it from the checkout if needed), makes your key, writes it to `.env` (readable only by you) and prints the pairing link. After updating the bundle, refresh the web app with `node evenway.mjs web`.
 
 Build or import the map:
 
@@ -117,7 +119,7 @@ Live Traffic Scotland is not included: it needs registration and approval.
 - The web server has no access log and the bundled services log nothing; request bodies are never written to disk. Check that nothing you put in front of it logs.
 - No company-run tunnel or proxy sits in front of it.
 - The bundle makes no calls to anyone except Geofabrik when you build, GeoNames when you fetch postcodes, and the Welsh and Scottish publishers if you chose those feeds.
-- Everything is refused without the key, on every address, including the information file.
+- Everything except the web app's own fixed files is refused without the key, on every address, including the information file. The public files are the app itself and carry no data of yours.
 - If you run it for others, tell them what you can see. Duties for operators who run a service for other people, such as under data protection law, have not yet been reviewed for this guide: check them before you share it beyond your household.
 
 ## 10. When the app shows an error

@@ -27,6 +27,7 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/tls:/etc/caddy/tls:ro
       - ./data/site:/data/site:ro
+      - ./data/web:/data/web:ro
       - ./data/caddy:/data/caddy
     networks: [edge, internal]
     read_only: true

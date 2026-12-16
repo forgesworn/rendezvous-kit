@@ -1,5 +1,9 @@
-# One site, one key. Every request, on every path, must carry
-# "Authorization: Bearer <key>" or it is refused before anything else runs.
+# One site, one key. The only paths served without the key are the web app's
+# own fixed static files (the list in @shell below, GET and HEAD only). Every
+# other request, on every other path, must carry "Authorization: Bearer <key>"
+# or it is refused before anything else runs. The static files are a copy of
+# navigation/dist made by `node evenway.mjs web`; keep the list in step with
+# the shell list in navigation/web/sw.js (a test compares them).
 # There is no access log and no request body is written anywhere.
 {
 	admin off
@@ -11,6 +15,25 @@
 	import /etc/caddy/tls/*.caddy
 
 	route {
+		@shell {
+			method GET HEAD
+			# Never serve a request that needed path cleaning to match.
+			not expression {http.request.orig_uri.path}.contains('..') || {http.request.orig_uri.path}.contains('%') || {http.request.orig_uri.path}.contains('//') || {http.request.orig_uri.path}.contains('\\')
+			path / /index.html /app.css /app.js /core.js /host.js /map.js /glyphs.js /picker.js /core.wasm /manifest.webmanifest /icon.svg /sw.js /shared/cities.json.gz /shared/landmarks.json.gz /shared/centres.bin.gz /shared/land.json
+		}
+		handle @shell {
+			header {
+				Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+				Referrer-Policy no-referrer
+				X-Content-Type-Options nosniff
+				# Revalidate, never store blindly: a stale sw.js would pin an old app.
+				Cache-Control no-cache
+				-Server
+			}
+			root * /data/web
+			file_server
+		}
+
 		@nokey not header Authorization "Bearer {$EVENWAY_KEY}"
 		header @nokey WWW-Authenticate Bearer
 		header @nokey Cache-Control no-store

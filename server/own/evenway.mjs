@@ -6,9 +6,10 @@
 //   node evenway.mjs info          print the info.json the service will serve
 //   node evenway.mjs lists         copy the full place lists from this checkout
 //   node evenway.mjs sync-versions  copy versions.env into .env after updating the bundle
+//   node evenway.mjs web           copy the built web app (navigation/dist) into the bundle
 //   node evenway.mjs postcodes     download and split the GeoNames postcodes (uses Docker)
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
 import { totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -49,7 +50,7 @@ export function writeSetup(dir, { domain, name, features, graph, servicePath = D
   if (path !== DEFAULT_PATH) throw Error('This version serves the apps at ' + DEFAULT_PATH + ' only.')
   const chosen = Object.fromEntries(Object.keys(FEATURES).map((k) => [k, Boolean(features?.[k])]))
   const data = join(dir, 'data')
-  for (const sub of ['site/postal', 'site/map', 'site/traffic', 'stamps', 'graph', 'tls', 'caddy']) mkdirSync(join(data, sub), { recursive: true })
+  for (const sub of ['web', 'site/postal', 'site/map', 'site/traffic', 'stamps', 'graph', 'tls', 'caddy']) mkdirSync(join(data, sub), { recursive: true })
   const config = { name: String(name || '').slice(0, 40), domain: host, path, graph: graph || 'later', features: chosen }
   write(join(data, 'config.json'), JSON.stringify(config, null, 2) + '\n')
   const versions = parseEnv(readFileSync(join(here, 'versions.env'), 'utf8'))
@@ -96,6 +97,18 @@ export function copyLists(dir, from) {
   return date
 }
 
+/** Copy the built web app into data/web, building it first if this checkout has no dist. */
+export function copyWeb(dir, from, build = true) {
+  const source = resolve(from || join(here, '..', '..', 'navigation', 'dist'))
+  if (!existsSync(join(source, 'index.html')) && build && !from) {
+    execFileSync(process.execPath, [join(here, '..', '..', 'navigation', 'scripts', 'build.mjs')], { stdio: 'inherit' })
+  }
+  if (!existsSync(join(source, 'index.html'))) throw Error('No built web app at ' + source + '. Build it with: node navigation/scripts/build.mjs')
+  // Only the fixed shell files are ever served; copy the whole build so the offline list stays whole.
+  cpSync(source, join(dir, 'data', 'web'), { recursive: true })
+  return source
+}
+
 async function printPairing(dir) {
   const env = loadEnv(dir)
   if (!isKey(env.EVENWAY_KEY)) throw Error('The key in .env is not complete.')
@@ -138,6 +151,8 @@ async function setup(dir, args) {
     const graph = args.graph || (await ask(`Build the map here, or import one built elsewhere? (build/import/later)`, res.recommend))
     if (!['build', 'import', 'later'].includes(graph)) throw Error('Choose build, import or later.')
     writeSetup(dir, { domain, name, features: chosen, graph })
+    copyWeb(dir)
+    console.log('Copied the web app, served without the key so the pairing link can open.')
     if (chosen.fullLists) console.log('Copied the full place lists, dated ' + copyLists(dir))
     console.log('\nWritten: .env (holds your key; keep it private) and data/config.json.')
     await printPairing(dir)
@@ -178,12 +193,13 @@ export async function main(argv, dir = here) {
     write(join(dir, '.env'), formatEnv({ ...env, ...parseEnv(readFileSync(join(here, 'versions.env'), 'utf8')) }), 0o600)
     return console.log('Versions updated. Rebuild the graph if VALHALLA_TAG changed (sh build-graph.sh build), then: docker compose up -d')
   }
+  if (cmd === 'web') return console.log('Copied the web app from ' + copyWeb(dir, args.from))
   if (cmd === 'lists') return console.log('Copied the full place lists, dated ' + copyLists(dir, args.from))
   if (cmd === 'postcodes') {
     execFileSync('docker', ['compose', 'run', '--rm', '--no-deps', 'feeds', 'python3', '-B', '/app/own/fetch-postcodes.py', '/data'], { cwd: dir, stdio: 'inherit' })
     return console.log('Postcodes updated.')
   }
-  console.log('Usage: node evenway.mjs setup | pair | rotate-key | info | lists | postcodes | sync-versions')
+  console.log('Usage: node evenway.mjs setup | pair | rotate-key | info | lists | web | postcodes | sync-versions')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
