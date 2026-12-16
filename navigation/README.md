@@ -73,7 +73,7 @@ node navigation/scripts/build.mjs                                 # assemble nav
 
 `serve.mjs --live` forwards your requests through the local server to your own service, named by `--service URL` or by `navigation/local/service.json`. That service sees your IP address and the points you send. The browser's own key goes with each request, so pair the browser with the service first.
 
-The file `navigation/local/service.json` is untracked (`{ "address": "https://nav.example.org/rendezvous/", "key": "..." }`). Test builds read it once: `node navigation/scripts/android-app.mjs` with the file present, or with `--service URL` and the key from the file, seeds that service on the first launch. With neither, the build is public and carries no service: the person connects one inside the app. Public and test builds speak HTTPS only; plain http to 127.0.0.1 or localhost is allowed in the check build alone, for the harnesses.
+The file `navigation/local/service.json` is untracked (`{ "address": "https://nav.example.org/rendezvous/", "key": "..." }`). Test builds read it once: `node navigation/scripts/android-app.mjs` or `ios-app.mjs` with the file present, or with `--service URL` and the key from the file, seeds that service on the first launch. With neither, the build is public and carries no service: the person connects one inside the app. Public and test builds speak HTTPS only; plain http to 127.0.0.1 or localhost is allowed in the check build alone, for the harnesses. `ios-app.mjs --release` builds the Release configuration, which cannot read a seed at all, and refuses to run while `--service` is given or the file exists.
 
 ## Self-hosting
 

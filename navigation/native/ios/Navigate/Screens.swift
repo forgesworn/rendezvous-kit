@@ -95,6 +95,17 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     /// What the footer says about who is sent what, by whether a service is connected.
     private let privacyNote = label("", style: .footnote, quiet: true)
     private var yourService: UIButton!
+    /// Whether a trip's legs are being requested, so a pairing link waits.
+    var isFinding: Bool { finding != nil }
+    // The service card: at the top on a first run, in the footer after that, asking to pair again when the key was refused.
+    private let topSlot = stack(spacing: 8)
+    private let footerSlot = stack(spacing: 8)
+    private let card = UIView()
+    private let cardTitle = label("Connect your service", style: .headline)
+    private let cardBody = label("")
+    private var cardConnect: UIButton!
+    private var cardNotNow: UIButton!
+    private let cardButtons = UIStackView()
     private var pending: [UITextField: DispatchWorkItem] = [:]
     /// Bumped whenever a field is typed in or set, so a late answer cannot overwrite a newer choice.
     private var edits: [UITextField: Int] = [:]
@@ -182,12 +193,13 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         find.accessibilityIdentifier = "find"
         let note = privacyNote
         note.accessibilityIdentifier = "privacy"
-        renderService()
         for e in [toError, fromError] { e.textColor = Palette.danger; e.isHidden = true }
         let fromHeading = heading("From")
         splitHeading.accessibilityTraits = .header
         splitHeading.isHidden = true
         a.addArrangedSubview(splitHeading); a.setCustomSpacing(16, after: splitHeading)
+        buildCard()
+        a.addArrangedSubview(topSlot)
         let pickTo = plainButton("Choose on the map", flush: true) { [unowned self] in pick(toField) }
         pickTo.accessibilityIdentifier = "pick-to"
         let pickFrom = plainButton("Choose on the map", flush: true) { [unowned self] in pick(fromField) }
@@ -221,8 +233,9 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         cancelFind = secondaryButton("Cancel") { [unowned self] in cancelFinding() }
         cancelFind.accessibilityIdentifier = "cancel-find"
         cancelFind.isHidden = true
-        b.addArrangedSubview(find); b.addArrangedSubview(cancelFind); b.addArrangedSubview(statusLine); b.addArrangedSubview(note)
+        b.addArrangedSubview(find); b.addArrangedSubview(cancelFind); b.addArrangedSubview(statusLine); b.addArrangedSubview(footerSlot); b.addArrangedSubview(note)
         renderSaved()
+        renderService()
         yourService = plainButton("Your service", flush: true) { [unowned self] in openService() }
         yourService.accessibilityIdentifier = "your-service"
         b.addArrangedSubview(yourService)
@@ -283,6 +296,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
 
     /// The footer's privacy line follows the service: the host when connected, else nothing is sent.
     func renderService() {
+        renderCard()
         yourService?.accessibilityLabel = Service.connected ? "Your service, \(Service.host)" : "Your service, not connected"
         privacyNote.text = Service.connected
             ? "Routes and other online features come from your service, \(Service.host), only after you agree. Whoever runs it sees each request and your IP address. No account, ads, analytics or tracking."
@@ -292,6 +306,76 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         renderService()
+        // Matches shown before the service changed are drawn again for the one there is now.
+        showListState()
+    }
+
+    private var cardMoved: Bool { UserDefaults.standard.bool(forKey: "cardMoved") }
+
+    /// For good: Not now, Find routes or a saved route puts the card in the footer, and it never comes back to the top.
+    private func moveCard() {
+        UserDefaults.standard.set(true, forKey: "cardMoved")
+        renderService()
+    }
+
+    private func buildCard() {
+        cardTitle.accessibilityTraits = .header
+        cardTitle.accessibilityIdentifier = "service-card-title"
+        cardBody.accessibilityIdentifier = "service-card-body"
+        cardConnect = secondaryButton("Connect") { [unowned self] in openService(paste: true) }
+        cardConnect.accessibilityIdentifier = "service-card-connect"
+        cardNotNow = plainButton("Not now") { [unowned self] in moveCard() }
+        cardNotNow.accessibilityIdentifier = "service-card-not-now"
+        cardButtons.spacing = 12
+        cardButtons.alignment = .center
+        cardButtons.addArrangedSubview(cardConnect)
+        cardButtons.addArrangedSubview(cardNotNow)
+        cardButtons.addArrangedSubview(UIView())
+        let content = stack([cardTitle, cardBody, cardButtons], spacing: 4)
+        content.setCustomSpacing(12, after: cardBody)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = Palette.surface
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = Palette.outline.resolvedColor(with: traitCollection).cgColor
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 16), content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16), content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+        ])
+    }
+
+    /// The card heads Plan on a first run, sits in the footer after that, and asks to pair again when the key was refused.
+    private func renderCard() {
+        guard isViewLoaded, cardConnect != nil else { return }
+        let refused = Service.connected && Service.refused
+        let show = !Service.connected || refused
+        let top = show && !refused && !cardMoved && trip.saved == nil && !trip.savedLost
+        card.removeFromSuperview()
+        defer {
+            topSlot.isHidden = topSlot.arrangedSubviews.isEmpty
+            footerSlot.isHidden = footerSlot.arrangedSubviews.isEmpty
+        }
+        guard show else { return }
+        let lead = "This app finds routes on a service you run, or one run by someone you trust."
+        cardTitle.text = refused ? "Pair again with your service" : "Connect your service"
+        // A phone on its side keeps the destination field on screen: the card's body is its first sentence only.
+        cardBody.text = refused ? "\(Service.host) did not accept this device's key. If the key was changed, open the new pairing link."
+            : shape == .columns ? lead : lead + " Search, the map and saved routes work without one."
+        cardConnect.configuration?.title = refused ? "Pair again" : "Connect"
+        cardConnect.accessibilityLabel = refused ? "Pair again with your service" : "Connect your service"
+        cardNotNow.isHidden = !top
+        let big = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        cardButtons.axis = big ? .vertical : .horizontal
+        cardButtons.alignment = big ? .fill : .center
+        (top ? topSlot : footerSlot).addArrangedSubview(card)
+    }
+
+    /// Nothing is sent and nothing is asked: the card moves under the status and says what to do.
+    private func noService() {
+        statusLine.text = "Finding routes needs your own service. Connect one below."
+        moveCard()
     }
 
     /// Your service, pushed over whatever is open. `paste` puts the paste control first, as the card's Connect does.
@@ -322,7 +406,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         for view in savedBox.arrangedSubviews { view.removeFromSuperview() }
         let saved = trip.saved
         guard saved != nil || trip.savedLost else { return }
-        if trip.offline, saved != nil { a.insertArrangedSubview(savedBox, at: 0) }
+        // Offline, or with no service, a new route is impossible, so the saved one leads.
+        if (trip.offline || !Service.connected), saved != nil { a.insertArrangedSubview(savedBox, at: 0) }
         else { b.insertArrangedSubview(savedBox, at: (b.arrangedSubviews.firstIndex(of: statusLine) ?? 0) + 1) }
         guard let saved else {
             savedBox.addArrangedSubview(label("The saved route could not be read and was removed.", style: .subheadline, quiet: true))
@@ -343,6 +428,10 @@ final class PlanController: UIViewController, UITextFieldDelegate {
             let offline = label("You are offline. Your saved \(saved.isTrip ? "trip" : "route") works; a new route needs a connection.", style: .subheadline)
             offline.accessibilityIdentifier = "offline-line"
             lines.append(offline)
+        } else if !Service.connected {
+            let none = label("No service is connected. Your saved \(saved.isTrip ? "trip" : "route") works; a new \(saved.isTrip ? "trip" : "route") needs a service.", style: .subheadline)
+            none.accessibilityIdentifier = "no-service-line"
+            lines.append(none)
         }
         let content = stack(lines + [actions], spacing: 4)
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -409,6 +498,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         if title != wanted { title = wanted }
         guard next != shape else { return }
         shape = next
+        DispatchQueue.main.async { [weak self] in self?.renderService() }
         outer.axis = next == .columns ? .horizontal : .vertical
         outer.alignment = next == .columns ? .top : .fill
         outer.distribution = next == .columns ? .fillEqually : .fill
@@ -576,7 +666,14 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         clear(list)
         guard q.count >= 2 else { return }
         if let area = (try? parsed(NavCore.postcodeArea(q))) as? String {
-            list.addArrangedSubview(row("Look up postcode \(q.uppercased())", "Asks first. Sends only \(area).") { [unowned self] in lookUpPostcode(field, area, q) })
+            // A hint, not a button, when there is no service or it does not look postcodes up.
+            if !Service.connected || !Service.offered("postcodes") {
+                let hint = muted(Service.connected ? "Your service does not look up postcodes. Try a place, a street or coordinates." : "Postcodes are looked up on your service, and none is connected. Try a place, a street or coordinates.")
+                hint.accessibilityIdentifier = "postcode-hint"
+                list.addArrangedSubview(hint)
+            } else {
+                list.addArrangedSubview(row("Look up postcode \(q.uppercased())", "Asks first. Sends only \(area).") { [unowned self] in lookUpPostcode(field, area, q) })
+            }
             return
         }
         let edit = edits[field, default: 0]
@@ -596,7 +693,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                 case let .success(value):
                     let hits = value as? [[String: Any]] ?? []
                     let ready = trip.fullLists == "ready"
-                    if hits.isEmpty { list.addArrangedSubview(label((ready ? "Not in the full lists." : "Not in the built-in lists.") + " Try a town, a postcode or coordinates.", style: .subheadline, quiet: true)) }
+                    if hits.isEmpty { list.addArrangedSubview(label((ready ? "Not in the full lists." : "Not in the built-in lists.") + (Service.offered("postcodes") ? " Try a town, a postcode or coordinates." : " Try a town or coordinates."), style: .subheadline, quiet: true)) }
                     for hit in hits {
                         guard let name = hit["name"] as? String, let lat = hit["lat"] as? Double, let lon = hit["lon"] as? Double else { continue }
                         // A landmark with one main entrance routes there, and says so.
@@ -607,7 +704,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                         list.addArrangedSubview(label("Places © OpenStreetMap contributors", style: .footnote, quiet: true))
                     }
                     // Coordinates need no list, so the offer stays away from them.
-                    if !hits.contains(where: { $0["kind"] as? String == "coordinates" }) {
+                    if !hits.contains(where: { $0["kind"] as? String == "coordinates" }), Service.offered("fullLists") || ["loading", "ready"].contains(trip.fullLists) {
                         switch trip.fullLists {
                         case "loading": list.addArrangedSubview(label("Downloading the full lists…", style: .subheadline, quiet: true))
                         case "ready": break
@@ -747,6 +844,8 @@ final class PlanController: UIViewController, UITextFieldDelegate {
     }
 
     func findRoutes() {
+        // Checked before the fields, so nobody fills in places only to learn routes are impossible.
+        guard Service.connected else { return noService() }
         guard points() != nil else { return }
         if !rows.isEmpty { return findTrip() }
         ask(trip, "route", refused: { [weak self] in self?.statusLine.text = "No request sent. Routes need a connection to \(Service.connected ? Service.host : "your service")." }) { [unowned self] in
@@ -781,6 +880,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
                     case let .failure(error):
                         statusLine.text = "No route: \(reason(error))"
                     }
+                    renderService()
                 }
             }
         }
@@ -904,6 +1004,7 @@ final class PlanController: UIViewController, UITextFieldDelegate {
         self.find.isHidden = false
         cancelFind.isHidden = true
         statusLine.text = message
+        renderService()
         if !message.isEmpty { UIAccessibility.post(notification: .layoutChanged, argument: self.find) }
     }
 
@@ -1056,7 +1157,11 @@ final class PlanController: UIViewController, UITextFieldDelegate {
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        if traitCollection.preferredContentSizeCategory != previous?.preferredContentSizeCategory, !rows.isEmpty { renumber() }
+        if traitCollection.preferredContentSizeCategory != previous?.preferredContentSizeCategory {
+            if !rows.isEmpty { renumber() }
+            renderService()
+        }
+        card.layer.borderColor = Palette.outline.resolvedColor(with: traitCollection).cgColor
     }
 
     func open(_ plan: NavCore.Plan, to: Place, from: Place, mode: String, animated: Bool = true) {
@@ -1178,6 +1283,12 @@ final class PrivacyController: UIViewController {
         fillWidth.priority = .defaultHigh
         fillWidth.isActive = true
     }
+}
+
+/// What the traffic note says: before anything is checked, the hint for the sources the service offers.
+func shownTrafficNote(_ trip: Trip) -> String {
+    let prompts = [Trip.trafficPrompt, "Optional. Official reports for Wales.", "Optional. Road works in Scotland."]
+    return trip.traffic == nil && !trip.trafficBusy && prompts.contains(trip.trafficNote) ? trafficHint() : trip.trafficNote
 }
 
 // MARK: - Trip routes
@@ -1328,7 +1439,7 @@ final class TripController: UIViewController, GuideReturn {
         trafficButton.accessibilityIdentifier = "check-traffic"
         trafficNote.accessibilityIdentifier = "traffic-note"
         for view in [trafficHeading, trafficButton!, trafficNote] { trafficBox.addArrangedSubview(view) }
-        trafficBox.isHidden = saved || trip.itinerary?.mode != "drive"
+        trafficBox.isHidden = trafficSources().isEmpty || saved || trip.itinerary?.mode != "drive"
         observer = NotificationCenter.default.addObserver(forName: Trip.trafficChanged, object: trip, queue: .main) { [weak self] _ in self?.render() }
         let content = stack([heading, supporting, statusLine, totals, staysNote, ferryNote, legList, trafficBox, savedNote, attribution], spacing: 8)
         content.setCustomSpacing(16, after: legList)
@@ -1494,7 +1605,7 @@ final class TripController: UIViewController, GuideReturn {
         startButton.configuration?.title = startLabel(resume: trip.resume?.part, legs: words.legs.count)
         trafficButton.isEnabled = !trip.trafficBusy
         trafficButton.configuration?.title = trip.traffic != nil ? "Check again" : "Check traffic reports"
-        trafficNote.text = trip.trafficNote
+        trafficNote.text = shownTrafficNote(trip)
     }
 
     /// Check the traffic reports once for the whole trip: asked once a visit, and nothing is requested before the answer.
@@ -2072,7 +2183,7 @@ final class RoutesController: UIViewController, GuideReturn {
         let first = route["checkFirstWalk"] as? Bool == true && (leg ?? 0) == 0
         let last = route["checkWalk"] as? Bool == true
         let walks = route["walks"] as? String
-        walksBox.isHidden = !(first || last || walks != nil)
+        walksBox.isHidden = !Service.connected || !(first || last || walks != nil)
         firstWalkButton.isHidden = !first
         walkButton.isHidden = !last
         firstWalkButton.isEnabled = !trip.checkingWalk
@@ -2127,17 +2238,17 @@ final class RoutesController: UIViewController, GuideReturn {
         let saved = trip.opened != nil
         // A trip's check is made on the trip screen; a leg lists the reports on it, once they have been checked.
         if leg != nil {
-            trafficBox.isHidden = trip.traffic == nil
+            trafficBox.isHidden = trafficSources().isEmpty || trip.traffic == nil
             trafficHeading.text = "Reports on this leg"
             trafficButton.isHidden = true
         } else {
-            trafficBox.isHidden = !(saved || trip.planMode == "drive")
+            trafficBox.isHidden = trafficSources().isEmpty || !(saved || trip.planMode == "drive")
             trafficHeading.isHidden = saved
             trafficButton.isHidden = saved
         }
         trafficButton.isEnabled = !trip.trafficBusy
         trafficButton.configuration?.title = trip.traffic != nil ? "Check again" : "Check traffic reports"
-        trafficNote.text = saved ? "Saved route. Traffic reports are not stored with it." : trip.trafficNote
+        trafficNote.text = saved ? "Saved route. Traffic reports are not stored with it." : shownTrafficNote(trip)
         let now = trip.now()
         let judged = leg.flatMap { k in trip.traffic.flatMap { $0.legs.indices.contains(k) ? $0.legs[k] : nil } } ?? trip.traffic?.judged
         if !saved {
@@ -2285,11 +2396,14 @@ final class GuideController: UIViewController {
     private let panelScroll = UIScrollView()
     private let tripScroll = UIScrollView()
     private let caution = UIView()
+    private var linkObserver: NSObjectProtocol?
     private let banner = UILabel()
     private let bannerBox = UIView()
     private let eta = UILabel()
     private let remaining = UILabel()
     private let arrival = UILabel()
+    /// A pairing link that arrived during guidance waits here, and opens when guidance ends.
+    private let linkWaiting = label("A pairing link is waiting. It opens when guidance ends.", style: .subheadline)
     /// Beneath the time to the end of this part of a trip: when the whole trip finishes, with its stays.
     private let finish = UILabel()
     private let voiceSwitch = UISwitch()
@@ -2501,7 +2615,14 @@ final class GuideController: UIViewController {
         controls.alignment = .center
         info.axis = .vertical
         info.spacing = 8
-        for v in [eta, remaining, finish, arrival] { info.addArrangedSubview(v) }
+        linkWaiting.accessibilityIdentifier = "link-waiting"
+        linkWaiting.isHidden = trip.pendingLink == nil
+        linkObserver = NotificationCenter.default.addObserver(forName: Trip.linkChanged, object: trip, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            linkWaiting.isHidden = trip.pendingLink == nil
+            if trip.pendingLink != nil { UIAccessibility.post(notification: .announcement, argument: linkWaiting.text) }
+        }
+        for v in [eta, remaining, finish, arrival, linkWaiting] { info.addArrangedSubview(v) }
         let trip = stack([rerouteButton, nextButton, info, controls], spacing: 8)
         trip.isLayoutMarginsRelativeArrangement = true
         trip.layoutMargins = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
@@ -2680,6 +2801,7 @@ final class GuideController: UIViewController {
 
     deinit {
         noFix?.cancel()
+        if let linkObserver { NotificationCenter.default.removeObserver(linkObserver) }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
@@ -2875,7 +2997,8 @@ final class GuideController: UIViewController {
             turnDistance.isHidden = false
             instruct("Head \(direction) to rejoin the route.")
             thenRow.isHidden = true
-            showBanner(trip.rerouting ? "Finding a new route…" : noticed ? notice : "You can ask for a new route from here. That sends your position.")
+            // With no service there is nothing to ask, so the hint is left out.
+            showBanner(trip.rerouting ? "Finding a new route…" : noticed ? notice : Service.connected ? "You can ask for a new route from here. That sends your position." : "")
             if out["deviation"] as? Bool == true {
                 say("Off route. Head \(direction) to rejoin.")
                 buzz(.deviation)
@@ -2910,7 +3033,7 @@ final class GuideController: UIViewController {
 
     /// The new-route button: off route while following, and busy while a new route is found.
     private func showReroute() {
-        rerouteButton.isHidden = !(away && following && !arrived)
+        rerouteButton.isHidden = !(away && following && !arrived && Service.connected)
         rerouteButton.isEnabled = !trip.rerouting
         rerouteButton.configuration?.title = trip.rerouting ? "Finding a new route…" : "New route from here"
     }

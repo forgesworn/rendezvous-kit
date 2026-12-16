@@ -20,6 +20,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let trip = Trip()
+    private var waiting: Timer?
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         trip.left()
@@ -40,6 +41,44 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #if DEBUG
         Gallery.run(trip, navigation)
         #endif
+        // A pairing link that launched the app: read, then asked about. Nothing is sent unasked.
+        if let url = options.urlContexts.first?.url { receive(url) }
+    }
+
+    /// A pairing link while the app is running.
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        if let url = contexts.first?.url { receive(url) }
+    }
+
+    /// Only the app's own scheme is a pairing link here: an https link needs an associated domain, which this app has
+    /// none for, so it opens in the browser, and its text is pasted into Your service instead.
+    private func receive(_ url: URL) {
+        guard url.scheme?.lowercased() == "evenway", url.host?.lowercased() == "pair" else { return }
+        // A second link replaces a waiting one. The link, with its key, is held in memory only.
+        trip.pendingLink = url.absoluteString
+        deliver()
+    }
+
+    /// Open the waiting link when nothing is in the way: never during guidance, over a dialog or sheet, or while a trip is found.
+    private func deliver() {
+        guard let text = trip.pendingLink else {
+            waiting?.invalidate()
+            waiting = nil
+            return
+        }
+        guard let navigation = window?.rootViewController as? UINavigationController, let plan = navigation.viewControllers.first as? PlanController else { return poll() }
+        let busy = trip.session != nil || navigation.topViewController is GuideController || navigation.presentedViewController != nil || plan.isFinding
+        guard !busy else { return poll() }
+        trip.pendingLink = nil
+        waiting?.invalidate()
+        waiting = nil
+        plan.openService(animated: false)?.receive(text, typed: false)
+    }
+
+    /// Look again shortly: the link waits for guidance, a dialog or a trip search to end.
+    private func poll() {
+        guard waiting == nil else { return }
+        waiting = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.deliver() }
     }
 }
 

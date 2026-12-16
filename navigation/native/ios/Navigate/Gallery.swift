@@ -28,12 +28,15 @@ enum Gallery {
         guard let planScreen = navigation.viewControllers.first as? PlanController else { return }
         // The gallery shows fixtures: a service at an example host, held in memory and never stored.
         let serviceData = data["service"] as! [String: Any]
-        func serviceInfo(_ which: String) -> ServiceInfo {
-            try! ServiceRules.readInfo(JSONSerialization.data(withJSONObject: serviceData[which]!), host: "nav.example.org")
+        func serviceInfo(_ which: String, host: String = "nav.example.org") -> ServiceInfo {
+            try! ServiceRules.readInfo(JSONSerialization.data(withJSONObject: serviceData[which]!), host: host)
         }
         func connectedAs(_ which: String, host: String = "nav.example.org") {
-            Service.inject(URL(string: "https://\(host)/rendezvous/"), "fixture-key-do-not-use-00000000000000000000", serviceInfo(which), serviceData["now"] as! Double)
+            Service.inject(URL(string: "https://\(host)/rendezvous/"), "fixture-key-do-not-use-00000000000000000000", serviceInfo(which, host: host), serviceData["now"] as! Double)
         }
+        func noService() { Service.inject(nil, nil, nil) }
+        // Every state starts with the service card at the top, as on a first run.
+        UserDefaults.standard.removeObject(forKey: "cardMoved")
         connectedAs("full")
         planScreen.renderService()
         trip.mode = "drive"
@@ -337,6 +340,50 @@ enum Gallery {
         case "consent-reroute-stop":
             guideTrip(tripItinerary(), part: 1, stage: .road, fraction: 0.4, stray: true) { $0.galleryAskReroute() }
         case "privacy": navigation.pushViewController(PrivacyController(), animated: false)
+        // Your service: no service, the typed form, each state of a connected one, and the questions asked about it.
+        case "privacy-no-service": noService(); navigation.pushViewController(PrivacyController(), animated: false)
+        case "plan-no-service": noService(); planScreen.renderService()
+        case "plan-no-service-moved": noService(); UserDefaults.standard.set(true, forKey: "cardMoved"); planScreen.renderService()
+        case "plan-no-service-find": noService(); planScreen.findRoutes()
+        case "plan-no-service-saved": noService(); saved(); planScreen.renderService()
+        case "plan-no-service-postcode": noService(); planScreen.type("CF10 3NQ", into: "to")
+        case "plan-postcode-not-offered": connectedAs("partial"); planScreen.type("CF10 3NQ", into: "to")
+        case "plan-key-refused": Service.refused = true; planScreen.renderService()
+        case "routes-saved-no-service": saved(); planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded(); noService()
+        case "guide-away-no-service": noService(); guide("routes-2", "away")
+        case "routes-traffic-wales": connectedAs("partial"); _ = plan("routes-2")
+        case "routes-no-traffic": connectedAs("none"); _ = plan("routes-2")
+        case "consent-traffic-wales": connectedAs("partial"); consent("traffic", nil, over: plan("routes-2"))
+        case "service-none", "service-form", "service-form-error", "service-form-address", "service-clipboard", "service-form-keyboard":
+            noService()
+            let screen = planScreen.openService(animated: false)!
+            navigation.view.layoutIfNeeded()
+            switch state {
+            case "service-form": screen.gallery(form: true)
+            case "service-form-error": screen.gallery(form: true, error: ServiceRules.text(.keyShape))
+            case "service-form-address": screen.gallery(form: true, error: ServiceRules.text(.https), address: "http://nav.example.org/rendezvous/")
+            case "service-clipboard": screen.gallery(status: "The clipboard has no pairing link. Copy it from your service's setup, or enter the address and key.")
+            case "service-form-keyboard": screen.gallery(form: true); screen.galleryFocusKey()
+            default: break
+            }
+        case "service-connected", "service-partial", "service-stale", "service-long", "service-tested", "service-test-failed", "service-change", "forget-confirm":
+            switch state {
+            case "service-partial": connectedAs("partial")
+            case "service-stale": connectedAs("stale")
+            case "service-long": connectedAs("long", host: "navigation-service.home-lab.example.org")
+            default: break
+            }
+            let screen = planScreen.openService(animated: false)!
+            navigation.view.layoutIfNeeded()
+            switch state {
+            case "service-tested": screen.gallery(status: "Connected. Checked at 14:05.")
+            case "service-test-failed": screen.gallery(status: "nav.example.org did not accept this key. If the key was changed, open the new pairing link.", failed: true)
+            case "service-change": screen.gallery(change: true)
+            case "forget-confirm": screen.confirmForget()
+            default: break
+            }
+        case "consent-connect": noService(); consent("connect", "nav.example.org|", over: planScreen)
+        case "consent-connect-replace": consent("connect", "nav.example.org|navigation-service.home-lab.example.org", over: planScreen)
         default: fatalError("Unknown gallery state \(state)")
         }
     }

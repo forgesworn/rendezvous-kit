@@ -69,6 +69,17 @@ final class GalleryTests: XCTestCase {
         case "guide-stop-end-gap": return app.buttons["Next · Cardiff Castle"]
         case "guide-stop-end-gap-long": return app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Next · Senedd, Pierhead Street'")).firstMatch
         case "guide-trip-arrived": return text("label == 'Arrived'")
+        case "plan-no-service", "plan-no-service-moved", "plan-key-refused": return app.staticTexts["service-card-title"]
+        case "plan-no-service-find": return text("label CONTAINS 'Finding routes needs your own service. Connect one below.'")
+        case "plan-no-service-saved": return app.staticTexts["no-service-line"]
+        case "plan-no-service-postcode", "plan-postcode-not-offered": return app.staticTexts["postcode-hint"]
+        case "routes-saved-no-service", "routes-traffic-wales", "routes-no-traffic": return app.buttons["start"]
+        case "guide-away-no-service": return text("label == 'Off route'")
+        case "privacy-no-service": return app.staticTexts["Privacy and data"].firstMatch
+        case "service-none", "service-form", "service-form-error", "service-form-address", "service-clipboard", "service-connected", "service-partial", "service-stale", "service-long", "service-tested", "service-test-failed", "service-change":
+            return app.navigationBars["Your service"]
+        case "service-form-keyboard": return app.keyboards.firstMatch
+        case "forget-confirm": return app.alerts["Forget this service"]
         default: return app.staticTexts["consent-title"]
         }
     }
@@ -107,7 +118,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,routes-stops-traffic,routes-stops-traffic-leg,consent-save-stops,plan-saved-stops,plan-offline-saved-stops,routes-saved-stops,delete-confirm-stops,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,plan-stops,plan-stops-full,plan-stops-error,consent-stops,plan-stops-finding,plan-stops-failed,plan-stops-cancelled,routes-stops,routes-stops-leg,routes-stops-leg-walk,consent-walk-stop,routes-stops-stopped,routes-stops-traffic,routes-stops-traffic-leg,consent-save-stops,plan-saved-stops,plan-offline-saved-stops,routes-saved-stops,delete-confirm-stops,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,guide-stop-leg,guide-stop-end,guide-stop-end-gap,guide-stop-end-gap-long,guide-trip-arrived,consent-reroute-stop,privacy,privacy-no-service,plan-no-service,plan-no-service-moved,plan-no-service-find,plan-no-service-saved,plan-no-service-postcode,plan-postcode-not-offered,plan-key-refused,routes-saved-no-service,guide-away-no-service,routes-traffic-wales,routes-no-traffic,consent-traffic-wales,service-none,service-form,service-form-error,service-form-address,service-clipboard,service-form-keyboard,service-connected,service-partial,service-stale,service-long,service-tested,service-test-failed,service-change,forget-confirm,consent-connect,consent-connect-replace")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -204,7 +215,7 @@ final class GalleryTests: XCTestCase {
                                     // On Routes, the map picker and the consent sheet the audit says button labels and two unnamed labels "may be" clipped at
                                     // larger sizes, but the AX5 shots of the same state show them wrapping in full; read by eye, not a failure.
                                     // The delete confirmation is UIKit's own alert, so its fonts and text are the system's to scale.
-                                    let systemAlert = name.hasPrefix("delete-confirm")
+                                    let systemAlert = name.hasPrefix("delete-confirm") || name.hasPrefix("forget-confirm")
                                     let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.hasPrefix("picker-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
                                     // Plan with a saved route: the audit samples the large title's blur behind the bar and calls the collapsed title unlabelled text.
                                     // The same for a long plan with stops, scrolled under its collapsed title (a trip's saved card and its stops lengthen the page).

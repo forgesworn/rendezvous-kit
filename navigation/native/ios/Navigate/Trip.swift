@@ -127,6 +127,9 @@ final class Trip {
     lazy var voice = Voice()
     var voiceOn = false
     var allowed = Set<String>()
+    /// A pairing link that arrived while it could not be asked about (guidance, a dialog, a trip being found). In memory only.
+    var pendingLink: String? { didSet { NotificationCenter.default.post(name: Trip.linkChanged, object: self) } }
+    static let linkChanged = Notification.Name("navigate.link")
     /// The saved route, read at launch and after each save or delete; nil when there is none.
     var saved: Saved.Journey?
     /// Set when a saved file was there but could not be read, so the card says so once.
