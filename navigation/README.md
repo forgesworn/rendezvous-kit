@@ -33,6 +33,7 @@ These are tested in `scripts/e2e.mjs` against a mocked service:
 | A trip sends one request for each leg, one at a time, each with only its leg's two points and nothing linking them | Request log: count, order, bodies, headers, concurrency |
 | A failed or cancelled trip says how many requests were sent, and Cancel stops the rest | Status text and request log after the pending answer arrives |
 | Saving a trip stores nothing until its own consent is accepted, and then only the chosen routes, stays and names; no position or progress. It shares the one saved slot with a single route and replaces it only after saying so | Consent text, the stored record's keys, and the slot after refusing and after saving |
+| Checking traffic on a trip is one check for the whole trip: the two shared files, once, asked about once a visit, and no request for any leg; a report never changes a time, a total or a chosen option | Consent, request log and the trip's figures before and after |
 | A saved trip opens, totals and guides with the service unreachable, and deleting it asks first | Request log with the host unreachable; the slot after delete |
 | Location is off at every stop and starts again only on Next | `watchPosition` and `clearWatch` counts |
 | Any request outside the service paths fails the test | Request allowlist |

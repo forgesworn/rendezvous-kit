@@ -1,7 +1,7 @@
 // Fixture data for the native state galleries: real router responses and the
 // positions to feed the core for each guidance state. The gallery builds
 // every state by giving these to the core, never by setting text on a view.
-import { bayDrives, bayLanes, bayStops, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const along = (path, from, to, step = 30) => {
@@ -92,7 +92,8 @@ export function galleryFixtures() {
     traffic: { now, wales: bulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) },
     // A trip with two stops (Senedd, Harbour Road) back to the castle: each leg's request and the router's
     // answers, with the walks checked on leg 1; stays are [20, 0]; `errors` answer a leg that cannot be planned.
-    stops: { ...bayStops(), stays: [20, 0], errors: routerErrors },
+    // `traffic` is the two shared files for that trip: works on leg 1's first option only and an incident on leg 3.
+    stops: { ...bayStops(), stays: [20, 0], errors: routerErrors, traffic: { now, wales: bayStopsBulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) } },
     metres,
   }
 }

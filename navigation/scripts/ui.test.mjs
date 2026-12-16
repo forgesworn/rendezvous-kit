@@ -131,6 +131,13 @@ assert.deepEqual(
 assert.deepEqual(words.legs[2].chips, ['Ferry', 'Toll', 'Rough surface'])
 assert.equal(words.legs[1].lines[0], 'Unrouted · 66 m at start · 42 m at finish. Allow extra time.')
 assert.match(words.legs[0].label, /^Leg 1 of 3, to stop 1, Senedd\. 10 min, 2\.8 km\. Stay 20 min\. First walk/)
+// A traffic chip goes last, after the core's warnings, and changes no time, distance or total.
+const checked = describeTrip(summary, { names: stops.names.slice(0, 3), choices: [2, 2, 1], selected: [0, 0, 0], traffic: ['1 report nearby', null, 'No reports nearby'] })
+assert.deepEqual(checked.legs[2].chips, ['Ferry', 'Toll', 'Rough surface', 'No reports nearby'])
+assert.deepEqual(checked.legs.map((l) => l.traffic), [true, false, true])
+assert.match(checked.legs[0].label, /1 report nearby\. Route 1 of 2\. Change\.$/)
+const bare = (w) => JSON.stringify([w.time, w.distance, w.stays, w.ferry, w.spoken, w.legs.map((l) => [l.name, l.time, l.detail, l.lines, l.choice])])
+assert.equal(bare(checked), bare(words), 'Traffic changes no figure')
 // Another option on leg 2 changes the leg and the totals, not the minutes.
 tripCore.set(1, plans[1], 1)
 const other = describeTrip(tripCore.summary([20, 0]), { names: stops.names, choices: [2, 2, 1], selected: [0, 1, 0] })

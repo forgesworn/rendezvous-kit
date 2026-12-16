@@ -206,6 +206,17 @@ export function bayStops() {
   }
 }
 
+/**
+ * A Traffic Wales snapshot for the `bayStops` trip: lane works on the first option of leg 1 only (the
+ * second option keeps clear of it), and an incident on leg 3. Leg 2 has none. Synthetic points.
+ */
+export function bayStopsBulletin(asOf) {
+  return bulletin(asOf, [
+    { lat: 51.472889, lon: -3.168963, kind: 'works', title: 'Bute Street: lane closed for resurfacing', times: '14/12/2026 08:00 – 15/12/2026 18:00' },
+    { lat: 51.465, lon: -3.176, kind: 'event', title: 'Dock Road: broken-down vehicle', times: '' },
+  ])
+}
+
 /** A Traffic Wales snapshot with one report beside the first drive. */
 export function bulletin(asOf, reports) {
   return {

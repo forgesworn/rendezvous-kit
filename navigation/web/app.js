@@ -882,6 +882,8 @@ function singleRoutes() {
   $('start').textContent = 'Start'
   $('start').className = 'primary'
   $('save').hidden = false
+  $('traffic-title').textContent = 'Traffic'
+  $('alerts').setAttribute('aria-label', 'Reports along this route')
 }
 
 function openTrip(tripCore, plans, reqs, places, how) {
@@ -897,6 +899,8 @@ function openTrip(tripCore, plans, reqs, places, how) {
   }))
   state.trip = { core: tripCore, legs, places, mode: how.mode, stays: places.stays }
   $('routes-status').textContent = ''
+  $('check-traffic').textContent = 'Check traffic reports'
+  $('traffic-note').textContent = 'Optional. Official reports for Wales and road works in Scotland.'
   show('routes')
   renderTrip()
   $('routes-title').tabIndex = -1
@@ -905,6 +909,26 @@ function openTrip(tripCore, plans, reqs, places, how) {
 
 const tripNames = () => [...state.trip.places.stops.map((p) => p.name), state.trip.places.to.name]
 
+/**
+ * The Traffic section by screen. The trip screen offers the one check (car only); a leg view lists the
+ * chosen option's reports once it has been made; a saved trip never offers it.
+ */
+function trafficSection(where) {
+  const checked = !!state.traffic
+  const drive = state.trip ? state.trip.mode === 'drive' : true
+  $('traffic-section').hidden = where === 'leg' ? !checked : !drive
+  $('traffic-title').textContent = where === 'leg' ? 'Reports on this leg' : 'Traffic'
+  $('alerts').setAttribute('aria-label', where === 'leg' ? 'Reports on this leg' : 'Reports along this route')
+  $('check-traffic').hidden = where !== 'trip'
+}
+/** Each leg's traffic chip, for the option chosen in it, and the kind of its first report. */
+function legTraffic() {
+  const t = state.trip
+  const units = state.traffic?.units
+  const chips = t.legs.map((l, k) => (units ? trafficTag(units[k].routes[l.selected] ?? [], units[k].cover[l.selected]) : null))
+  return { chips, kinds: t.legs.map((l, k) => units?.[k].routes[l.selected]?.[0]?.kind ?? null) }
+}
+
 /** Routes with stops: totals and one row for each leg, from the core's summary. */
 function renderTrip() {
   const t = state.trip
@@ -912,23 +936,27 @@ function renderTrip() {
   state.plan = null
   $('routes').dataset.mode = 'trip'
   $('leg-line').hidden = true
-  $('traffic-section').hidden = true
+  trafficSection('trip')
   $('save').hidden = false
+  $('alerts').replaceChildren()
   const stops = t.places.stops.length
   heading('Trip to ', t.places.to.name)
   $('routes-from').textContent = 'From ' + t.places.from.name + ' · ' + stops + (stops === 1 ? ' stop · ' : ' stops · ') + modeName[t.mode]
+  if (state.traffic?.due <= Date.now()) judgeTraffic()
+  const { chips, kinds } = legTraffic()
   const words = describeTrip(t.core.summary(t.stays), {
     names: tripNames(),
     choices: t.legs.map((l) => l.summary.length),
     selected: t.legs.map((l) => l.selected),
+    traffic: chips,
   })
-  fillTripBlock(words, openLeg)
+  fillTripBlock(words, openLeg, kinds)
   $('start').textContent = startLabel(state.resume, t.legs.length)
   $('start').className = 'primary'
   drawTripMap()
 }
 /** The totals and one button per leg, from the core's words for them. */
-function fillTripBlock(words, open) {
+function fillTripBlock(words, open, kinds = []) {
   $('trip-time').textContent = words.time
   $('trip-km').textContent = words.distance
   $('trip-spoken').textContent = words.spoken
@@ -947,7 +975,18 @@ function fillTripBlock(words, open) {
         element('span', { className: 'leg-time', textContent: leg.time }),
         element('span', { className: 'leg-line', textContent: leg.detail }),
         ...leg.lines.map((line) => element('span', { className: 'leg-line', textContent: line })),
-        leg.chips.length ? element('span', { className: 'tags' }, ...leg.chips.map((c) => element('span', { className: 'tag flag', textContent: c }))) : null,
+        leg.chips.length
+          ? element(
+              'span',
+              { className: 'tags' },
+              // The traffic chip is last, as on a route card, with its triangle when there is a report.
+              ...leg.chips.map((c, i) =>
+                leg.traffic && i === leg.chips.length - 1
+                  ? element('span', { className: 'tag traffic' }, kinds[k] ? triangle(kinds[k]) : null, c)
+                  : element('span', { className: 'tag flag', textContent: c }),
+              ),
+            )
+          : null,
         element('span', { className: 'leg-choice', textContent: leg.choice }),
       )
       button.setAttribute('aria-label', leg.label)
@@ -977,7 +1016,7 @@ function openLeg(k) {
   heading('Leg ' + (k + 1) + ' of ' + t.legs.length)
   $('routes-from').textContent = leg.from.name + ' to ' + leg.to.name + ' · ' + modeName[t.mode]
   $('routes-status').textContent = ''
-  $('traffic-section').hidden = true
+  trafficSection('leg')
   $('save').hidden = true
   $('start').textContent = 'Start from this leg'
   $('start').className = 'secondary'
@@ -1072,7 +1111,8 @@ function triangle(kind) {
 function renderRoutes() {
   // A report may have ended while the page slept; judge again before drawing.
   if (state.traffic?.due <= Date.now()) judgeTraffic()
-  const traffic = state.traffic
+  // In a trip's leg view the reports are the open leg's own.
+  const traffic = state.traffic && state.trip ? state.traffic.units[state.leg] : state.traffic
   const only = state.summary.length === 1
   $('route-list').replaceChildren(
     ...state.summary.map((route, i) => {
@@ -1264,9 +1304,13 @@ function clearTraffic(note = '') {
 function judgeTraffic() {
   clearTimeout(state.trafficTimer)
   const now = Date.now()
-  const routes = state.summary.map(() => [])
-  // The outlines never overlap, so the shares of usable sources add up.
-  const cover = state.summary.map(() => ({ share: 0, areas: [] }))
+  // A single route is one unit; a trip is one for each leg, each judged by its own plan.
+  const units = state.trip ? state.trip.legs.map((l) => ({ plan: l.plan, n: l.summary.length })) : [{ plan: state.plan, n: state.summary.length }]
+  const judged = units.map((u) => ({
+    routes: Array.from({ length: u.n }, () => []),
+    // The outlines never overlap, so the shares of usable sources add up.
+    cover: Array.from({ length: u.n }, () => ({ share: 0, areas: [] })),
+  }))
   const notes = []
   let next = Infinity
   let usable = false
@@ -1277,16 +1321,20 @@ function judgeTraffic() {
       continue
     }
     try {
-      const result = state.plan.traffic(held.bytes, now, source.name)
-      result.routes.forEach((list, i) => routes[i].push(...list))
-      // An area is named when it covers part of the route or reported on it.
-      result.coverage.forEach((share, i) => {
-        if (share < 0.01 && !result.routes[i].length) return
-        cover[i].share += share
-        cover[i].areas.push(source.area)
+      let credit
+      units.forEach((u, k) => {
+        const result = u.plan.traffic(held.bytes, now, source.name)
+        result.routes.forEach((list, i) => judged[k].routes[i].push(...list))
+        // An area is named when it covers part of the route or reported on it.
+        result.coverage.forEach((share, i) => {
+          if (share < 0.01 && !result.routes[i].length) return
+          judged[k].cover[i].share += share
+          judged[k].cover[i].areas.push(source.area)
+        })
+        credit = result
+        next = Math.min(next, result.expires, result.nextChange ?? Infinity)
       })
-      notes.push(result.credit + ' Published ' + ago(result.asOf) + '.')
-      next = Math.min(next, result.expires, result.nextChange ?? Infinity)
+      notes.push(credit.credit + ' Published ' + ago(credit.asOf) + '.')
       usable = true
     } catch {
       held.error = held.seen ? source.label + ' ' + source.stale + '. Check again for current ones.' : 'No current ' + source.label + ' are available.'
@@ -1295,18 +1343,23 @@ function judgeTraffic() {
     }
     held.seen = true
   }
-  for (const list of routes) list.sort((a, b) => a.metres - b.metres)
-  state.traffic.routes = routes
   // A route that no usable source covers gets no traffic tag at all, and
   // one partly covered is told which part was checked.
-  state.traffic.cover = cover.map((c) => (c.areas.length ? { full: c.share >= 0.99, areas: c.areas } : undefined))
+  for (const j of judged) {
+    for (const list of j.routes) list.sort((a, b) => a.metres - b.metres)
+    j.cover = j.cover.map((c) => (c.areas.length ? { full: c.share >= 0.99, areas: c.areas } : undefined))
+  }
+  if (state.trip) state.traffic.units = judged
+  else Object.assign(state.traffic, judged[0])
   state.traffic.due = next
-  if (usable && !state.traffic.cover.some(Boolean)) notes.push('No current official reports cover these routes.')
+  if (usable && !judged.some((j) => j.cover.some(Boolean))) notes.push('No current official reports cover ' + (state.trip ? 'this trip.' : 'these routes.'))
   $('traffic-note').textContent = notes.join(' ') + ' Open Government Licence v3.0. Reports are advisory and never change a route time.'
   if (next < Infinity)
     state.trafficTimer = setTimeout(() => {
       judgeTraffic()
-      if (!$('routes').hidden) renderRoutes() // never draw over guidance
+      if ($('routes').hidden) return // never draw over guidance
+      if (state.trip && state.leg === null) renderTrip()
+      else renderRoutes()
     }, Math.min(2 ** 31 - 1, Math.max(0, next - now) + 50))
 }
 $('check-traffic').addEventListener('click', async () => {
@@ -1314,10 +1367,10 @@ $('check-traffic').addEventListener('click', async () => {
   $('traffic-note').textContent = 'Checking…'
   $('check-traffic').disabled = true
   const round = ++state.trafficRound
-  const plan = state.plan
+  const owner = state.trip ?? state.plan
   const fetched = await Promise.allSettled(sources.map((s) => request(new URL(s.file, service), { limit: s.limit, timeout: 15000 })))
   $('check-traffic').disabled = false
-  if (round !== state.trafficRound || plan !== state.plan || $('routes').hidden) return
+  if (round !== state.trafficRound || owner !== (state.trip ?? state.plan) || $('routes').hidden) return
   clearTraffic()
   state.traffic = { held: {}, routes: [], cover: [], due: Infinity }
   sources.forEach((source, i) => {
@@ -1327,7 +1380,8 @@ $('check-traffic').addEventListener('click', async () => {
   })
   judgeTraffic()
   $('check-traffic').textContent = 'Check again'
-  renderRoutes()
+  if (state.trip) renderTrip()
+  else renderRoutes()
 })
 
 // ---------- Guidance ----------
@@ -1888,8 +1942,8 @@ function renderSavedTrip() {
   state.leg = null
   $('routes').dataset.mode = 'trip'
   $('leg-line').hidden = true
+  trafficSection('saved')
   $('traffic-section').hidden = false
-  $('check-traffic').hidden = true
   $('traffic-note').textContent = 'Saved trip. Traffic reports are not stored with it.'
   $('save').hidden = true
   heading('Trip to ', parts.at(-1).name)

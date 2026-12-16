@@ -116,6 +116,7 @@ export function describeTrip(summary, { names, choices, selected, traffic = [] }
     const lines = [leg.walks, leg.access].filter(Boolean)
     const chips = [...(leg.warnings ?? []), ...(traffic[k] ? [traffic[k]] : [])]
     out.legs.push({
+      traffic: Boolean(traffic[k]),
       name: names[k],
       time,
       detail,

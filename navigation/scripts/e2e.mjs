@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
 import { readFileSync } from 'node:fs'
-import { bayLanes, bayStops, bayWalks, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayLanes, bayStops, bayStopsBulletin, bayWalks, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { routerErrors } from './gallery-fixtures.mjs'
 import { loadCore } from '../web/core.js'
 import { prepareTrack } from '../../map-kit/index.js'
@@ -1480,6 +1480,85 @@ try {
     await $t('saved').waitFor({ state: 'hidden' })
     assert.equal(await slot(), null, 'Deleting removes the trip')
     await ctx.close()
+  }
+  {
+    // Traffic on a trip: one check for the whole trip, the two shared files once, never a request for a leg.
+    mock.traffic = () => bayStopsBulletin(Date.now() - 60000)
+    const [ctx, t] = await tripContext({ width: 390, height: 844 })
+    lastPage = t
+    const $t = (id) => t.locator('#' + id)
+    const since = calls.length
+    const files = () => calls.slice(since).filter((c) => /^traffic\//.test(c.url)).map((c) => c.url)
+    // Everything the check must leave alone: totals, times, distances, stays and notes, as the page words them.
+    const figures = () =>
+      t.evaluate(() => ({
+        totals: ['trip-time', 'trip-km', 'trip-stays', 'trip-ferry', 'trip-spoken'].map((i) => document.getElementById(i).textContent),
+        legs: [...document.querySelectorAll('button.leg')].map((b) => [...b.children].filter((c) => !c.classList.contains('tags') && !c.hasAttribute('aria-hidden')).map((c) => c.textContent)),
+      }))
+    const chips = () => t.locator('button.leg').evaluateAll((bs) => bs.map((b) => [...b.querySelectorAll('.tag.traffic')].map((c) => c.textContent)))
+    await planTrip(t)
+    await $t('find').click()
+    await answerConsent(t, 'Find routes with stops', 'yes')
+    await $t('routes').waitFor({ state: 'visible' })
+    assert.ok((await $t('check-traffic').isVisible()) && (await $t('traffic-section').isVisible()), 'A car trip offers the check')
+    assert.equal(await $t('traffic-note').textContent(), 'Optional. Official reports for Wales and road works in Scotland.')
+    const before = await figures()
+    const legRequests = legCalls().length
+    // Refusing sends nothing and changes nothing.
+    await $t('check-traffic').click()
+    await t.locator('#consent-title', { hasText: 'Check traffic reports' }).waitFor()
+    await t.locator('#consent button[value=no]').click()
+    assert.deepEqual(files(), [], 'Refusing fetches nothing')
+    await $t('traffic-note').filter({ hasText: /^Not checked\. Routes are compared without reports\.$/ }).waitFor()
+    assert.deepEqual(await chips(), [[], [], []])
+    // Accepting fetches the two shared files once, and nothing for any leg.
+    await $t('check-traffic').click()
+    await answerConsent(t, 'Check traffic reports', 'yes')
+    await $t('check-traffic').filter({ hasText: 'Check again' }).waitFor()
+    assert.deepEqual(files().sort(), ['traffic/scotland-v1.json', 'traffic/wales-v1.json'], 'Exactly the two shared files, once')
+    assert.equal(legCalls().length, legRequests, 'No request for any leg')
+    assert.deepEqual(await chips(), [['1 report nearby'], ['No reports nearby'], ['1 report nearby']], 'Each leg has the chip of its own chosen option')
+    assert.equal(await t.locator('button.leg').nth(2).locator('.tags').evaluate((e) => e.lastElementChild.className), 'tag traffic', 'The traffic chip comes last')
+    assert.equal(await t.locator('button.leg').nth(2).locator('.tags').evaluate((e) => [...e.children].map((c) => c.textContent).join('|')), 'Ferry|Toll|Rough surface|1 report nearby')
+    assert.match(await t.locator('button.leg').nth(0).getAttribute('aria-label'), /1 report nearby\. Route 1 of 2\. Change\.$/)
+    assert.deepEqual(await figures(), before, 'Times, distances, stays and totals are exactly as before')
+    assert.match(await $t('traffic-note').textContent(), /Traffic Wales.*Reports are advisory and never change a route time\./)
+    await $t('traffic-note').scrollIntoViewIfNeeded()
+    await shot(t, 'routes-stops-traffic')
+    // Leg 1's view lists only its chosen option's reports.
+    await t.locator('button.leg').nth(0).click()
+    assert.equal(await $t('traffic-title').textContent(), 'Reports on this leg')
+    assert.ok(await $t('check-traffic').isHidden(), 'The check is on the trip screen only')
+    assert.deepEqual(await t.locator('#alerts li').allTextContents().then((x) => x.map((l) => /Bute Street: lane closed/.test(l))), [true])
+    assert.deepEqual(await t.locator('#route-list .tag.traffic').allTextContents(), ['1 report nearby', 'No reports nearby'])
+    await t.locator('#alerts li').first().scrollIntoViewIfNeeded()
+    await shot(t, 'routes-stops-traffic-leg')
+    // Another option in that leg: its own chip and no reports, and the other legs stay as they were.
+    await t.locator('#route-list .route').nth(1).click()
+    assert.equal(await t.locator('#alerts li').count(), 0, 'The second option has no reports')
+    await $t('back').click()
+    assert.deepEqual(await chips(), [['No reports nearby'], ['No reports nearby'], ['1 report nearby']])
+    await t.locator('button.leg').nth(0).click()
+    await t.locator('#route-list .route').nth(0).click()
+    await $t('back').click()
+    assert.deepEqual(await chips(), [['1 report nearby'], ['No reports nearby'], ['1 report nearby']])
+    assert.deepEqual(await figures(), before, 'Back to the first option, the figures are the first ones again')
+    await t.locator('button.leg').nth(2).click()
+    assert.match(await t.locator('#alerts li').first().textContent(), /Dock Road: broken-down vehicle/)
+    assert.equal(await t.locator('#alerts li').count(), 1)
+    await $t('back').click()
+    // Once a visit: checking again asks nothing.
+    await $t('check-traffic').click()
+    await t.waitForFunction(() => document.getElementById('check-traffic').disabled === false)
+    assert.ok(await $t('consent').isHidden(), 'The consent holds for the visit')
+    await until(() => files().length === 4, 'the second check')
+    assert.equal(legCalls().length, legRequests, 'Still no request for any leg')
+    // Other trips: the check leaves with the trip.
+    await $t('back').click()
+    await $t('plan-title').waitFor()
+    assert.equal(await $t('alerts').locator('li').count(), 0)
+    await ctx.close()
+    mock.traffic = () => bulletin(Date.now() - 60000)
   }
   {
     // With an on-device voice the note at a stop is spoken once and not announced.
