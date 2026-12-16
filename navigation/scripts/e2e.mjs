@@ -4,19 +4,27 @@
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 import { startServer } from './serve.mjs'
-import { bayDrives, bulletin, castle, edinburghDrive, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayLanes, bulletin, castle, edinburghDrive, fullLists, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const engine = process.env.NAV_BROWSER || 'chromium'
 if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw Error('NAV_BROWSER must be chromium, firefox or webkit, not ' + engine)
-const { response, paths } = bayDrives()
+// The bay drives, the first with lane diagrams from the gateway's lane pass.
+const { response, paths } = bayLanes()
 const pack = gzipSync(JSON.stringify([['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]))
+
+const full = fullLists()
 
 // The mocked ForgeSworn service. It runs in the local server, so every
 // browser sends it real requests, including through a service worker.
 const calls = []
-const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null }
+const mock = { traffic: () => bulletin(Date.now() - 60000), scotland: () => scottishWorks(Date.now() - 4 * 3600000), rerouted: null, rerouteShort: false, refuseWalk: false, walks: [] }
+const walkTurns = [
+  { type: 1, text: 'Walk south on the footway.' },
+  { type: 10, text: 'Turn right onto the footway.' },
+  { type: 4, text: 'You have arrived at your destination.' },
+]
 const edinburgh = edinburghDrive()
 // Carlisle to Lockerbie: it crosses the border at Gretna, so only part of it is in Scotland.
 const border = trip(
@@ -36,13 +44,26 @@ async function answer(req, res, path) {
   calls.push(entry)
   const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
   if (path === 'api/route' && req.method === 'POST') {
-    const [from] = JSON.parse(entry.body).locations
+    const sent = JSON.parse(entry.body)
+    const [from] = sent.locations
+    // A walk check: one walking route between the two points, with a dog-leg,
+    // or, when told to refuse, one that stops 45 m short.
+    if (sent.costing === 'pedestrian' && !sent.alternates) {
+      const to = sent.locations[1]
+      const corners = mock.refuseWalk
+        ? [[from.lat, from.lon], [to.lat + 45 / 111_320, to.lon]]
+        : [[from.lat, from.lon], [(from.lat + to.lat) / 2, from.lon + 0.0004], [to.lat, to.lon]]
+      const walked = trip(corners, walkTurns.slice(corners.length === 2 ? 1 : 0), { speed: 1.4 })
+      mock.walks.push(walked.path)
+      return json({ trip: walked.trip })
+    }
     if (from.lat > 55) return json({ trip: edinburgh.trip })
     if (from.lat > 54.5) return json({ trip: border.trip })
     // A router snaps a new start to the road; rejoin the first drive.
     if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
+      // Told to fall short, it stops 80 m before the route's end.
       mock.rerouted = trip(
-        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [51.4643, -3.1632]],
+        [[from.lat, from.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], [mock.rerouteShort ? 51.4643 + 80 / 111_320 : 51.4643, -3.1632]],
         [
           { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
           { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
@@ -58,6 +79,9 @@ async function answer(req, res, path) {
   if (path === 'traffic/wales-v1.json' && req.method === 'GET') return json(mock.traffic())
   if (path === 'traffic/scotland-v1.json' && req.method === 'GET') return json(mock.scotland())
   if (path === 'postal/CF.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(pack)
+  if (path.startsWith('map/') && mock.refuseLists) return res.writeHead(503).end()
+  if (path === 'map/venues.json.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.venues)
+  if (path === 'map/streets.bin.gz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(full.streets)
   entry.unknown = true
   return res.writeHead(404).end()
 }
@@ -223,6 +247,26 @@ try {
     Date.now = window.__realNow
     window.__geo.position = null
   })
+  // Streets and landmarks come from the bundled lists: typing sends nothing,
+  // and no request anywhere carries the text.
+  const seen = []
+  page.on('request', (r) => seen.push(decodeURIComponent(r.url())))
+  await $('from').fill('British Museum')
+  await page.locator('#from-results button[data-kind=place]', { hasText: 'British Museum' }).first().waitFor()
+  await shot(page, 'search-place')
+  await page.locator('#from-results button[data-kind=place]', { hasText: /^British Museummuseum/ }).click()
+  assert.equal(await $('from').inputValue(), 'British Museum · Main entrance', 'A single main entrance is chosen and named')
+  await $('from').fill('Queen Street, Cardiff')
+  const street = page.locator('#from-results button[data-kind=street]', { hasText: 'Queen Street, Cardiff' })
+  await street.waitFor()
+  assert.equal(await page.locator('#from-results li.credit').count(), 1, 'Local places are credited')
+  await street.click()
+  assert.equal(await $('from').inputValue(), 'Queen Street, Cardiff')
+  await $('from').fill('Senedd Cymru Quayside')
+  await page.locator('#from-results li', { hasText: 'Not in the built-in lists' }).waitFor()
+  assert.equal(calls.length, 1, 'Street and landmark search stays on the device')
+  // The lists were opened when a field first took focus, so searching requests nothing at all.
+  assert.deepEqual(seen, [], 'Searching streets and landmarks requests nothing')
   await $('from').fill('Cardiff')
   await page.locator('#from-results button', { hasText: 'Cardiff, GB' }).first().click()
   assert.equal(calls.length, 1, 'Town search stays on the device')
@@ -244,6 +288,7 @@ try {
   assert.deepEqual(body.locations.map((p) => Object.keys(p).sort().join()), ['lat,lon', 'lat,lon'], 'Points carry only coordinates')
   assert.equal(body.costing, 'auto')
   assert.equal(body.alternates, 2)
+  assert.equal(body.lanes, true, 'A drive asks the gateway for lane diagrams, which adds nothing about the traveller')
   await shot(page, 'routes')
   const options = page.locator('#route-list .route')
   assert.equal(await page.locator('#route-list input[type=radio]:checked').count(), 1, 'One card is checked')
@@ -304,7 +349,21 @@ try {
   await shot(page, 'guide-waiting')
   const before = calls.length
   const route = paths[0]
-  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 300)])
+  // Lanes for the first junction, drawn left to right from the core's diagram.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 120)])
+  await $('lanes').waitFor({ state: 'visible' })
+  assert.equal(await $('lanes-choice').textContent(), 'Lanes 2–3 of 3')
+  assert.ok(await $('lanes-when').isHidden(), "These lanes are at the turn, so the turn's own distance says when")
+  assert.equal(await $('lanes-row').getAttribute('aria-label'), 'From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right')
+  assert.deepEqual(await $('lanes-row').locator('> span').evaluateAll((tiles) => tiles.map((t) => t.className)), ['other', 'preferred', 'preferred'])
+  await shot(page, 'guide-lanes')
+  // A cue lasts 5 s from its fix, so a lost signal never leaves it up.
+  await $('lanes').waitFor({ state: 'hidden', timeout: 8000 })
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 150, 180)])
+  await $('lanes').waitFor({ state: 'visible' })
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 210, 300)])
+  assert.ok(await $('lanes').isHidden(), 'Past the junction the diagram goes')
+  console.log('Lanes passed')
   assert.match(await $('turn-text').textContent(), /Westgate Street|Bute Street/)
   assert.match(await $('eta').textContent(), /Arrive about \d\d:\d\d/)
   assert.match(await $('left').textContent(), /left$/)
@@ -394,6 +453,14 @@ try {
   await page.evaluate(([pts]) => window.__emit(pts), [along(route, 0, 900, 30)])
   assert.match(await $('turn-text').textContent(), /onto/)
   assert.match(await $('left').textContent(), /left$/)
+  // The saved route keeps its lane diagrams: the widest, seven lanes, fits the panel.
+  await page.evaluate(([pts]) => window.__emit(pts), [along(route, 930, 2000, 30)])
+  await $('lanes').waitFor({ state: 'visible' })
+  assert.equal(await $('lanes-choice').textContent(), 'Lanes 1–2, 4 of 7')
+  assert.deepEqual(await $('lanes-row').locator('> span').evaluateAll((tiles) => tiles.map((t) => t.className)), ['preferred', 'preferred', 'possible', 'preferred', 'other', 'other', 'other'])
+  const [row, panel] = await Promise.all([$('lanes-row').boundingBox(), $('panel').boundingBox()])
+  assert.ok(row.x >= panel.x && row.x + row.width <= panel.x + panel.width, 'Seven lanes fit the panel')
+  await shot(page, 'guide-lanes-saved')
   await $('stop').click()
   assert.equal(await page.evaluate(() => window.__geo.watches.size), 0, 'Stop clears the watch')
   // Finding a new route explains that it needs a connection.
@@ -460,6 +527,340 @@ try {
     await ctx.close()
     console.log(width + 'x' + height, 'layout passed')
   }
+
+  // The full lists: two shared files, fetched only after consent, then
+  // searched on the device and never stored.
+  const lists = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+  watch(lists)
+  await lists.addInitScript(devices)
+  const f = await lists.newPage()
+  f.setDefaultTimeout(15000)
+  lastPage = f
+  const mapCalls = () => calls.filter((c) => c.url.startsWith('map/')).map((c) => c.url)
+  const listsBefore = calls.length
+  await f.goto(server.site)
+  await f.waitForSelector('body[data-ready=true]')
+  await f.fill('#to', 'Wales Millennium Centre')
+  await f.locator('#to-results li', { hasText: 'Not in the built-in lists' }).waitFor()
+  await f.fill('#from', 'Queen Street, Cardiff')
+  await f.locator('#from-results button[data-kind=street]').first().waitFor()
+  const offer = f.locator('#to-results button[data-kind=lists]')
+  const otherOffer = f.locator('#from-results button[data-kind=lists]')
+  await shot(f, 'search-offer')
+  await offer.click()
+  await f.locator('#consent').waitFor({ state: 'visible' })
+  assert.match(await f.locator('#consent').innerText(), /Nothing about your search/)
+  await shot(f, 'consent-lists')
+  await f.locator('#consent button[value=no]').click()
+  await f.locator('#status', { hasText: 'Full lists not downloaded' }).waitFor()
+  assert.equal(await f.evaluate(() => document.activeElement?.id), 'to', 'Focus returns to the field')
+  assert.deepEqual(mapCalls(), [], 'Refusing the full lists sends nothing')
+  // A failed download leaves the built-in lists answering and offers a retry in both fields.
+  mock.refuseLists = true
+  await offer.click()
+  await f.locator('#consent button[value=yes]').click()
+  await f.locator('#status', { hasText: 'could not be downloaded' }).waitFor()
+  await otherOffer.filter({ hasText: 'Try the full lists again' }).waitFor()
+  await offer.filter({ hasText: 'Try the full lists again' }).waitFor()
+  assert.ok(await f.locator('#from-results button[data-kind=street]').count(), 'The built-in lists still answer')
+  assert.equal(mapCalls().length, 2, 'One attempt: the two files')
+  mock.refuseLists = false
+  // The other field's retry needs no second question: the answer holds for the visit.
+  await otherOffer.click()
+  const centre = f.locator('#to-results button[data-kind=place]', { hasText: 'Wales Millennium Centre' })
+  await centre.first().waitFor()
+  await f.locator('#status', { hasText: 'The full lists are ready' }).waitFor()
+  assert.equal(await f.locator('#consent').isVisible(), false, 'No second question')
+  assert.deepEqual(mapCalls().slice(2).sort(), ['map/streets.bin.gz', 'map/venues.json.gz'], 'The retry fetches the two shared files once')
+  assert.ok(calls.slice(listsBefore).every((c) => c.method === 'GET' && c.body === null), 'The downloads carry no search text')
+  assert.equal(await f.locator('.results button[data-kind=lists]').count(), 0, 'The offer goes from both fields once the lists are here')
+  await shot(f, 'search-full')
+  await centre.first().click()
+  assert.equal(await f.locator('#to').inputValue(), 'Wales Millennium Centre · Main entrance')
+  // Further searches use the downloaded lists and send nothing.
+  const after = calls.length
+  const fullSeen = []
+  f.on('request', (r) => fullSeen.push(r.url()))
+  await f.fill('#from', 'Bute Pl')
+  await f.locator('#from-results button[data-kind=street]', { hasText: /^Bute Place/ }).first().waitFor()
+  await f.fill('#from', 'Senedd Cymru Quayside')
+  await f.locator('#from-results li', { hasText: 'Not in the full lists' }).waitFor()
+  assert.equal(calls.length, after, 'Searching the full lists sends nothing')
+  assert.deepEqual(fullSeen, [], 'Searching the full lists requests nothing')
+  const stored = await f.evaluate(async () => {
+    const urls = []
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) urls.push(r.url)
+    return urls.filter((u) => /venues|streets\.bin/.test(u))
+  })
+  assert.deepEqual(stored, [], 'The full lists are not kept in any cache')
+  assert.equal(mapCalls().length, 4, 'No other download')
+  assert.deepEqual(await f.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  await lists.close()
+  console.log('full lists passed')
+
+  // Choosing a point on the map: drawn on the device, so moving it sends nothing.
+  const picking = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: scheme })
+  watch(picking)
+  await picking.addInitScript(devices)
+  const g = await picking.newPage()
+  g.setDefaultTimeout(15000)
+  lastPage = g
+  await g.goto(server.site)
+  await g.waitForSelector('body[data-ready=true]')
+  const pickBefore = calls.length
+  const pickSeen = []
+  g.on('request', (r) => {
+    if (!r.url().startsWith(server.site)) pickSeen.push(r.url())
+  })
+  const surface = g.locator('#picker .picker-map')
+  const use = g.locator('#picker [data-pick=use]')
+  // The drawing matches the map's size: the readout below the map wraps as it
+  // changes, which moves the map's edge, and the map is then drawn again.
+  const drawnAtSize = () =>
+    g.waitForFunction(() => {
+      const map = document.querySelector('#picker .picker-map')
+      const view = map.querySelector('svg').viewBox.baseVal
+      return view.width === Math.max(1, map.clientWidth) && view.height === Math.max(1, map.clientHeight)
+    })
+  // Drag a town's dot to the pin, in the middle of the map. A readout change can
+  // still move the map between reading the dot and pressing on it, so aim again
+  // (at most twice) until the town is under the pin.
+  const toPin = async (name) => {
+    const label = g.locator('#picker text.town-name', { hasText: new RegExp('^' + name + '$') }).first()
+    let off = Infinity
+    for (let tries = 0; tries < 3 && off > 3; tries++) {
+      await drawnAtSize()
+      const box = await surface.boundingBox()
+      const at = await label.evaluate((t) => t.dataset.at.split(',').map(Number))
+      await g.mouse.move(box.x + at[0], box.y + at[1])
+      await g.mouse.down()
+      await g.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+      await g.mouse.up()
+      await drawnAtSize()
+      const [x, y] = await label.evaluate((t) => t.dataset.at.split(',').map(Number))
+      const [width, height] = await surface.evaluate((m) => [m.clientWidth, m.clientHeight])
+      off = Math.hypot(x - width / 2, y - height / 2)
+    }
+    assert.ok(off <= 3, name + ' is under the pin, ' + off.toFixed(1) + ' px away')
+  }
+  // Leaving without a point changes nothing, and focus goes back to the button.
+  await g.click('button.pick[data-field=from]')
+  await g.locator('#picker').waitFor({ state: 'visible' })
+  assert.equal(await g.locator('#picker-title').innerText(), 'Choose the start')
+  await g.keyboard.press('Escape')
+  await g.locator('#picker').waitFor({ state: 'hidden' })
+  assert.equal(await g.locator('#from').inputValue(), '', 'Cancelling sets nothing')
+  assert.equal(await g.evaluate(() => document.activeElement?.dataset.field), 'from', 'Focus returns to the button')
+
+  await g.click('button.pick[data-field=to]')
+  await g.locator('#picker').waitFor({ state: 'visible' })
+  assert.equal(await g.locator('#picker-title').innerText(), 'Choose the destination')
+  await g.locator('#picker text.town-name', { hasText: /^London$/ }).waitFor()
+  assert.equal(await use.isDisabled(), true, 'The pin cannot be placed from the whole country')
+  await g.locator('#picker .picker-readout', { hasText: 'Zoom in to place the pin' }).waitFor()
+  await shot(g, 'picker-wide')
+  await toPin('London')
+  // Zoom by the buttons and the keys, keeping the pin where it is; then aim again closer in.
+  for (let i = 0; i < 2; i++) await g.click('#picker [data-pick=in]')
+  await surface.focus()
+  for (let i = 0; i < 2; i++) await g.keyboard.press('+')
+  await toPin('London')
+  await g.keyboard.press('ArrowLeft')
+  await g.keyboard.press('ArrowRight')
+  let presses = 0
+  while ((await use.isDisabled()) && presses < 12) {
+    await g.click('#picker [data-pick=in]')
+    presses++
+  }
+  assert.ok(presses >= 2, 'Still too wide after four doublings')
+  assert.equal(await use.isDisabled(), false, 'Close enough to place the pin')
+  // Once settled, the readout is the pin's point and the places drawn nearest it (London, dragged
+  // under the pin, first); it no longer asks to zoom.
+  await g.locator('#picker .picker-readout', { hasText: /^51\.50\d{3}, -0\.1\d{4}\. Near London( and .+)?$/ }).waitFor()
+  await shot(g, 'picker-ready')
+  await use.click()
+  await g.locator('#status', { hasText: 'Destination set to the point on the map' }).waitFor()
+  const [pinLat, pinLon] = (await g.locator('#to').inputValue()).split(', ').map(Number)
+  // London's row in the town list: 51.50853, -0.12574.
+  assert.ok(Math.abs(pinLat - 51.50853) < 0.003 && Math.abs(pinLon + 0.12574) < 0.005, 'The pin is where London was dragged: ' + pinLat + ', ' + pinLon)
+  assert.equal(calls.length, pickBefore, 'Choosing on the map sends nothing to the service')
+  assert.deepEqual(pickSeen, [], 'Choosing on the map requests nothing from elsewhere')
+  assert.deepEqual(await g.evaluate(() => window.__blocked), [], 'The page policy blocked nothing')
+  await picking.close()
+  console.log('map picker passed')
+
+  // A destination past where the road ends: each card says how far from it the route ends.
+  const walks = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(walks)
+  await walks.addInitScript(devices)
+  const w = await walks.newPage()
+  w.setDefaultTimeout(15000)
+  await w.goto(server.site)
+  await w.waitForSelector('body[data-ready=true]')
+  const roadEnd = paths[0].at(-1)
+  await w.fill('#to', (roadEnd[0] - 120 / 111_000).toFixed(5) + ', ' + roadEnd[1].toFixed(5))
+  await w.locator('#to-results button').first().click()
+  await w.fill('#from', castle.lat + ', ' + castle.lon)
+  await w.locator('#from-results button').first().click()
+  await w.click('#find')
+  await w.locator('#consent button[value=yes]').click()
+  await w.locator('#route-list .route-missed', { hasText: 'Ends about 120 m from the destination' }).first().waitFor()
+  const missedSaid = await w.locator('#route-list input').first().getAttribute('aria-label')
+  assert.match(missedSaid, /, ends about 120 m from the destination/, 'The card says it too: ' + missedSaid)
+  await shot(w, 'routes-gap')
+  await walks.close()
+  console.log('route ends passed')
+
+  // First and final walks: each is a separate, consented request for a walking
+  // route between a pin and the road's end; guidance then runs in stages.
+  const walking = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  watch(walking)
+  await walking.addInitScript(devices)
+  const k = await walking.newPage()
+  k.setDefaultTimeout(15000)
+  await k.goto(server.site)
+  await k.waitForSelector('body[data-ready=true]')
+  const pin = [Number((roadEnd[0] - 120 / 111_000).toFixed(5)), Number(roadEnd[1].toFixed(5))]
+  await k.fill('#to', pin.join(', '))
+  await k.locator('#to-results button').first().click()
+  await k.fill('#from', '51.48310, -3.18220')
+  await k.locator('#from-results button').first().click()
+  await k.click('#find')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#walks-section').waitFor()
+  assert.ok((await k.locator('#check-first-walk').isVisible()) && (await k.locator('#check-walk').isVisible()), 'Both walks are offered')
+  const routeCalls = () => calls.filter((c) => c.url === 'api/route')
+  const asked = routeCalls().length
+  await k.click('#check-walk')
+  await k.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
+  assert.match(await k.locator('#consent-facts').innerText(), /Where the road route ends and your destination, nothing else\.\nThe server sees\nYour IP address and these two points\./)
+  await shot(k, 'consent-walk')
+  await k.locator('#consent button[value=no]').click()
+  await k.locator('#routes-status', { hasText: 'No request sent.' }).waitFor()
+  assert.equal(routeCalls().length, asked, 'Refusing a walk check sends nothing')
+  mock.refuseWalk = true
+  await k.click('#check-walk')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: 'Could not confirm a walking connection. Check access across the 120 m gap.' }).waitFor()
+  mock.refuseWalk = false
+  await k.click('#check-walk')
+  await k.locator('#consent-title', { hasText: 'Check the final walk' }).waitFor()
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: /^Final walk added\.$/ }).waitFor()
+  await k.locator('#walks-note', { hasText: /^Final walk · \d+ m · \d+ min\. Check parking and access\.$/ }).waitFor()
+  await k.click('#check-first-walk')
+  await k.locator('#consent-title', { hasText: 'Check the first walk' }).waitFor()
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: /^First walk added\.$/ }).waitFor()
+  await k.locator('#walks-note', { hasText: /^First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min\. Check parking and access\.$/ }).waitFor()
+  const checks = routeCalls().slice(asked)
+  assert.equal(checks.length, 3, 'One request per consented check')
+  const decoded = (p) => [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6]
+  const ends = [
+    [decoded(paths[0].at(-1)), pin],
+    [decoded(paths[0].at(-1)), pin],
+    [[51.4831, -3.1822], decoded(paths[0][0])],
+  ]
+  checks.forEach((c, i) => {
+    const body = JSON.parse(c.body)
+    assert.equal(body.costing, 'pedestrian')
+    assert.equal(body.alternates, undefined, 'A walk check asks for one route')
+    assert.deepEqual(body.locations.map((l) => [l.lat, l.lon]), ends[i], 'A walk check carries only the two points')
+    assert.deepEqual(Object.keys(body).sort(), ['costing', 'directions_type', 'language', 'locations', 'units'])
+  })
+  const card = k.locator('#route-list li').first()
+  assert.match(await card.innerText(), /First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min/)
+  assert.equal(await card.locator('.route-missed').count(), 0, 'A checked walk replaces the straight-line gap')
+  assert.match(await card.locator('input').getAttribute('aria-label'), /First walk · \d+ m · \d+ min · Final walk/)
+  assert.ok(!(await k.locator('#check-first-walk').isVisible()) && !(await k.locator('#check-walk').isVisible()), 'A checked walk is not offered again')
+  assert.match(await k.locator('#walks-note').textContent(), /\. Check parking and access\.$/)
+  await shot(k, 'routes-walks')
+  // Saved with both walks.
+  await k.click('#save')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#routes-status', { hasText: 'Saved on this device' }).waitFor()
+  // Stage 1, the first walk. Location starts on Start.
+  await k.click('#start')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide').waitFor({ state: 'visible' })
+  await k.waitForFunction(() => window.__geo.starts === 1)
+  assert.equal(await k.locator('#turn-text').textContent(), 'Walk south on the footway.')
+  assert.match(await k.locator('#eta').textContent(), /^First walk ends about \d\d:\d\d$/)
+  const firstPath = mock.walks.at(-1)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(firstPath, 0, Infinity, 15)])
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[firstPath.at(-1), firstPath.at(-1), firstPath.at(-1)]])
+  await k.locator('#turn-text', { hasText: 'First walk ends here. Check access, then select Drive when ready.' }).waitFor()
+  assert.equal(await k.locator('#turn-distance').textContent(), '')
+  assert.equal(await k.locator('#next-stage').textContent(), 'Next · Drive')
+  assert.equal(await k.locator('#stop').textContent(), 'Stop')
+  assert.deepEqual(await k.evaluate(() => [window.__geo.watches.size, window.__geo.starts]), [0, 1], 'A stage end stops location')
+  await shot(k, 'guide-first-walk-end')
+  // Stage 2, the road, starts only on the tap.
+  await k.click('#next-stage')
+  await k.waitForFunction(() => window.__geo.starts === 2)
+  assert.match(await k.locator('#eta').textContent(), /^Road route ends about \d\d:\d\d$/)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(paths[0], 0, 600, 40)])
+  // Off the road: a new route runs to the road's end, never past it.
+  const [olat, olon] = along(paths[0], 600, 600)[0]
+  const off = Array.from({ length: 6 }, (_, n) => [olat, olon + (250 + n * 10) / 69000])
+  for (let n = 0; n < off.length; n++) await k.evaluate(([pts, t]) => window.__emit(pts, 8, t), [[off[n]], n * 1000])
+  await k.locator('#turn-distance', { hasText: 'Off route' }).waitFor()
+  mock.rerouteShort = true
+  await k.click('#reroute')
+  await k.locator('#consent-title', { hasText: 'New route from here' }).waitFor()
+  assert.match(await k.locator('#consent-facts').innerText(), /Your current position and where this part of the journey ends\./)
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide-status', { hasText: 'No new route that keeps to this journey. Head back to the route.' }).waitFor()
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 1, 'A refused replacement keeps location running')
+  mock.rerouteShort = false
+  await k.click('#reroute')
+  await k.locator('#consent button[value=yes]').click()
+  await k.locator('#guide-status', { hasText: 'New route ready.' }).waitFor()
+  const reroutes = routeCalls().slice(asked + 3).map((c) => JSON.parse(c.body).locations.map((l) => [l.lat, l.lon]))
+  assert.equal(reroutes.length, 2)
+  for (const [from, to] of reroutes) {
+    assert.deepEqual(from, off.at(-1), 'A new route starts at the last position')
+    assert.deepEqual(to, decoded(paths[0].at(-1)), "and ends at the road's end, not the destination")
+  }
+  await k.evaluate(([pts]) => window.__emit(pts), [along(mock.rerouted.path, 0, Infinity, 25)])
+  const roadLast = decoded(paths[0].at(-1))
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[roadLast, roadLast, roadLast]])
+  await k.locator('#turn-text', { hasText: /^Road route ends here\. Once stopped, select Final walk for the last \d+ min\. Check access\.$/ }).waitFor()
+  assert.equal(await k.locator('#next-stage').textContent(), 'Next · Final walk', 'A new road route keeps the final walk')
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 0)
+  await shot(k, 'guide-road-end')
+  // Stage 3, the final walk, to the pin.
+  await k.click('#next-stage')
+  await k.waitForFunction(() => window.__geo.starts === 3)
+  assert.match(await k.locator('#eta').textContent(), /^Arrive about \d\d:\d\d$/)
+  const finalPath = mock.walks.find((p) => Math.abs(p[0][0] - roadLast[0]) < 1e-5 && Math.abs(p.at(-1)[0] - pin[0]) < 1e-5)
+  await k.evaluate(([pts]) => window.__emit(pts), [along(finalPath, 0, Infinity, 15)])
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[finalPath.at(-1), finalPath.at(-1), finalPath.at(-1)]])
+  await k.locator('#turn-distance', { hasText: 'Arrived' }).waitFor()
+  assert.equal(await k.locator('#turn-text').textContent(), 'You have arrived.')
+  assert.ok(!(await k.locator('#next-stage').isVisible()))
+  assert.equal(await k.locator('#stop').textContent(), 'Done')
+  assert.equal(await k.evaluate(() => window.__geo.watches.size), 0)
+  assert.equal(routeCalls().length, asked + 5, 'Following the stages sent only the two new routes asked for')
+  await k.click('#stop')
+  await k.locator('#routes-status', { hasText: 'You arrived. Location is off.' }).waitFor()
+  // The saved route keeps its walks, and starts with the first one.
+  await k.reload()
+  await k.waitForSelector('body[data-ready=true]')
+  await k.locator('#open-saved').click()
+  await k.locator('#route-list li', { hasText: /First walk · \d+ m · \d+ min · Final walk/ }).waitFor()
+  await k.click('#start')
+  await k.locator('#consent button[value=yes]').click()
+  await k.waitForFunction(() => window.__geo.starts === 1) // counted afresh since the reload
+  assert.match(await k.locator('#eta').textContent(), /^First walk ends about \d\d:\d\d$/)
+  await k.evaluate(([pts]) => window.__emit(pts, 4), [[firstPath.at(-1), firstPath.at(-1), firstPath.at(-1)]])
+  await k.locator('#next-stage', { hasText: 'Next · Drive' }).waitFor()
+  // Stop at a stage end is a stop, not an arrival.
+  await k.click('#stop')
+  await k.locator('#routes-status', { hasText: 'Guidance stopped. Location is off.' }).waitFor()
+  assert.equal(routeCalls().length, asked + 5, 'A saved journey with walks sends nothing')
+  await walking.close()
+  console.log('walks passed')
 
   // With an on-device voice, prompts are spoken by that voice only.
   const spoken = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
@@ -571,6 +972,17 @@ try {
       .evaluate(() => ['status', 'routes-status', 'guide-status', 'turn-distance', 'turn-text'].map((id) => id + ': ' + document.getElementById(id)?.textContent))
       .catch((e) => [String(e)])
     console.error(seen.join('\n'))
+    // With the map open: what it shows, so a missing name can be told from a missed drag.
+    const picker = await lastPage
+      .evaluate(() => {
+        const dialog = document.getElementById('picker')
+        if (!dialog?.open) return null
+        const map = dialog.querySelector('.picker-map')
+        const names = [...dialog.querySelectorAll('text.town-name')].slice(0, 12).map((t) => t.textContent + '@' + t.dataset.at)
+        return 'Picker ' + map.clientWidth + 'x' + map.clientHeight + ': ' + dialog.querySelector('.picker-readout')?.textContent + ' | ' + names.join(', ')
+      })
+      .catch((e) => String(e))
+    if (picker) console.error(picker)
     console.error('Service requests:', calls.map((c) => c.method + ' ' + c.url).join(', '))
     console.error('Controlled by a service worker:', await lastPage.evaluate(() => !!navigator.serviceWorker?.controller).catch(() => 'unknown'))
   }

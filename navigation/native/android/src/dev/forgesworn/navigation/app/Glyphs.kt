@@ -14,6 +14,17 @@ fun distance(m: Double) =
     if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
     else String.format(Locale.UK, if (m < 10_000) "%.1f km" else "%.0f km", m / 1000)
 
+/** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
+fun missedWay(start: Double, end: Double): String? = when {
+    start > 0 && end > 0 -> "Starts about ${distance(start)} from your start and ends about ${distance(end)} from the destination"
+    start > 0 -> "Starts about ${distance(start)} from your start"
+    end > 0 -> "Ends about ${distance(end)} from the destination"
+    else -> null
+}
+
+/** The named places nearest the map picker's pin, in words: "Near Butetown and Atlantic Wharf". */
+fun nearWords(names: List<String>) = if (names.isEmpty()) "" else "Near " + names.take(2).joinToString(" and ")
+
 fun duration(minutes: Double): String {
     val total = max(1, minutes.roundToInt())
     val h = total / 60
@@ -40,6 +51,42 @@ val GLYPH_PATHS = mapOf(
     // Not an arrow: `away` gives a compass word and no heading.
     "offroute" to "M6 26L13 19M19 13L26 6M10 10L22 22",
 )
+
+// ---------- Lanes ----------
+/** One lane of a junction, as the core gives it: its marked arrows, whether the route prefers it, and the arrow to follow. */
+data class Lane(val directions: List<String>, val active: Boolean, val selected: String?)
+
+/** The core's cue for the junction ahead; [at] is the time of the fix it came with, in ms. */
+/** [atTurn]: the lanes are at the turn itself, whose own distance says when. */
+class LaneCue(val order: Int, val lanes: List<Lane>, val until: Double, val choice: String, val described: String, val at: Double, val atTurn: Boolean = false)
+
+/** Lane arrows on the planner's 32 x 36 grid (docs/lanes.js), the same strings as web/glyphs.js.
+ *  A left arrow is the right one mirrored; Valhalla gives no side for a U-turn, so it is a plain U. */
+val LANE_ARROWS = mapOf(
+    "straight" to "M16 32L16 5M10 11L16 5L22 11",
+    "right" to "M16 32L16 19Q16 13 22 13L29 13M24 8L29 13L24 18",
+    "slight right" to "M16 32L16 20L28 6M20 6L28 6L28 14",
+    "sharp right" to "M16 32L16 12Q16 6 21 11L29 20M29 13L29 20L22 20",
+    "uturn" to "M12 5L12 11C12 16.33 20 16.33 20 11L20 5M16 21L16 32",
+    // A lane with no marked arrow.
+    "none" to "M12 18L20 18",
+)
+
+data class LaneMark(val shape: String, val mirror: Boolean, val thin: Boolean)
+
+/** One lane's strokes: the way to follow drawn last at full weight, the lane's other arrows thin. */
+fun laneMarks(lane: Lane): List<LaneMark> {
+    val arrows = lane.selected?.let { s -> lane.directions.filter { it != s } + s } ?: lane.directions
+    if (arrows.isEmpty()) return listOf(LaneMark("none", false, false))
+    return arrows.map { LaneMark(it.replace("left", "right"), it.endsWith("left"), lane.selected != null && it != lane.selected) }
+}
+
+/** Preferred for the route, also possible, or outside the route. */
+fun laneKind(lane: Lane) = when {
+    lane.active -> "preferred"
+    lane.selected != null -> "possible"
+    else -> "other"
+}
 
 private val TABLE: Map<Int, Pair<String, Boolean>> = buildMap {
     fun add(shape: String, mirror: Boolean, vararg types: Int) = types.forEach { put(it, shape to mirror) }

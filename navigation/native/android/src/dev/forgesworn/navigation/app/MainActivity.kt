@@ -80,6 +80,10 @@ class MainActivity : Activity() {
     private lateinit var routesStatus: TextView
     private lateinit var routesMap: RouteMapView
     private lateinit var saveButton: Button
+    private lateinit var walksBox: LinearLayout
+    private lateinit var walksNote: TextView
+    private lateinit var firstWalkButton: Button
+    private lateinit var walkButton: Button
     private lateinit var trafficBox: LinearLayout
     private lateinit var trafficHead: TextView
     private lateinit var trafficButton: Button
@@ -94,6 +98,11 @@ class MainActivity : Activity() {
     private lateinit var thenRow: LinearLayout
     private lateinit var thenGlyph: TurnView
     private lateinit var then: TextView
+    private lateinit var lanesBox: LinearLayout
+    private lateinit var lanesRule: View
+    private lateinit var lanesWhen: TextView
+    private lateinit var lanesChoice: TextView
+    private lateinit var lanesRow: LaneRowView
     private lateinit var caution: View
     private lateinit var eta: TextView
     private lateinit var remaining: TextView
@@ -102,6 +111,8 @@ class MainActivity : Activity() {
     private lateinit var voiceSwitch: Switch
     private lateinit var stopButton: Button
     private lateinit var rerouteButton: Button
+    /** At the end of a stage with another to follow: opens it. */
+    private lateinit var nextButton: Button
     private lateinit var guideMap: RouteMapView
     private lateinit var tripBox: View
 
@@ -112,7 +123,8 @@ class MainActivity : Activity() {
     private var quiet = false
     private var dialog: AlertDialog? = null
     /** The plan and selection the routes screen last drew, to redraw only on change. */
-    private var drawn: Triple<NavCore.Plan?, Int, Int>? = null
+    /** What the cards were last drawn from: the plan, the chosen route, the reports and the walks. */
+    private var drawn: List<Any?>? = null
     private var insets = intArrayOf(0, 0, 0, 0)
     private var root: FrameLayout? = null
     private var shownScreen = ""
@@ -181,6 +193,7 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
         rebuild()
+        turnPicker()
     }
 
     override fun onStart() {
@@ -197,6 +210,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         dialog?.dismiss()
         dialog = null
+        picker?.dismiss()
+        picker = null
         if (v.screen === this) v.screen = null
         v.announcer = null
         v.buzz = null
@@ -341,7 +356,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun matchRow(name: String, hint: String, onClick: () -> Unit) = LinearLayout(this).apply {
+    private fun matchRow(name: String, hint: String, accent: Boolean = false, onClick: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         isClickable = true
         isFocusable = true
@@ -349,7 +364,7 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(4), dp(8), dp(4), dp(8))
         background = withFocus(this@MainActivity, shape(this@MainActivity, null, radiusDp = 8))
-        addView(label(name, bold = true).also { it.setPadding(0, 0, 0, 0) })
+        addView(label(name, bold = true, colour = if (accent) "accent" else "ink").also { it.setPadding(0, 0, 0, 0) })
         if (hint.isNotEmpty()) addView(label(hint, 14f, colour = "muted").also { it.setPadding(0, 0, 0, 0) })
         contentDescription = if (hint.isEmpty()) name else "$name, $hint"
         setOnClickListener { onClick() }
@@ -365,15 +380,16 @@ class MainActivity : Activity() {
         shownSaved = null
         val heading = heading("Where to?")
         a.addView(heading)
-        toField = field("Town, postcode or coordinates", "to").also { it.contentDescription = "Destination" }
+        toField = field("Place, street or postcode", "to").also { it.contentDescription = "Destination" }
         a.addView(toField, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         toError = label("", 14f, colour = "danger")
         a.addView(toError)
         toResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(toResults)
+        a.addView(plain("Choose on the map") { pickOnMap("to") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val fromLabel = label("From", bold = true).apply { setPadding(0, dp(20), 0, dp(4)) }
         a.addView(fromLabel)
-        fromField = field("Town, postcode or coordinates", "from")
+        fromField = field("Place, street or postcode", "from")
         fromLabel.labelFor = View.generateViewId().also { fromField.id = it }
         a.addView(fromField)
         fromError = label("", 14f, colour = "danger")
@@ -381,6 +397,7 @@ class MainActivity : Activity() {
         fromResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         a.addView(fromResults)
         a.addView(secondary("Use my location") { useLocation() }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        a.addView(plain("Choose on the map") { pickOnMap("from") }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
 
         val modes = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
@@ -448,7 +465,7 @@ class MainActivity : Activity() {
         b.addView(status)
         b.addView(savedBox)
         b.addView(label(
-            "Postcodes, routes and traffic reports are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
+            "Postcodes, routes, traffic reports and the full place lists are requested from ${Service.host} only after you agree, and each request shows ${Service.host} your IP address. " +
                 "No account, ads, analytics or tracking.",
             14f, colour = "muted",
         ).also { it.contentDescription = it.text; it.tag = "privacy"; it.setPadding(0, dp(24), 0, dp(8)) })
@@ -488,6 +505,18 @@ class MainActivity : Activity() {
         routesStatus = live(label("", 14f, colour = "muted"))
         routeList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         stepList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Walks across the gaps between the road and the pins: optional, each asked about every time.
+        walksNote = live(label("", 14f, colour = "muted"))
+        firstWalkButton = plain("Check the first walk") { checkWalk(NavCore.Stage.FIRST_WALK) }
+        walkButton = plain("Check the final walk") { checkWalk(NavCore.Stage.WALK) }
+        walksBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(section("Walking"))
+            addView(walksNote)
+            addView(firstWalkButton)
+            addView(walkButton)
+        }
         // Traffic reports, for a car only: optional, asked about once a visit, and never changing a route.
         trafficHead = section("Traffic")
         trafficButton = plain("Check traffic reports") { checkTraffic() }
@@ -505,6 +534,7 @@ class MainActivity : Activity() {
             addView(routesFrom)
             addView(routesStatus)
             addView(routeList)
+            addView(walksBox)
             addView(trafficBox)
             addView(section("Directions"))
             addView(stepList)
@@ -613,8 +643,10 @@ class MainActivity : Activity() {
                 Pin(at?.getDouble(0) ?: r.getDouble("lat"), at?.getDouble(1) ?: r.getDouble("lon"), r.optString("kind"))
             },
         )
-        if (drawn == Triple(plan, v.selected, v.trafficRev) && routeList.childCount > 0) return
-        drawn = Triple(plan, v.selected, v.trafficRev)
+        renderWalks()
+        val key = listOf(plan, v.selected, v.trafficRev, v.summaryRev)
+        if (drawn == key && routeList.childCount > 0) return
+        drawn = key
         renderTraffic(chosenReports, now)
         routeList.removeAllViews()
         for (i in 0 until v.summary.length()) {
@@ -626,6 +658,9 @@ class MainActivity : Activity() {
             val viaArray = route.getJSONArray("via")
             val via = if (viaArray.length() > 0) "via " + (0 until min(2, viaArray.length())).joinToString(" and ") { viaArray.getString(it) } else null
             val reasons = route.getJSONArray("reasons").let { r -> (0 until r.length()).map { r.getString(it) } }
+            val gaps = route.getJSONArray("gaps")
+            val missed = missedWay(gaps.getDouble(0), gaps.getDouble(1))
+            val walks = route.optString("walks").takeIf { it.isNotEmpty() }
             val flags = listOfNotNull(
                 if (route.optBoolean("toll")) "Tolls" else null,
                 if (route.optBoolean("motorway")) "Motorway" else null,
@@ -634,7 +669,7 @@ class MainActivity : Activity() {
             val reports = judged?.routes?.getOrNull(i) ?: emptyList()
             val tag = judged?.let { reportTag(reports, it.cover.getOrNull(i), now) }
             // The traffic tag is always last, in the card and in what it says.
-            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via, tag)).joinToString(", ")
+            val spoken = (listOf(time, length) + reasons.map { it.lowercase(Locale.UK) } + flags.map { it.lowercase(Locale.UK) } + listOfNotNull(slower, via, walks, missed?.lowercase(Locale.UK), tag)).joinToString(", ")
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 isClickable = true
@@ -651,6 +686,8 @@ class MainActivity : Activity() {
                 body.addView(top)
                 slower?.let { body.addView(label(it, 14f, colour = "muted")) }
                 via?.let { body.addView(label(it, 14f, colour = "muted")) }
+                walks?.let { body.addView(label(it, 14f, colour = "muted")) }
+                missed?.let { body.addView(label(it, 14f, colour = "muted")) }
                 if (reasons.isNotEmpty() || flags.isNotEmpty()) {
                     val chipsRow = HorizontalChips(context)
                     val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -695,6 +732,33 @@ class MainActivity : Activity() {
     }
 
     private val modeNames = mapOf("drive" to "Car", "cycle" to "Bike", "walk" to "On foot")
+
+    /** The Walking section: offered for the chosen route while a gap is unchecked, then its walks. */
+    private fun renderWalks() {
+        val route = v.summary.optJSONObject(v.selected)
+        val first = route?.optBoolean("checkFirstWalk") == true
+        val last = route?.optBoolean("checkWalk") == true
+        val walks = route?.optString("walks")?.takeIf { it.isNotEmpty() }
+        walksBox.visibility = if (v.plan != null && (first || last || walks != null)) View.VISIBLE else View.GONE
+        firstWalkButton.visibility = if (first) View.VISIBLE else View.GONE
+        walkButton.visibility = if (last) View.VISIBLE else View.GONE
+        firstWalkButton.isEnabled = !v.checkingWalk
+        walkButton.isEnabled = !v.checkingWalk
+        val access = if (v.mode == "cycle") "Check cycle parking and access." else "Check parking and access."
+        walksNote.update(if (walks != null) "$walks. $access" else "Optional. A walking route across the gap, asked for separately.")
+    }
+
+    /** Check a walk for the chosen route; asked about every time, as it sends two points. */
+    private fun checkWalk(stage: NavCore.Stage) {
+        if (v.checkingWalk) return
+        val route = v.summary.optJSONObject(v.selected) ?: return
+        val first = stage == NavCore.Stage.FIRST_WALK
+        val gap = route.getJSONArray("gaps").getInt(if (first) 0 else 1)
+        ask(stage.key, gap.toString()) {
+            v.checkWalk(stage)
+            render()
+        }
+    }
 
     /** The Traffic section: its button and note, and the chosen route's reports. A saved route says its reports are not kept. */
     private fun renderTraffic(reports: List<JSONObject>, now: Long) {
@@ -745,6 +809,8 @@ class MainActivity : Activity() {
         routeList.removeAllViews()
         val time = duration(info.getDouble("minutes"))
         val length = distance(info.getDouble("metres"))
+        val walks = info.optString("walks").takeIf { it.isNotEmpty() }
+        walksBox.visibility = View.GONE
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -753,10 +819,11 @@ class MainActivity : Activity() {
             top.addView(label(time, 24f, bold = true), LinearLayout.LayoutParams(if (bigText) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, if (bigText) 0f else 1f))
             top.addView(label(length, 16f, colour = "muted"))
             addView(top)
+            walks?.let { addView(label(it, 14f, colour = "muted")) }
             addView(label("Saved on this device", 14f, colour = "muted"))
             // One node, reading as the card does.
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = "$time, $length, saved on this device"
+            contentDescription = listOfNotNull(time, length, walks, "saved on this device").joinToString(", ")
             for (k in 0 until childCount) getChildAt(k).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         routeList.addView(card, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
@@ -836,6 +903,22 @@ class MainActivity : Activity() {
                 addView(turnText)
             }, LinearLayout.LayoutParams(if (bigText && !sideBySide) MATCH else 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
+        // Lanes ahead: when and which lanes, then the diagram; stacked when it would squeeze the words.
+        lanesWhen = label("", s.then, colour = "guide_muted")
+        lanesChoice = label("", s.then, colour = "guide_ink").apply { setTypeface(typeface, Typeface.BOLD) }
+        lanesRow = LaneRowView(this)
+        lanesBox = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, 0)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(lanesWhen)
+                addView(lanesChoice)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(16) })
+            addView(lanesRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            visibility = View.GONE
+        }
+        lanesRule = View(this).apply { setBackgroundColor(col("guide_divider")); visibility = View.GONE }
         thenRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -848,6 +931,8 @@ class MainActivity : Activity() {
             val side = dp(if (widthDp >= 600) 24 else 20)
             setPadding(side, dp(if (landscape && shortHeight) 12 else 20), side, dp(20))
             addView(headRow)
+            addView(lanesRule, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(16) })
+            addView(lanesBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(View(context).apply { setBackgroundColor(col("guide_divider")) }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(16) })
             addView(thenRow)
         }
@@ -902,6 +987,11 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener { reroute() }
         }
+        nextButton = styled(Button(this), "guide_action", null, "guide_on_action", 56).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            visibility = View.GONE
+            setOnClickListener { nextStage() }
+        }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -914,9 +1004,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(side, dp(12), side, if (bigText) 0 else dp(16))
             // Portrait puts the new-route button above the trip; side by side, below it.
-            if (!bigText && !sideBySide) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { bottomMargin = dp(12) })
+            if (!bigText && !sideBySide) {
+                addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { bottomMargin = dp(12) })
+                addView(nextButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { bottomMargin = dp(12) })
+            }
             addView(tripBox)
-            if (!bigText && sideBySide) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(12) })
+            if (!bigText && sideBySide) {
+                addView(rerouteButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(12) })
+                addView(nextButton, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(12) })
+            }
             if (!bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         val pinnedControls = LinearLayout(this).apply {
@@ -924,6 +1020,7 @@ class MainActivity : Activity() {
             setBackgroundColor(col("guide_canvas"))
             setPadding(side, dp(8), side, dp(16))
             if (bigText) addView(rerouteButton, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            if (bigText) addView(nextButton, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
             if (bigText) addView(controls, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val mapBox = FrameLayout(this).apply {
@@ -1012,7 +1109,9 @@ class MainActivity : Activity() {
         turnDistance.visibility = if (g.distance.isEmpty()) View.GONE else View.VISIBLE
         turnText.update(g.turn)
         val following = glyphFor(g.thenType)
-        val showThen = g.then.isNotEmpty() && !g.away && !v.arrived
+        // Arrived, or at the end of a stage with another to follow.
+        val ended = v.arrived || v.nextStage != null
+        val showThen = g.then.isNotEmpty() && !g.away && !ended
         thenRow.visibility = if (showThen) View.VISIBLE else View.GONE
         if (showThen) {
             thenGlyph.show(following, "guide_arrow")
@@ -1022,19 +1121,37 @@ class MainActivity : Activity() {
             if (g.thenAfter.isNotEmpty()) words.append(g.thenAfter)
             if (then.text.toString() != words.toString()) then.text = words
         }
+        val cue = g.lanes?.takeIf { !g.away && !ended }
+        lanesBox.visibility = if (cue != null) View.VISIBLE else View.GONE
+        lanesRule.visibility = lanesBox.visibility
+        if (cue != null) {
+            // At the turn itself the turn's own distance says when; "In N m" would repeat it.
+            lanesWhen.update(if (cue.atTurn) "" else "In " + distance(cue.until))
+            lanesWhen.visibility = if (cue.atTurn) View.GONE else View.VISIBLE
+            lanesChoice.update(cue.choice)
+            lanesRow.show(cue.lanes, cue.described)
+            // Beside the words up to four lanes; more, or large text, go underneath at full width.
+            val stacked = bigText || cue.lanes.size > 4
+            if (stacked != (lanesBox.orientation == LinearLayout.VERTICAL)) {
+                lanesBox.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                lanesBox.getChildAt(0).layoutParams = if (stacked) LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(16) }
+                lanesRow.layoutParams = LinearLayout.LayoutParams(if (stacked) MATCH else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (stacked) topMargin = dp(8) }
+            }
+        }
         caution.visibility = if (g.away) View.VISIBLE else View.GONE
         // Banner: waiting, uncertain or a message, on guide.panel; an interim off-route line.
         val banner = g.status
         guideStatus.update(banner)
         guideStatus.visibility = if (banner.isEmpty()) View.GONE else View.VISIBLE
         val arrived = v.arrived
-        eta.visibility = if (arrived) View.GONE else View.VISIBLE
-        remaining.visibility = if (arrived) View.GONE else View.VISIBLE
-        arrival.visibility = if (arrived) View.VISIBLE else View.GONE
+        eta.visibility = if (ended) View.GONE else View.VISIBLE
+        remaining.visibility = if (ended) View.GONE else View.VISIBLE
+        arrival.visibility = if (ended) View.VISIBLE else View.GONE
         arrival.update(g.arrival)
         val muted = g.uncertain || g.away
-        val time = g.eta.removePrefix("Arrive about ")
-        val line = SpannableStringBuilder("Arrive about ").apply {
+        val time = g.eta.removePrefix(g.etaLabel)
+        val line = SpannableStringBuilder(g.etaLabel).apply {
             setSpan(RelativeSizeSpan(s.then / s.instruction), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             setSpan(ForegroundColorSpan(col("guide_subtle")), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             append(time)
@@ -1048,6 +1165,9 @@ class MainActivity : Activity() {
         rerouteButton.visibility = if (g.away && v.following) View.VISIBLE else View.GONE
         rerouteButton.isEnabled = !v.rerouting
         rerouteButton.update(if (v.rerouting) "Finding a new route…" else "New route from here")
+        val next = v.info?.optString("next")?.takeIf { v.nextStage != null && it.isNotEmpty() }
+        nextButton.visibility = if (next != null) View.VISIBLE else View.GONE
+        if (next != null) nextButton.update(next)
         quiet = true
         voiceSwitch.isChecked = v.voiceState == "on"
         quiet = false
@@ -1115,6 +1235,8 @@ class MainActivity : Activity() {
             "Finding routes sends your start and destination to ${Service.host}. If you set the start with Use my location, that start is your position.",
             "A new route from where you are sends your current position and the destination.",
             "Checking traffic downloads two shared files and sends nothing about your routes.",
+            "Searching the full place lists downloads two shared files and sends nothing about your search. They are kept in memory only while the app runs.",
+            "Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.",
             "Every request shows ${Service.host} your IP address.",
             "While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.",
             "A route you save stays on this device until you delete it. The app leaves it out of device backups.",
@@ -1123,6 +1245,7 @@ class MainActivity : Activity() {
         for (line in listOf(
             "Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).",
             "Town names and postcodes from GeoNames, CC BY 4.0.",
+            "Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.",
             "Contains Royal Mail data © Royal Mail copyright and database right 2022.",
             "Land outline from Natural Earth (public domain).",
             "Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.",
@@ -1267,12 +1390,13 @@ class MainActivity : Activity() {
             ) + (if (needsPermission()) listOf("Permission" to "Your device asks for permission next.") else emptyList()),
             "Start guidance",
         )
+        // [arg] is "staged" when the journey has walks, so a new route runs to this part's end.
         "reroute" -> Disclosure(
             "New route from here",
             "A new route is calculated on the server.",
             listOf(
                 "Sent to" to Service.host,
-                "What is sent" to "Your current position and the destination.",
+                "What is sent" to if (arg == "staged") "Your current position and where this part of the journey ends." else "Your current position and the destination.",
                 "The server sees" to "Your IP address and where you are now.",
             ),
             "Find new route",
@@ -1288,6 +1412,33 @@ class MainActivity : Activity() {
             ),
             "Check reports",
         )
+        "lists" -> Disclosure(
+            "Download the full place lists",
+            "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
+            listOf(
+                "Sent to" to Service.host,
+                "What is sent" to "Nothing about your search. Two shared files, the same for everyone, 16 MB in all.",
+                "The server sees" to "Your IP address.",
+                "On this device" to "The lists are kept in memory while the app runs, and never saved.",
+            ),
+            "Download",
+        )
+        // [arg] is the straight-line gap in metres.
+        "firstWalk", "walk" -> {
+            val first = kind == "firstWalk"
+            Disclosure(
+                if (first) "Check the first walk" else "Check the final walk",
+                if (first) "The road route starts about ${distance(arg!!.toDouble())} from your start, in a straight line."
+                else "The road route ends about ${distance(arg!!.toDouble())} from the destination, in a straight line.",
+                listOf(
+                    "Sent to" to Service.host,
+                    "What is sent" to if (first) "Your start and where the road route begins, nothing else." else "Where the road route ends and your destination, nothing else.",
+                    "The server sees" to "Your IP address and these two points.",
+                    "Then" to "A walk that reaches both points is added to this route. Check parking and access.",
+                ),
+                "Check walk",
+            )
+        }
         // [arg] is the name of the route already saved, when there is one.
         "save" -> Disclosure(
             "Save for offline use",
@@ -1339,7 +1490,7 @@ class MainActivity : Activity() {
     /** Off route, ask for a new route from the last position; never sent unasked. */
     private fun reroute() {
         if (v.rerouteRequest() == null) return
-        ask("reroute") {
+        ask("reroute", if ((v.info?.optJSONArray("stages")?.length() ?: 1) > 1) "staged" else null) {
             // The position may have moved, or aged, while the question was open.
             val req = v.rerouteRequest() ?: return@ask run {
                 if (v.following && v.guide.away) { v.guide.status = "Waiting for a fresh position."; renderGuide() }
@@ -1350,10 +1501,12 @@ class MainActivity : Activity() {
 
     private fun refused(kind: String) {
         when (kind) {
-            "postcode" -> v.planStatus = "Postcode not looked up. Try a town or coordinates."
+            "postcode" -> v.planStatus = "Postcode not looked up. Try a place, a street or coordinates."
             "route" -> v.planStatus = "No request sent. Routes need a connection to ${Service.host}."
             "follow" -> v.routesStatus = "Location not used. You can still read the directions below."
+            "firstWalk", "walk" -> v.routesStatus = "No request sent."
             "traffic" -> v.noteTraffic("Not checked. Routes are compared without reports.")
+            "lists" -> v.planStatus = "Full lists not downloaded. The built-in lists stay in use."
         }
         render()
     }
@@ -1394,10 +1547,17 @@ class MainActivity : Activity() {
             }
             "follow" -> {
                 val journey = v.journey ?: return
+                // Next at a stage end opens that stage; Start opens the first.
+                val stage = v.nextStage
+                val problem = when {
+                    !granted -> "Precise location was not allowed."
+                    !available -> "Location is switched off."
+                    else -> null
+                }
                 when {
-                    !granted -> v.routesStatus = "Precise location was not allowed. You can still read the directions below."
-                    !available -> v.routesStatus = "Location is switched off. You can still read the directions below."
-                    else -> v.startGuidance(journey)?.let { v.routesStatus = it }
+                    problem != null && stage != null -> v.guide.status = "$problem Allow it to start the next part."
+                    problem != null -> v.routesStatus = "$problem You can still read the directions below."
+                    else -> v.startGuidance(journey, stage = stage)?.let { v.routesStatus = it }
                 }
             }
         }
@@ -1479,6 +1639,186 @@ class MainActivity : Activity() {
         savedBox.addView(card)
     }
 
+    // ---------- Choosing on the map ----------
+    private var picker: android.app.Dialog? = null
+    private var pickerMap: PickerMapView? = null
+    private var pickerWhich = "to"
+    private var pickerTowns: List<TownLabel> = emptyList()
+
+    /** Open the map picker for [which]. The town names are read off the main thread first. */
+    private fun pickOnMap(which: String) {
+        val app = applicationContext
+        Visit.lookup.execute {
+            val towns = runCatching { TownLabels.read(app) }.getOrDefault(emptyList())
+            v.main.post { v.screen?.showPicker(which, towns) }
+        }
+    }
+
+    /**
+     * The map picker: the bundled outline and town names, drawn on the device, so
+     * moving it sends nothing. [centre] and [across] set the first view (the gallery
+     * uses them); [scale] keeps the zoom when the screen turns.
+     */
+    fun showPicker(which: String, towns: List<TownLabel>, centre: DoubleArray? = null, across: Double? = null, scale: Double = 0.0) {
+        val here = (if (which == "to") v.to else v.from) ?: (if (which == "to") v.from else v.to)
+        val map = PickerMapView(this).apply {
+            this.towns = towns
+            val at = centre ?: here?.let { doubleArrayOf(it.lat, it.lon) }
+            if (at != null) {
+                lat = at[0]
+                lon = at[1]
+                startAcross = across ?: 6000.0
+            }
+            k = scale
+            marks = listOfNotNull(v.from?.let { Triple(it.lat, it.lon, "start") }, v.to?.let { Triple(it.lat, it.lon, "end") })
+        }
+        val readout = live(label("", 14f, colour = "muted"))
+        val zoom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            for ((sign, name, factor) in listOf(Triple("+", "Zoom in", 2.0), Triple("\u2212", "Zoom out", 0.5))) {
+                addView(styled(Button(context).also { it.text = sign }, "canvas", "outline", "ink", 48).apply {
+                    contentDescription = name
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                    setPadding(0, 0, 0, 0)
+                    minWidth = dp(48)
+                    minimumWidth = dp(48)
+                    background = withFocus(this@MainActivity, shape(this@MainActivity, "canvas", "outline", radiusDp = 12), radiusDp = 12)
+                    setOnClickListener { map.zoom(factor) }
+                }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(8) })
+            }
+        }
+        val frame = FrameLayout(this).apply {
+            background = shape(this@MainActivity, "surface", radiusDp = 12)
+            clipToOutline = true
+            addView(map, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(zoom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
+        }
+        lateinit var sheet: android.app.Dialog
+        val use = primary("Use this point") {
+            sheet.dismiss()
+            usePoint(which, map.lat, map.lon)
+        }
+        val cancel = secondary("Cancel") { sheet.dismiss() }
+        val settle = Runnable {
+            val near = nearWords(map.near)
+            val text = String.format(Locale.ROOT, "%.5f, %.5f", map.lat, map.lon) + (if (near.isEmpty()) "" else ". $near") +
+                if (map.ready()) "" else ". Zoom in to place the pin. The view is ${map.acrossText()} across."
+            readout.update(text)
+        }
+        map.onMove = {
+            use.isEnabled = map.ready()
+            use.alpha = if (map.ready()) 1f else 0.55f
+            // Spoken once the map settles, not on every frame of a drag.
+            map.removeCallbacks(settle)
+            map.postDelayed(settle, 250)
+        }
+        val title = label(if (which == "to") "Choose the destination" else "Choose the start", 22f, bold = true).apply { isAccessibilityHeading = true }
+        val lede = label("Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.", 16f).apply { setPadding(0, dp(4), 0, dp(12)) }
+        readout.setPadding(0, dp(8), 0, dp(8))
+        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val content = LinearLayout(this).apply {
+            setBackgroundColor(col("canvas"))
+            if (wide) {
+                // The map beside the words and buttons, so a turned phone keeps a usable map.
+                // The words scroll; the buttons under them stay in view.
+                orientation = LinearLayout.HORIZONTAL
+                addView(frame, LinearLayout.LayoutParams(0, MATCH, 1f))
+                val words = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title)
+                    addView(readout)
+                    addView(lede.apply { setPadding(0, dp(8), 0, dp(8)) })
+                }
+                val side = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), 0, 0, 0)
+                    addView(ScrollView(context).apply { addView(words) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(use, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                    addView(cancel, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+                }
+                addView(side, LinearLayout.LayoutParams(dp(300).coerceAtMost(resources.displayMetrics.widthPixels * 2 / 5), MATCH))
+            } else {
+                orientation = LinearLayout.VERTICAL
+                // The map takes what the words leave, but never less than half the page:
+                // with large text the page scrolls instead of squeezing the map. The buttons
+                // stay in view under it.
+                frame.minimumHeight = resources.displayMetrics.heightPixels / 2
+                val column = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title)
+                    addView(lede)
+                    addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                    addView(readout)
+                }
+                addView(ScrollView(context).apply {
+                    isFillViewport = true
+                    addView(column, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(cancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
+                    addView(use, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                })
+            }
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setOnApplyWindowInsetsListener { view, given ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = given.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    view.setPadding(dp(16) + bars.left, dp(16) + bars.top, dp(16) + bars.right, dp(16) + bars.bottom)
+                }
+                given
+            }
+        }
+        sheet = android.app.Dialog(this, packageManager.getActivityInfo(componentName, 0).themeResource).apply {
+            setContentView(content)
+            window?.setLayout(MATCH, MATCH)
+            if (Build.VERSION.SDK_INT >= 30) window?.setDecorFitsSystemWindows(false)
+            setOnDismissListener {
+                if (picker === this) {
+                    picker = null
+                    pickerMap = null
+                }
+            }
+        }
+        picker?.let { old ->
+            picker = null
+            old.dismiss()
+        }
+        picker = sheet
+        pickerMap = map
+        pickerWhich = which
+        pickerTowns = towns
+        sheet.show()
+        map.requestFocus()
+    }
+
+    /** Lay the open picker out again for a turned screen, keeping its view. */
+    private fun turnPicker() {
+        val map = pickerMap ?: return
+        showPicker(pickerWhich, pickerTowns, doubleArrayOf(map.lat, map.lon), scale = map.k)
+    }
+
+    /** Name the chosen point as typed coordinates are named, by the core, then use it. */
+    private fun usePoint(which: String, lat: Double, lon: Double) {
+        val assets = assets
+        val query = JSONObject().put("text", String.format(Locale.ROOT, "%.5f, %.5f", lat, lon)).toString()
+        Visit.lookup.execute {
+            val hit = runCatching {
+                val hits = parsed(directory(assets).search(query)) as JSONArray
+                (0 until hits.length()).map { hits.getJSONObject(it) }.firstOrNull { it.optString("kind") == "coordinates" }
+            }.getOrNull()
+            v.main.post {
+                if (hit == null) {
+                    v.planStatus = "That point could not be used. Try typing coordinates."
+                    v.screen?.render()
+                    return@post
+                }
+                v.planStatus = (if (which == "to") "Destination" else "Start") + " set to the point on the map."
+                v.screen?.choose(which, Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon")))
+            }
+        }
+    }
+
     // ---------- Search ----------
     private fun results(which: String) = if (which == "to") toResults else fromResults
 
@@ -1501,8 +1841,11 @@ class MainActivity : Activity() {
             return
         }
         val assets = assets
+        // The other end, once chosen, ranks nearby matches first. It stays here.
+        val query = JSONObject().put("text", q)
+        (if (which == "to") v.from else v.to)?.let { query.put("near", JSONObject().put("lat", it.lat).put("lon", it.lon)) }
         Visit.lookup.execute {
-            val outcome = runCatching { directory(assets).search(q) }
+            val outcome = runCatching { directory(assets).search(query.toString()) }
             v.main.post { v.screen?.showMatches(which, q, outcome) }
         }
     }
@@ -1512,22 +1855,97 @@ class MainActivity : Activity() {
         if (input.text.toString().trim() != q || (if (which == "to") v.to else v.from) != null) return
         val list = results(which)
         list.removeAllViews()
-        outcome.onFailure { status.update(it.message ?: "The town list could not be loaded.") }
+        outcome.onFailure { status.update(it.message ?: "The place lists could not be loaded.") }
         outcome.onSuccess { text ->
             val hits = parsed(text) as JSONArray
-            if (hits.length() == 0) list.addView(label("No town matches. Try a postcode or coordinates.", 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) })
+            val ready = v.fullLists == "ready"
+            if (hits.length() == 0) list.addView(muted((if (ready) "Not in the full lists." else "Not in the built-in lists.") + " Try a town, a postcode or coordinates."))
+            var local = false
+            var coordinates = false
             for (i in 0 until hits.length()) {
                 val hit = hits.getJSONObject(i)
-                val place = Place(hit.getString("name"), hit.getDouble("lat"), hit.getDouble("lon"))
-                list.addView(matchRow(place.name, hit.optString("hint", "")) { choose(which, place) })
+                val name = hit.getString("name")
+                local = local || hit.optString("kind") == "place" || hit.optString("kind") == "street"
+                coordinates = coordinates || hit.optString("kind") == "coordinates"
+                // A landmark with one main entrance routes there, and says so.
+                val place = Place(hit.optString("label", name), hit.getDouble("lat"), hit.getDouble("lon"))
+                list.addView(matchRow(name, keepUnits(hit.optString("hint", ""))) { choose(which, place) })
+            }
+            if (local) list.addView(muted("Places © OpenStreetMap contributors"))
+            // Coordinates need no list, so the offer stays away from them.
+            if (!coordinates) when (v.fullLists) {
+                "loading" -> list.addView(muted("Downloading the full lists…"))
+                "ready" -> Unit
+                else -> {
+                    val failed = v.fullLists == "failed"
+                    list.addView(matchRow(
+                        if (failed) "Try the full lists again" else "Search the full lists",
+                        if (failed) "The download failed. ${v.fullListsError}" else "The planner's full street and place lists. Downloads 16\u00a0MB, after asking.",
+                        accent = true,
+                    ) { searchFullLists() })
+                }
             }
         }
     }
 
-    /** The town directory shipped with the app, indexed on first use. */
-    private fun directory(assets: android.content.res.AssetManager): NavCore.Towns = synchronized(Visit) {
-        v.towns ?: NavCore.towns(String(gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "The town list is too large") }), Charsets.UTF_8))
-            .also { v.towns = it }
+    /** Download the planner's full lists after consent, then search them on the device. */
+    private fun searchFullLists() = ask("lists") {
+        if (v.fullLists == "loading" || v.fullLists == "ready") return@ask
+        v.fullLists = "loading"
+        v.fullListsError = ""
+        v.planStatus = "Downloading the full lists…"
+        render()
+        showListState()
+        val assets = assets
+        // Its own thread, so a route request never waits behind 16 MB.
+        Thread({
+            val files = runCatching {
+                gunzip(Service.request("map/venues.json.gz", limit = 24 shl 20, timeout = 120_000), 48 shl 20) to
+                    gunzip(Service.request("map/streets.bin.gz", limit = 24 shl 20, timeout = 120_000), 48 shl 20)
+            }
+            // Swapped where searches run, so no search meets a released list.
+            Visit.lookup.execute {
+                val outcome = files.mapCatching { (venues, streets) -> fullDirectory(assets, venues, streets) }
+                v.main.post {
+                    outcome.onSuccess {
+                        v.fullLists = "ready"
+                        v.planStatus = "The full lists are ready. Searches stay on this device."
+                    }
+                    outcome.onFailure {
+                        v.fullLists = "failed"
+                        v.fullListsError = reason(it)
+                        v.planStatus = "The full lists could not be downloaded. ${reason(it)}"
+                    }
+                    v.screen?.let { it.render(); it.showListState() }
+                }
+            }
+        }, "full-lists").start()
+    }
+
+    /** Search both fields again, so each shows the lists' state; a chosen match stays. */
+    private fun showListState() {
+        for (which in listOf("to", "from")) search(which)
+    }
+
+    /** The full lists with the bundled towns. The bundled lists are released first, so only one set is held. */
+    private fun fullDirectory(assets: android.content.res.AssetManager, venues: ByteArray, streets: ByteArray) = synchronized(Visit) {
+        val towns = gunzip(assets.open("cities.json.gz").use { bounded(it, 8 shl 20, "A place list is too large") }, 16 shl 20)
+        v.places?.close()
+        v.places = null
+        NavCore.directory(towns, venues, streets, true).also { v.places = it }
+    }
+
+    private fun muted(text: String) = label(text, 14f, colour = "muted").apply { setPadding(dp(4), dp(12), 0, dp(12)) }
+
+    /** Keep a distance with its unit when a hint wraps: "15 m", "1.8 km". */
+    private fun keepUnits(text: String) = text.replace(Regex("(\\d) (k?m)\\b"), "$1\u00a0$2")
+
+    /** The town, landmark and town-centre street lists shipped with the app, indexed on first use. */
+    private fun directory(assets: android.content.res.AssetManager): NavCore.Directory = synchronized(Visit) {
+        v.places ?: run {
+            fun read(name: String) = gunzip(assets.open(name).use { bounded(it, 8 shl 20, "A place list is too large") }, 16 shl 20)
+            NavCore.directory(read("cities.json.gz"), read("landmarks.json.gz"), read("centres.bin.gz"))
+        }.also { v.places = it }
     }
 
     private fun lookUpPostcode(which: String, area: String, q: String) = ask("postcode", area) {
@@ -1581,6 +1999,12 @@ class MainActivity : Activity() {
         ask("follow") { withLocation("follow") }
     }
 
+    /** Open the next stage. Location starts again only on this tap, and Android may ask for it again. */
+    private fun nextStage() {
+        if (v.nextStage == null || v.journey == null) return
+        withLocation("follow")
+    }
+
     private fun stop() {
         val arrived = v.arrived
         v.stopGuidance()
@@ -1605,6 +2029,6 @@ class MainActivity : Activity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         /** Disclosures asked about every time, whose answer is never kept. */
-        val EVERY_TIME = setOf("reroute", "save")
+        val EVERY_TIME = setOf("reroute", "save", "firstWalk", "walk")
     }
 }

@@ -30,16 +30,18 @@
             <h1 id="plan-title">Where to?</h1>
             <div class="field">
               <label for="to" class="sr-only">Destination</label>
-              <input id="to" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="to-results" aria-describedby="to-error" />
+              <input id="to" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="to-results" aria-describedby="to-error" />
               <p id="to-error" class="error" hidden></p>
               <ul id="to-results" class="results" aria-label="Destination matches"></ul>
+              <button type="button" class="pick" data-field="to">Choose on the map</button>
             </div>
             <div class="field">
               <label for="from">From</label>
-              <input id="from" type="search" inputmode="search" placeholder="Town, postcode or coordinates" aria-controls="from-results" aria-describedby="from-error" />
+              <input id="from" type="search" inputmode="search" placeholder="Place, street or postcode" aria-controls="from-results" aria-describedby="from-error" />
               <p id="from-error" class="error" hidden></p>
               <ul id="from-results" class="results" aria-label="Start matches"></ul>
               <button id="here" type="button" class="secondary">Use my location</button>
+              <button type="button" class="pick" data-field="from">Choose on the map</button>
             </div>
           </div>
           <div class="plan-b">
@@ -66,7 +68,7 @@
                 <button id="forget-saved" type="button" class="text danger">Delete</button>
               </div>
             </div>
-            <p class="privacy-line">Postcodes, routes and traffic reports are requested from <span class="host"></span> only after you agree, and each request shows <span class="host"></span> your IP address. No account, ads, analytics or tracking.</p>
+            <p class="privacy-line">Postcodes, routes, traffic reports and the full place lists are requested from <span class="host"></span> only after you agree, and each request shows <span class="host"></span> your IP address. No account, ads, analytics or tracking.</p>
             <details class="about">
               <summary>Privacy and data</summary>
               <h3>What this app never does</h3>
@@ -78,6 +80,8 @@
                 <li>Finding routes sends your start and destination to <span class="host"></span>. If you set the start with Use my location, that start is your position.</li>
                 <li>A new route from where you are sends your current position and the destination.</li>
                 <li>Checking traffic downloads two shared files and sends nothing about your routes.</li>
+                <li>Searching the full place lists downloads two shared files and sends nothing about your search. They are kept only until you close this page.</li>
+                <li>Choosing a point on the map sends nothing: the map is drawn on this device from the outline and town names it ships with.</li>
                 <li>Every request shows <span class="host"></span> your IP address.</li>
                 <li>While you follow a route, this app does not send your position, unless you ask for a new route from where you are. Location stops when you arrive or press Stop.</li>
                 <li>A route you save stays on this device until you delete it. This app keeps its own files so it opens without a connection.</li>
@@ -86,6 +90,7 @@
               <ul>
                 <li>Road routes are calculated by Valhalla from © OpenStreetMap contributors data, under the Open Database Licence 1.0 (openstreetmap.org/copyright).</li>
                 <li>Town names and postcodes from GeoNames, CC BY 4.0.</li>
+                <li>Street and place names © OpenStreetMap contributors, under the Open Database Licence 1.0, from Geofabrik's Great Britain and Ireland (including Northern Ireland) extracts dated 12 December 2026. The built-in lists are subsets of the planner's street and place databases.</li>
                 <li>Contains Royal Mail data © Royal Mail copyright and database right 2022.</li>
                 <li>Land outline from Natural Earth (public domain).</li>
                 <li>Welsh traffic reports: Traffic Wales © Crown copyright, Open Government Licence v3.0. Scottish road works: contains Scottish Road Works Register data, Open Government Licence v3.0.</li>
@@ -103,6 +108,12 @@
           <p id="routes-from" class="supporting"></p>
           <p id="routes-status" class="status" role="status" aria-live="polite"></p>
           <ol id="route-list" class="route-list"></ol>
+          <section id="walks-section" class="walks" aria-labelledby="walks-title" hidden>
+            <h3 id="walks-title">Walking</h3>
+            <p id="walks-note" class="hint"></p>
+            <button id="check-first-walk" type="button" class="text" hidden>Check the first walk</button>
+            <button id="check-walk" type="button" class="text" hidden>Check the final walk</button>
+          </section>
           <section id="traffic-section" class="traffic" aria-labelledby="traffic-title">
             <h3 id="traffic-title">Traffic</h3>
             <button id="check-traffic" type="button" class="text">Check traffic reports</button>
@@ -130,6 +141,10 @@
               <p id="turn-text" class="turn-text"></p>
             </div>
           </div>
+          <div id="lanes" class="lanes" hidden>
+            <p class="lanes-text"><span id="lanes-when" class="lanes-when"></span> <b id="lanes-choice" class="lanes-choice"></b></p>
+            <span id="lanes-row" class="lane-row" role="img"></span>
+          </div>
           <p id="then" class="then"></p>
         </div>
         <div id="guide-map" class="guide-map">
@@ -139,6 +154,7 @@
           <p class="trip"><span id="eta"></span> <span id="left"></span></p>
           <p id="arrival" class="trip arrival" hidden></p>
           <button id="reroute" type="button" class="action" hidden>New route from here</button>
+          <button id="next-stage" type="button" class="action" hidden></button>
           <div class="controls">
             <button id="voice" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span><span>Voice</span></button>
             <button id="stop" type="button" class="stop">Stop</button>
@@ -156,6 +172,25 @@
           <div class="row actions">
             <button value="no" class="secondary">Not now</button>
             <button id="consent-yes" value="yes" class="primary">Continue</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="picker" class="picker" aria-labelledby="picker-title" aria-describedby="picker-lede">
+        <form method="dialog">
+          <h2 id="picker-title">Choose on the map</h2>
+          <p id="picker-lede" class="lede">Move the map until the pin is on the place. The map is drawn on this device, so moving it sends nothing.</p>
+          <div class="picker-map" tabindex="0" role="application" aria-roledescription="map" aria-label="Map" aria-describedby="picker-keys">
+            <svg aria-hidden="true"></svg>
+            <div class="zoom">
+              <button type="button" data-pick="in" aria-label="Zoom in">+</button>
+              <button type="button" data-pick="out" aria-label="Zoom out">−</button>
+            </div>
+          </div>
+          <p id="picker-keys" class="sr-only">Arrow keys move the map; plus and minus zoom. Typing coordinates in the search field is another way to choose a point.</p>
+          <p class="picker-readout hint" aria-live="polite"></p>
+          <div class="row actions">
+            <button value="no" class="secondary">Cancel</button>
+            <button value="use" data-pick="use" class="primary">Use this point</button>
           </div>
         </form>
       </dialog>

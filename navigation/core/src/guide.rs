@@ -4,7 +4,8 @@
 //! beyond the last accepted and pending projections.
 
 use crate::geo::{bearing, compass, distance};
-use crate::json::{field, js_len, js_trim, obj, Value};
+use crate::json::{field, flag, js_len, js_trim, num, obj, text, Value};
+use crate::lanes::{self, Junction};
 use crate::route::{valid_avoid, Mode};
 use forgesworn_map::track::{Track, TrackPosition};
 
@@ -32,6 +33,10 @@ pub struct Journey {
     pub steps: Vec<Step>,
     pub start_gap: Option<u32>,
     pub end_gap: Option<u32>,
+    /// Lane diagrams along a drive, in order along the road shape.
+    pub lanes: Vec<Junction>,
+    /// Roads a drive avoids, asked for again on a new route.
+    pub avoid: Vec<String>,
 }
 
 fn check_turn(step: &Value) -> Result<(), &'static str> {
@@ -100,11 +105,13 @@ impl Journey {
         if field(value, "detours").is_some() {
             return Err("Marked areas are not supported yet");
         }
-        if let Some(avoid) = field(value, "avoid") {
-            if mode != Mode::Drive || !valid_avoid(avoid) {
-                return Err(incomplete);
+        let avoid = match field(value, "avoid") {
+            None => Vec::new(),
+            Some(avoid) if mode == Mode::Drive && valid_avoid(avoid) => {
+                avoid.arr().unwrap_or(&[]).iter().filter_map(|v| v.str().map(str::to_string)).collect()
             }
-        }
+            Some(_) => return Err(incomplete),
+        };
         let start_gap = gap(value, "startGap")?;
         let end_gap = gap(value, "endGap")?;
         let name = field(value, "name").and_then(Value::str).ok_or(incomplete)?;
@@ -122,6 +129,12 @@ impl Journey {
         {
             return Err(incomplete);
         }
+        // Present, even as null, must be a valid set on a drive (docs/guidance.js).
+        let lanes = match value.get("laneGuidance") {
+            None => Vec::new(),
+            Some(raw) if mode == Mode::Drive => lanes::read_saved(raw, raw_path.len()).ok_or("Invalid lane markings")?,
+            Some(_) => return Err("Invalid lane markings"),
+        };
         let path = raw_path
             .iter()
             .map(|p| match p.arr() {
@@ -158,7 +171,7 @@ impl Journey {
                 ferry: field(raw, "ferry").is_some_and(Value::truthy),
             });
         }
-        Ok(Journey { name: name.to_string(), mode, path, steps, start_gap, end_gap })
+        Ok(Journey { name: name.to_string(), mode, path, steps, start_gap, end_gap, lanes, avoid })
     }
 }
 
@@ -262,7 +275,19 @@ pub enum Fix {
         remaining: f64,
         pos: TrackPosition,
         confirmed: Option<TrackPosition>,
+        /// The lane diagram ahead: its order along the route and the metres to it.
+        lane: Option<(usize, f64)>,
     },
+}
+
+/// Where one lane diagram falls on the route. A diagram can fall anywhere
+/// along a long instruction, so it never advances the turn, speech or arrival.
+#[derive(Debug, Clone)]
+pub struct LanePlace {
+    pub step: usize,
+    pub at_turn: bool,
+    pub metres: f64,
+    pub minutes: f64,
 }
 
 /// A local turn index for one journey.
@@ -273,6 +298,7 @@ pub struct Guide {
     times: Vec<f64>,
     final_start: f64,
     arrival_zone: f64,
+    pub lane_places: Vec<LanePlace>,
     accepted: Option<TrackPosition>,
     pending: Option<TrackPosition>,
     reversing: u32,
@@ -291,6 +317,20 @@ impl Guide {
         for i in (0..last).rev() {
             times[i] = times[i + 1] + journey.steps[i].minutes;
         }
+        let mut step = 0;
+        let lane_places = journey
+            .lanes
+            .iter()
+            .map(|junction| {
+                while step < last - 1 && journey.steps[step + 1].index <= junction.index {
+                    step += 1
+                }
+                let metres = track.distance_at(junction.index).unwrap_or(f64::NAN);
+                let span = starts[step + 1] - starts[step];
+                let share = if span != 0. && !span.is_nan() { journey.steps[step].minutes * (metres - starts[step]) / span } else { 0. };
+                LanePlace { step, at_turn: journey.steps[step].index == junction.index, metres, minutes: times[step] - share }
+            })
+            .collect();
         Ok(Guide {
             journey,
             track,
@@ -298,6 +338,7 @@ impl Guide {
             times,
             final_start,
             arrival_zone,
+            lane_places,
             accepted: None,
             pending: None,
             reversing: 0,
@@ -402,6 +443,7 @@ impl Guide {
                     remaining: self.track.length_metres(),
                     pos,
                     confirmed: None,
+                    lane: None,
                 });
             }
         }
@@ -423,7 +465,9 @@ impl Guide {
             && (self.aligned >= 3
                 || self.reversing >= 5
                 || self.accepted.is_some_and(|a| ground - a.offset_metres - pos.offset_metres > tolerance));
-        if (!jump || same_arm) && (delta >= 0. || retracing) {
+        // Only a position accepted now can show the lanes ahead of it.
+        let fresh = (!jump || same_arm) && (delta >= 0. || retracing);
+        if fresh {
             self.accepted = Some(pos);
             self.pending = None;
             self.reversing = 0;
@@ -472,6 +516,7 @@ impl Guide {
         } else {
             hi
         };
+        let lane = if !arrived && !starting && !at_turn && fresh { self.approaching(&pos, accuracy) } else { None };
         Ok(Fix::Following {
             arrived,
             step,
@@ -480,7 +525,31 @@ impl Guide {
             remaining: self.track.length_metres() - progress,
             pos,
             confirmed: Some(accepted),
+            lane,
         })
+    }
+
+    /// The next lane diagram within 400 m, once the turn before it is behind
+    /// and the position is clear of it (`approaching` in docs/guidance.js).
+    fn approaching(&self, pos: &TrackPosition, accuracy: f64) -> Option<(usize, f64)> {
+        if self.lane_places.is_empty() || accuracy > 20. || pos.offset_metres > 15. {
+            return None;
+        }
+        let lo = self.lane_places.partition_point(|l| l.metres <= pos.metres);
+        let lane = self.lane_places.get(lo)?;
+        let until = lane.metres - pos.metres;
+        let margin = 4f64.max(accuracy).max(pos.offset_metres);
+        let before = if lane.at_turn { lane.step - 1 } else { lane.step };
+        // Avoid showing the next diagram across a turn or an ambiguous fix.
+        if until > 400.
+            || until <= margin
+            || pos.metres < self.starts[before]
+            || (before > 0 && pos.metres - self.starts[before] <= margin)
+            || (lo > 0 && pos.metres - self.lane_places[lo - 1].metres <= margin)
+        {
+            return None;
+        }
+        Some((lo, until))
     }
 }
 
@@ -547,7 +616,7 @@ pub fn fix_json(guide: &Guide, fix: &Fix, cue: Cue) -> Value {
             ("prompt", prompt),
             ("deviation", deviation),
         ]),
-        Fix::Following { arrived, step, until, minutes, remaining, pos, confirmed } => {
+        Fix::Following { arrived, step, until, minutes, remaining, pos, confirmed, lane } => {
             let s = &guide.journey.steps[*step];
             let last = *step == guide.journey.steps.len() - 1;
             let next = guide.next_turn(*step);
@@ -581,9 +650,29 @@ pub fn fix_json(guide: &Guide, fix: &Fix, cue: Cue) -> Value {
                 ("offset", Some(Value::Num(pos.offset_metres))),
                 ("progress", confirmed.map(|c| Value::Num(c.metres))),
                 ("prompt", prompt),
+                ("lane", lane.map(|(order, until)| lane_json(guide, order, until))),
             ])
         }
     }
+}
+
+/// The lane diagram ahead, with the planner's fields and the words to show.
+fn lane_json(guide: &Guide, order: usize, until: f64) -> Value {
+    let junction = &guide.journey.lanes[order];
+    let place = &guide.lane_places[order];
+    obj(vec![
+        ("index", num(junction.index as f64)),
+        ("lanes", Some(Value::Arr(junction.lanes.iter().map(lanes::lane_json).collect()))),
+        ("order", num(order as f64)),
+        ("count", num(guide.journey.lanes.len() as f64)),
+        ("step", num(place.step as f64)),
+        ("atTurn", flag(place.at_turn)),
+        ("metres", num(place.metres)),
+        ("minutes", num(place.minutes)),
+        ("until", num(until)),
+        ("choice", text(&lanes::preferred(&junction.lanes))),
+        ("described", text(&lanes::described(&junction.lanes))),
+    ])
 }
 
 /// Feed a fix's state to the cue tracker as the planner does.

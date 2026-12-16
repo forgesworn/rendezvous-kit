@@ -17,6 +17,30 @@ export const paths = {
   offroute: 'M6 26L13 19M19 13L26 6M10 10L22 22',
 }
 
+/** Lane arrows on the planner's 32 x 36 grid (docs/lanes.js), in absolute
+ * commands so the native hosts draw the same shapes. A left arrow is the right
+ * one mirrored; Valhalla gives no side for a U-turn, so it is a plain U. */
+export const laneArrows = {
+  straight: 'M16 32L16 5M10 11L16 5L22 11',
+  right: 'M16 32L16 19Q16 13 22 13L29 13M24 8L29 13L24 18',
+  'slight right': 'M16 32L16 20L28 6M20 6L28 6L28 14',
+  'sharp right': 'M16 32L16 12Q16 6 21 11L29 20M29 13L29 20L22 20',
+  uturn: 'M12 5L12 11C12 16.33 20 16.33 20 11L20 5M16 21L16 32',
+  // A lane with no marked arrow.
+  none: 'M12 18L20 18',
+}
+
+/** One lane's strokes: its arrows, the way to follow drawn last at full
+ * weight and the lane's other arrows thin (not faded, so they keep contrast). */
+export function laneMarks(lane) {
+  const arrows = lane.selected ? [...lane.directions.filter((d) => d !== lane.selected), lane.selected] : lane.directions
+  if (!arrows.length) return [{ shape: 'none', mirror: false, thin: false }]
+  return arrows.map((d) => ({ shape: d.replace('left', 'right'), mirror: d.endsWith('left'), thin: !!lane.selected && d !== lane.selected }))
+}
+
+/** Preferred for the route, also possible, or outside the route. */
+export const laneKind = (lane) => (lane.active ? 'preferred' : lane.selected ? 'possible' : 'other')
+
 const table = new Map()
 const add = (glyph, mirror, ...types) => types.forEach((t) => table.set(t, { glyph, mirror }))
 add('straight', false, 1, 7, 8, 17, 22)

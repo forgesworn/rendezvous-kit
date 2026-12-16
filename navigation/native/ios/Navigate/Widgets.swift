@@ -22,6 +22,8 @@ enum Palette {
     static let onAccent = dynamic(0xFFFFFF, 0x04121F)
     static let accentContainer = dynamic(0xD7ECF4, 0x123A4F)
     static let outline = dynamic(0x5F7790, 0x6F87A0, high: 0x41566B)
+    /// Secondary text where the system's secondary label (about 3.4:1 on white) is too faint: the spec's `muted`.
+    static let muted = dynamic(0x41566B, 0xB6C3D1)
     static let surface = dynamic(0xE9F1F7, 0x13263A)
     static let danger = dynamic(0xB3261E, 0xFF8A80)
     static let guidePanel = dynamic(0x0D1B2A, 0x13263A)
@@ -92,6 +94,89 @@ final class FieldView: UITextField {
 // MARK: - Turn glyph
 
 /// A turn glyph on the 32 grid, scaled to its box. It never mirrors for a right-to-left layout.
+/// The lanes at the junction ahead, left to right in the road's own order whatever the
+/// language: preferred lanes filled in guideArrow, lanes also possible outlined in it, and the
+/// rest outlined faintly with muted arrows. One image to VoiceOver, named by `show`.
+final class LaneRowView: UIView {
+    private var lanes: [Lane] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        semanticContentAttribute = .forceLeftToRight
+        isOpaque = false
+        contentMode = .redraw
+        isAccessibilityElement = true
+        accessibilityTraits = .image
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ lanes: [Lane], described: String) {
+        guard lanes != self.lanes || described != accessibilityLabel else { return }
+        self.lanes = lanes
+        accessibilityLabel = described
+        invalidateIntrinsicContentSize()
+        setNeedsDisplay()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: CGFloat(lanes.count) * 36 + CGFloat(max(0, lanes.count - 1)) * 4, height: 44)
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        let n = CGFloat(lanes.count)
+        guard n > 0 else { return }
+        let gap: CGFloat = 4
+        // Tiles narrow when the row does not fit, and never widen.
+        let w = min(36, (bounds.width - (n - 1) * gap) / n)
+        let h = min(44, bounds.height)
+        // The arrows' 32 x 36 grid in a 28 x 32 box, as on the web.
+        let k = min(w * 28 / 36 / 32, h * 32 / 44 / 36)
+        let colour = { (c: UIColor) in c.resolvedColor(with: self.traitCollection) }
+        for (i, lane) in lanes.enumerated() {
+            let x = CGFloat(i) * (w + gap)
+            var box = CGRect(x: x, y: 0, width: w, height: h)
+            let ink: UIColor
+            switch laneKind(lane) {
+            case "preferred":
+                colour(Palette.guideArrow).setFill()
+                UIBezierPath(roundedRect: box, cornerRadius: 8).fill()
+                ink = colour(Palette.guidePanel)
+            case "possible":
+                box = box.insetBy(dx: 1, dy: 1)
+                let edge = UIBezierPath(roundedRect: box, cornerRadius: 8)
+                edge.lineWidth = 2
+                colour(Palette.guideArrow).setStroke()
+                edge.stroke()
+                ink = colour(Palette.guideInk)
+            default:
+                box = box.insetBy(dx: 0.5, dy: 0.5)
+                let edge = UIBezierPath(roundedRect: box, cornerRadius: 8)
+                edge.lineWidth = 1
+                colour(Palette.guideDivider).setStroke()
+                edge.stroke()
+                ink = colour(Palette.guideMuted)
+            }
+            ink.setStroke()
+            for mark in laneMarks(lane) {
+                guard let d = laneArrows[mark.shape] else { continue }
+                let path = TurnView.path(d)
+                if mark.mirror { path.apply(CGAffineTransform(translationX: 32, y: 0).scaledBy(x: -1, y: 1)) }
+                path.apply(CGAffineTransform(translationX: x + (w - 32 * k) / 2, y: (h - 36 * k) / 2).scaledBy(x: k, y: k))
+                path.lineWidth = (mark.thin ? 1.6 : 3.2) * k
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.stroke()
+            }
+        }
+    }
+}
+
 final class TurnView: UIView {
     private let shapeLayer = CAShapeLayer()
     private let count = UILabel()
@@ -126,7 +211,8 @@ final class TurnView: UIView {
         setNeedsLayout()
     }
 
-    private static func path(_ d: String) -> UIBezierPath {
+    /// An absolute M, L, Q and C path, as the glyph tables write them.
+    static func path(_ d: String) -> UIBezierPath {
         let path = UIBezierPath()
         var tokens: [String] = []
         var number = ""

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { loadCore } from '../web/core.js'
-import { bayDrives, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
+import { bayLanes, bayWalks, bulletin, castle, scottishWorks, senedd } from './fixtures.mjs'
 
 const rounds = Number(process.argv[2] ?? 1500)
 const wasm = new Uint8Array(readFileSync(new URL('../web/core.wasm', import.meta.url)))
@@ -72,6 +72,8 @@ function attempt(label, fn) {
     if (e instanceof WebAssembly.RuntimeError || !(e instanceof Error) || /^(?:Released)$/.test(e.message)) {
       traps.push(label + ': ' + e)
       directory = null
+      places = null
+      complete = null
       return loadCore(wasm).then((fresh) => (core = fresh))
     }
     assert.ok(typeof e.message === 'string' && e.message.length > 0 && e.message.length < 300, label + ' error text: ' + e.message)
@@ -79,16 +81,41 @@ function attempt(label, fn) {
   }
 }
 
-const { response } = bayDrives()
+// The drive with lane diagrams, so mutated lane rows and saved lane sets are tried too.
+const { response } = bayLanes()
 const request = { from: castle, to: senedd, mode: 'drive', alternates: true }
 const reports = bulletin(Date.now() - 60000)
 const scottish = scottishWorks(Date.now() - 3600000)
 const plan = core.plan(request, response)
 const journey = plan.journey(0, 'Senedd')
+assert.ok(journey.laneGuidance?.length, 'The fuzzed journey carries lane diagrams')
 plan.free()
+// A drive between pins set back from the road, with both walks checked, so
+// mutated walk answers and saved walking stages are tried too.
+const bay = bayWalks()
+const walked = (() => {
+  const p = core.plan(bay.request, bay.response)
+  p.walk(0, 'firstWalk', bay.firstWalk.response)
+  p.walk(0, 'walk', bay.walk.response)
+  const out = p.journey(0, 'Senedd')
+  p.free()
+  return out
+})()
+assert.ok(walked.firstWalk && walked.walk, 'The fuzzed journey carries both walks')
+const stages = ['firstWalk', 'road', 'walk']
 const rows = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/cities.json.gz', import.meta.url))))
 const towns = Array.isArray(rows) ? rows.slice(0, 400) : rows
 let directory = null
+let places = null
+const landmarks = JSON.parse(gunzipSync(readFileSync(new URL('../../docs/map/landmarks.json.gz', import.meta.url))))
+const someLandmarks = landmarks.filter((row, i) => i % 97 === 0 || row[4] || row[6]).slice(0, 300)
+const streetIndex = gunzipSync(readFileSync(new URL('../../docs/map/centres.bin.gz', import.meta.url)))
+// The planner's full lists, opened once, as after the traveller downloads them.
+const venueBytes = gunzipSync(readFileSync(new URL('../../docs/map/venues.json.gz', import.meta.url)))
+const fullStreets = gunzipSync(readFileSync(new URL('../../docs/map/streets.bin.gz', import.meta.url)))
+let complete = null
+const searchy = [...tricky, '\u0301', '한', '&', "'", '\u2019', 'Street', ' St', ' Road', ' station', ' bus', ', Cardiff', ' Cardiff', '12 ', '12a ', 'the ', 'The ', 'Castle', 'Queen', 'Saint ', '-', '\n', '\u2028', '\ufeff']
+const searchText = () => Array.from({ length: 1 + Math.floor(rand() * 7) }, () => pick(searchy)).join('')
 const pack = [['CF99 1SN', 'Cardiff', senedd.lat, senedd.lon], ['CF10 3NP', 'Cardiff', 51.4816, -3.1791]]
 
 for (let i = 0; i < rounds; i++) {
@@ -102,6 +129,36 @@ for (let i = 0; i < rounds; i++) {
       p.journey(pick([0, 1, 2, -1, 99, NaN, 2 ** 31]), pick(['Senedd', '', 'é'.repeat(500), '\ud800']))
     } finally {
       p.free()
+    }
+  })
+  await attempt('walks', () => {
+    const p = core.plan(rand() < 0.2 ? variant(bay.request) : JSON.stringify(bay.request), rand() < 0.2 ? variant(bay.response) : JSON.stringify(bay.response))
+    try {
+      for (let k = 0; k < 3; k++) {
+        const index = pick([0, 1, 9, -1, 2 ** 31])
+        const stage = pick(stages)
+        attempt('walk request', () => p.walkRequest(index, stage))
+        attempt('walk', () => p.walk(index, stage, variant(pick([bay.firstWalk.response, bay.walk.response]))))
+      }
+      p.summary()
+      p.journey(0, pick(['Senedd', '', '\ud800']))
+    } finally {
+      p.free()
+    }
+  })
+  await attempt('stage', () => {
+    const g = core.guide(variant(walked), pick(stages))
+    try {
+      g.info()
+      for (let k = 0; k < 4; k++) g.fix(pick([castle.lat, NaN, 91]), pick([castle.lon, Infinity]), pick([5, NaN]), pick([1000 * k, NaN]))
+      const lat = pick([castle.lat, NaN, 91, -1e308])
+      const lon = pick([castle.lon, Infinity, -181])
+      attempt('reroute', () => g.reroute(lat, lon))
+      const ask = { from: castle, to: senedd, mode: pick(['walk', 'drive', 'cycle', 'boat']) }
+      attempt('replace', () => g.replace(rand() < 0.3 ? variant(ask) : JSON.stringify(ask), variant(pick([bay.walk.response, bay.response]))))
+      g.info()
+    } finally {
+      g.free()
     }
   })
   await attempt('guide', () => {
@@ -125,6 +182,28 @@ for (let i = 0; i < rounds; i++) {
     directory ??= core.towns(towns)
     directory.search(trickyText())
     directory.search(trickyText() + pick([', uk', ' wales', ',\u00A0u\u212A', ', IE', ',gb']))
+  })
+  await attempt('place text', () => {
+    places ??= core.directory(JSON.stringify(towns), JSON.stringify(landmarks), streetIndex)
+    const near = pick([undefined, castle, { lat: NaN, lon: 0 }, { lat: 1e308, lon: 0 }, { lat: -90, lon: 180 }])
+    places.search(searchText(), near)
+    places.search(pick(['é'.repeat(300), '9'.repeat(400) + ' Street', '\u0301'.repeat(50), '한'.repeat(80), 'a'.repeat(5000), ', , ,', '12 \n', 'Queen St\u2028, Cardiff']), near)
+  })
+  await attempt('complete text', () => {
+    complete ??= core.directory(JSON.stringify(towns), venueBytes, fullStreets, true)
+    const near = pick([undefined, castle, { lat: -90, lon: 180 }])
+    complete.search(searchText(), near)
+    complete.search(pick(['Bute', 'Queen Street', 'The ', 'St ', 'Saint ', '12 Queen Street, Cardiff', 'a'.repeat(5000), '\u0301'.repeat(50)]), near)
+  })
+  if (i % 10 === 0) await attempt('places', () => {
+    const cut = new Uint8Array(streetIndex.subarray(0, rand() < 0.5 ? streetIndex.length : Math.floor(rand() * 4096)))
+    for (let k = 0, n = Math.floor(rand() * 12); k < n; k++) cut[Math.floor(rand() * cut.length)] = Math.floor(rand() * 256)
+    const d = core.directory(JSON.stringify(towns.slice(0, 50)), variant(someLandmarks), pick([cut, new Uint8Array(), streetIndex.subarray(0, 12)]), rand() < 0.5)
+    try {
+      for (let k = 0; k < 4; k++) d.search(searchText(), pick([undefined, castle]))
+    } finally {
+      d.free()
+    }
   })
   await attempt('postcode', () => {
     core.postcodeArea(trickyText())

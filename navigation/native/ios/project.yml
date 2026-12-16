@@ -36,6 +36,13 @@ targets:
         # The towns directory, as the Android app and the web planner ship it.
         group: Map
         buildPhase: resources
+      - path: ../../../docs/map/landmarks.json.gz
+        # Landmarks and town-centre streets, searched on the device.
+        group: Map
+        buildPhase: resources
+      - path: ../../../docs/map/centres.bin.gz
+        group: Map
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.forgesworn.navigation.placeholder

@@ -1,5 +1,7 @@
 // Synthetic router responses and traffic snapshots around public Cardiff
 // landmarks. Shapes are drawn by hand, not taken from any person's journey.
+import { readFileSync } from 'node:fs'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { encodeLine } from '../../scripts/route-fixture.mjs'
 
 const rad = Math.PI / 180
@@ -65,6 +67,42 @@ export function trip(corners, turns, { speed = 8, toll = false, motorway = false
 export const castle = { name: 'Cardiff Castle', lat: 51.4822, lon: -3.1812 }
 export const senedd = { name: 'Senedd, Cardiff Bay', lat: 51.4643, lon: -3.1631 }
 
+/** The gateway's lane extension for `path` (latitude first): one row per
+ * `[index, lanes]`, located on the decoded shape. `{ off: true }` moves a
+ * row off its point, which both decoders must skip. */
+export function laneRows(path, rows) {
+  const six = (n) => Math.round(n * 1e6) / 1e6
+  return rows.map(([index, lanes, { off = false } = {}]) => ({
+    geometry_index: index,
+    location: [six(path[index][1]) + (off ? 1e-5 : 0), six(path[index][0])],
+    lanes,
+  }))
+}
+
+const lane = (indications, chosen) => ({ indications, active: !!chosen, valid: !!chosen, ...(chosen ? { valid_indication: chosen } : {}) })
+const possible = (indications, chosen) => ({ indications, active: false, valid: true, valid_indication: chosen })
+
+/** The first bay drive with lane diagrams: at the right turn, between turns,
+ * at the left turn (with an unmarked lane), one row off the shape and one
+ * whose lanes cannot be trusted. */
+export function bayLanes() {
+  const { paths, response } = bayDrives()
+  const turns = response.trip.legs[0].maneuvers.map((m) => m.begin_shape_index)
+  const mid = Math.round((turns[2] + turns[3]) / 2)
+  const trip = structuredClone(response.trip)
+  trip.legs[0].lane_guidance = laneRows(paths[0], [
+    [turns[1], [lane(['straight']), lane(['straight', 'right'], 'right'), lane(['right'], 'right')]],
+    [turns[1] + 2, [lane(['straight']), lane(['right'], 'right')], { off: true }],
+    [mid, [lane(['straight'], 'straight'), lane(['straight'], 'straight'), possible(['straight', 'slight right'], 'straight')]],
+    [mid + 3, [lane(['straight']), { indications: ['merge'], active: true, valid: true, valid_indication: 'merge' }]],
+    [turns[3], [lane(['left'], 'left'), lane(['straight']), lane([])]],
+    // Seven lanes with a split choice and every kind of lane, the widest diagram the apps must fit.
+    [turns[4], [lane(['straight'], 'straight'), lane(['straight'], 'straight'), possible(['straight', 'right'], 'straight'), lane(['straight'], 'straight'),
+      lane(['right']), lane(['right']), lane(['uturn'])]],
+  ])
+  return { paths, response: { trip, alternates: response.alternates } }
+}
+
 /** Two drives from Cardiff Castle to Cardiff Bay. */
 export function bayDrives() {
   const a = trip(
@@ -105,6 +143,37 @@ export function bayDrives() {
     { speed: 7.2, toll: true },
   )
   return { paths: [a.path, b.path], response: { trip: a.trip, alternates: [{ trip: b.trip }] } }
+}
+
+/**
+ * The bay drives between two pins set back from the road's ends, with a
+ * walking reply for each gap: from the start pin to the road's start, and
+ * from the road's end to the destination pin, each with a dog-leg so the walk
+ * is longer than the straight gap.
+ */
+export function bayWalks() {
+  const { paths, response } = bayDrives()
+  const start = { lat: 51.4831, lon: -3.1822 }
+  const end = { lat: 51.4635, lon: -3.1645 }
+  const walk = (corners) =>
+    trip(
+      corners,
+      [
+        { type: 1, text: 'Walk south on the footway.' },
+        { type: 10, text: 'Turn right onto the footway.' },
+        { type: 4, text: 'You have arrived at your destination.' },
+      ],
+      { speed: 1.4 },
+    )
+  const first = walk([[start.lat, start.lon], [51.4824, -3.1822], paths[0][0]])
+  const last = walk([paths[0].at(-1), [51.4636, -3.1634], [end.lat, end.lon]])
+  return {
+    paths,
+    request: { from: start, to: end, mode: 'drive', alternates: true },
+    response,
+    firstWalk: { path: first.path, response: { trip: first.trip } },
+    walk: { path: last.path, response: { trip: last.trip } },
+  }
 }
 
 /** A Traffic Wales snapshot with one report beside the first drive. */
@@ -153,4 +222,43 @@ export function scottishWorks(asOf, reports) {
       { id: 'EX005-SYNTHETIC/1', lat: 57.1478, lon: -2.0981, kind: 'closure', title: 'Bridge Street, Aberdeen: road closed', status: 'planned', start: asOf + 3600000, end: asOf + 8 * 3600000, geometry: [[[57.1475, -2.0985], [57.1478, -2.0981]], [[57.1481, -2.0977]]] },
     ],
   }
+}
+
+/**
+ * The planner's full venue and street lists, cut to central Cardiff so checks
+ * stay quick: venues around the Bay, and the streets named Bute or Queen
+ * Street. Both gzipped, as the service serves them.
+ */
+export function fullLists() {
+  const map = (name) => gunzipSync(readFileSync(new URL('../../docs/map/' + name, import.meta.url)))
+  const bay = (r) => r[2] > 5146000 && r[2] < 5149000 && r[3] > -319000 && r[3] < -316000
+  return {
+    venues: gzipSync(JSON.stringify(JSON.parse(map('venues.json.gz')).filter(bay))),
+    streets: gzipSync(streetSubset(map('streets.bin.gz'), /^(Bute|Queen Street)/)),
+  }
+}
+
+/** The rows of an RVS1 street index whose labels match [wanted], as a new index. */
+export function streetSubset(index, wanted) {
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const view = new DataView(index.buffer, index.byteOffset, index.byteLength)
+  const at = (i) => view.getUint32(8 + 4 * i, true)
+  const picked = []
+  for (let i = 0, n = view.getUint32(4, true); i < n; i++) {
+    const row = index.subarray(at(i), at(i + 1))
+    if (wanted.test(decoder.decode(row.subarray(1, 1 + row[0])))) picked.push(row)
+  }
+  const header = 12 + 4 * picked.length
+  const bytes = new Uint8Array(header + picked.reduce((sum, r) => sum + r.length, 0))
+  const out = new DataView(bytes.buffer)
+  bytes.set(new TextEncoder().encode('RVS1'))
+  out.setUint32(4, picked.length, true)
+  let offset = header
+  picked.forEach((row, i) => {
+    out.setUint32(8 + 4 * i, offset, true)
+    bytes.set(row, offset)
+    offset += row.length
+  })
+  out.setUint32(8 + 4 * picked.length, offset, true)
+  return bytes
 }

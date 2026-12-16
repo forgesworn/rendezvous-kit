@@ -13,6 +13,7 @@ const types = {
   usize: 'size_t',
   f64: 'double',
   u32: 'uint32_t',
+  bool: 'bool',
   '*mut NavBuffer': 'NavBuffer *',
   '*const Plan': 'const NavPlan *',
   '*mut Plan': 'NavPlan *',
@@ -20,6 +21,8 @@ const types = {
   '*mut Session': 'NavSession *',
   '*const Towns': 'const NavTowns *',
   '*mut Towns': 'NavTowns *',
+  '*const Directory': 'const NavDirectory *',
+  '*mut Directory': 'NavDirectory *',
   '': 'void',
 }
 const squash = (s) => s.replace(/\s+/g, ' ').trim()

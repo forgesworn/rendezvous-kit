@@ -34,11 +34,19 @@ object Gallery {
             v.galleryPlan(made, to)
         }
 
-        fun guide(key: String, fixes: String) {
-            plan(key)
+        val answers = data.getJSONObject("answers")
+        /** The walks plan with both walks checked, from the router's fixture answers. */
+        fun walks() {
+            plan("walks")
+            v.galleryWalk(NavCore.Stage.WALK, answers.getJSONObject("walk").toString())
+            v.galleryWalk(NavCore.Stage.FIRST_WALK, answers.getJSONObject("firstWalk").toString())
+        }
+
+        fun guide(key: String, fixes: String, stage: NavCore.Stage? = null) {
+            if (key == "walks") walks() else plan(key)
             val journey = v.plan!!.journey(0, names.getString("to"))
             v.journey = journey
-            v.startGuidance(journey, quiet = true)
+            v.startGuidance(journey, quiet = true, stage = stage)
             val list = data.getJSONObject("fixes").getJSONArray(fixes)
             val now = System.currentTimeMillis()
             for (i in 0 until list.length()) {
@@ -59,18 +67,32 @@ object Gallery {
         when (state) {
             "plan" -> {}
             "plan-matches" -> { v.toText = "Card"; v.fromText = ""; screen.typeInto("to") }
+            // Landmarks from the built-in lists, ranked near the chosen start, with their credit.
+            "plan-places" -> {
+                v.choose("from", Place(names.getString("from"), castle.getDouble("lat"), castle.getDouble("lon")))
+                v.toText = "Cardiff C"
+                screen.typeInto("to")
+            }
             "plan-error" -> screen.findFromGallery()
             "consent-route" -> screen.showConsentFromGallery("route", null)
             "consent-follow" -> screen.showConsentFromGallery("follow", null)
             "consent-postcode" -> screen.showConsentFromGallery("postcode", "CF")
             "consent-location" -> screen.showConsentFromGallery("location", null)
             "consent-reroute" -> screen.showConsentFromGallery("reroute", null)
+            "consent-walk" -> { plan("walks"); screen.showConsentFromGallery("walk", "127") }
             "plan-saved" -> saved()
             "plan-offline-saved" -> saved(offline = true)
             "consent-save" -> { saved(); plan("routes-2"); screen.showConsentFromGallery("save", v.saved?.name) }
             "routes-saved" -> { saved(); v.openSaved() }
             "delete-confirm" -> { saved(); screen.confirmDeleteFromGallery() }
             "consent-traffic" -> { plan("routes-2"); screen.showConsentFromGallery("traffic", null) }
+            // The map picker: the whole country first, then aimed at the castle, close enough to use.
+            "picker-wide" -> screen.showPicker("to", TownLabels.read(screen))
+            "picker-ready" -> {
+                v.choose("from", Place(names.getString("from"), castle.getDouble("lat"), castle.getDouble("lon")))
+                screen.showPicker("to", TownLabels.read(screen), doubleArrayOf(senedd.getDouble("lat"), senedd.getDouble("lon")), 2500.0)
+            }
+            "consent-lists" -> { v.toText = "Wales Millennium Centre"; screen.typeInto("to"); screen.showConsentFromGallery("lists", null) }
             "routes-traffic" -> { plan("routes-2"); v.galleryTraffic(files.getJSONObject("wales").toString(), files.getJSONObject("scotland").toString(), files.getLong("now")) }
             // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
             "routes-traffic-stale" -> {
@@ -81,16 +103,21 @@ object Gallery {
             "routes-1" -> plan("routes-1")
             "routes-2" -> plan("routes-2")
             "routes-3" -> plan("routes-3", names.getString("toLong"))
+            "routes-gap" -> plan("gap")
+            "routes-walks" -> walks()
             "guide-waiting" -> guide("routes-2", "waiting")
             "guide-following" -> guide("routes-2", "following")
             "guide-then" -> guide("routes-2", "then")
             "guide-roundabout" -> guide("routes-2", "roundabout")
+            "guide-lanes" -> guide("lanes", "lanes")
             "guide-uncertain" -> guide("routes-2", "uncertain")
             "guide-away" -> guide("routes-2", "away")
             "guide-rerouting" -> { guide("routes-2", "away"); v.galleryReroute(null) }
-            "guide-rerouted" -> { guide("routes-2", "away"); v.galleryReroute(v.plan!!.journey(1, names.getString("to"))) }
+            "guide-rerouted" -> { guide("routes-2", "away"); v.galleryReroute(answers.getJSONObject("rerouted").toString()) }
             "guide-arrived" -> guide("routes-2", "arrived")
             "guide-arrived-gap" -> guide("gap", "arrived")
+            "guide-first-walk-end" -> guide("walks", "firstWalkEnd")
+            "guide-road-end" -> guide("walks", "arrived", NavCore.Stage.ROAD)
             "privacy" -> v.view = "privacy"
             else -> error("Unknown gallery state $state")
         }

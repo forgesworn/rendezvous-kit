@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { leakedPaths } from './build.mjs'
-import { bayDrives, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
+import { bayDrives, bayLanes, bulletin, castle, metres, scottishWorks, senedd, trip } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 import { galleryFixtures } from './gallery-fixtures.mjs'
 import { gzipSync } from 'node:zlib'
@@ -54,9 +54,12 @@ let release
 const held = new Promise((done) => (release = done))
 // A new route asked for off route: failed on request, else one that rejoins the first drive.
 const reroutes = { fail: false, made: null }
+// Walking routes made for walk checks, in the order asked.
+const walked = []
 if (check) {
   if (!process.env.ANDROID_SERIAL) throw Error('Set ANDROID_SERIAL to the emulator to check on')
-  const { response } = bayDrives()
+  // The bay drives, the first with lane diagrams from the gateway's lane pass.
+  const { response } = bayLanes()
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
@@ -65,7 +68,23 @@ if (check) {
     if (req.url === '/rendezvous/api/route' && req.method === 'POST') {
       await held
       const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
-      const [from] = JSON.parse(Buffer.concat(chunks).toString()).locations
+      const sent = JSON.parse(Buffer.concat(chunks).toString())
+      const [from] = sent.locations
+      // A walk check: one walking route between its two points, with a dog-leg.
+      if (sent.costing === 'pedestrian' && !sent.alternates) {
+        const to = sent.locations[1]
+        const walk = trip(
+          [[from.lat, from.lon], [(from.lat + to.lat) / 2, from.lon + 0.0004], [to.lat, to.lon]],
+          [
+            { type: 1, text: 'Walk south on the footway.' },
+            { type: 10, text: 'Turn right onto the footway.' },
+            { type: 4, text: 'You have arrived at your destination.' },
+          ],
+          { speed: 1.4 },
+        )
+        walked.push(walk.path)
+        return json({ trip: walk.trip })
+      }
       if (metres([from.lat, from.lon], [castle.lat, castle.lon]) > 400) {
         if (reroutes.fail) return res.writeHead(503).end()
         reroutes.made = trip(
@@ -86,6 +105,9 @@ if (check) {
     const file = (value) => res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value))
     if (req.url === '/rendezvous/traffic/wales-v1.json' && req.method === 'GET') return file(bulletin(Date.now() - 60000))
     if (req.url === '/rendezvous/traffic/scotland-v1.json' && req.method === 'GET') return file(scottishWorks(Date.now() - 4 * 3600000))
+    // The planner's full lists, whole, so the bounds and memory are those of the real files.
+    if (['/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz'].includes(req.url) && req.method === 'GET')
+      return res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(readFileSync(resolve(here, '../docs/map', req.url.split('/').at(-1))))
     res.writeHead(404).end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -111,7 +133,7 @@ writeFileSync(
     `    /** After this long in the background, the next return starts a new visit. */\n    const val IDLE_VISIT_MS = ${limits.idle}L\n` +
     `    /** The debug state gallery: true only in the check's own build. */\n    const val GALLERY = ${gallery}\n}\n`,
 )
-copyFileSync(resolve(here, '../docs/map/cities.json.gz'), join(out, 'assets/cities.json.gz'))
+for (const file of ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz']) copyFileSync(resolve(here, '../docs/map', file), join(out, 'assets', file))
 writeFileSync(join(out, 'assets/land.json.gz'), gzipSync(readFileSync(resolve(here, '../docs/map/land.json')), { level: 9 }))
 // Fixture data for the gallery goes into the check build's assets only.
 const galleryFile = join(out, 'assets/gallery.json')
@@ -177,6 +199,12 @@ const startsWith = (text) => (n) => n.text?.startsWith(text)
 async function tap(node) {
   const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number)
   await adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1))
+}
+/** Put the keyboard away if it is up, so a control it covers can be tapped, not a key over it. */
+async function keyboardDown() {
+  if (!/mInputShown=true/.test(await adb('shell', 'dumpsys', 'input_method'))) return
+  await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  for (let i = 0; i < 10 && /mInputShown=true/.test(await adb('shell', 'dumpsys', 'input_method')); i++) await sleep(200)
 }
 /** Scroll the screen up until [test] is on it. */
 async function scrolled(test, what) {
@@ -252,7 +280,7 @@ async function runGallery() {
   const calling = calls.length
   const dir = join(out, 'gallery')
   mkdirSync(dir, { recursive: true })
-  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy').split(',')
+  const states = (process.env.GALLERY_STATES ?? 'plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy').split(',')
   const devices = (process.env.GALLERY_DEVICES ?? 'phone,tablet').split(',')
   const scales = (process.env.GALLERY_SCALES ?? '1.0,2.0').split(',')
   const modes = (process.env.GALLERY_MODES ?? 'light,dark').split(',')
@@ -289,6 +317,11 @@ async function runGallery() {
     await adb('shell', 'am', 'force-stop', PACKAGE)
     await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity', '--es', 'gallery', state)
     await sleep(1800)
+    // A cold start opens the place lists before the first search shows.
+    if (state === 'plan-places') await waitFor(withText('Cardiff Castle'), 'the place matches')
+    // The picker reads the town names before it opens.
+    if (state.startsWith('picker-')) await waitFor((n) => /^Choose the (destination|start)$/.test(n.text ?? ''), 'the map picker')
+    if (state === 'guide-lanes') await waitFor((n) => /^Lanes? [\d–, ]+ of \d+$/.test(n.text ?? ''), 'the lane diagram')
   }
   try {
     await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
@@ -383,6 +416,8 @@ try {
   await adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/dev.forgesworn.navigation.app.MainActivity')
 
   // Launch: our screen, no permission prompt, no request, no location granted.
+  // A shade left open by an earlier run would hide it.
+  await adb('shell', 'cmd', 'statusbar', 'collapse')
   const nodes = await waitFor(withText('Find routes'), 'the plan screen').then(() => screen())
   assert.ok(nodes.every((n) => !n.package || n.package === PACKAGE), 'Only the app is on screen at launch, with no permission prompt')
   assert.equal(calls.length, 0, 'Nothing is requested at launch')
@@ -394,6 +429,28 @@ try {
   // Destination and start, typed as coordinates and chosen from the matches.
   // Fields move as matches appear, so each is found afresh before it is tapped.
   const field = async (i) => (await screen()).filter((n) => n.class === 'android.widget.EditText')[i]
+  const clear = async (i) => {
+    await tap(await field(i))
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', ...Array(40).fill('67'))
+  }
+  // Landmarks and town-centre streets come from lists in the app: typing sends nothing.
+  await tap(await field(0))
+  await adb('shell', 'input', 'text', 'British%sMuseum')
+  await tap(await waitFor(containing('museum · near'), 'the landmark match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'British Museum · Main entrance', 'the main entrance, chosen and named')
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Queen%sStreet,%sCardiff')
+  await waitFor(withText('Places © OpenStreetMap contributors'), 'the credit under local matches')
+  await shot('1-search')
+  await tap(await waitFor(containing('Street pin'), 'the street match'))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'Queen Street, Cardiff', 'the chosen street')
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Senedd%sCymru%sQuayside')
+  await waitFor(containing('Not in the built-in lists'), 'the empty state')
+  await clear(0)
+  assert.equal(calls.length, 0, 'Searching landmarks and streets sends nothing')
+  pass('landmarks and town-centre streets are matched on the device, with a main entrance and a credit')
+
   await tap(await field(0))
   await adb('shell', 'input', 'text', `${senedd.lat},${senedd.lon}`)
   await tap(await waitFor(containing('Typed coordinates'), 'the destination match'))
@@ -404,6 +461,7 @@ try {
   pass('typed coordinates are matched on the device')
 
   // Routes are asked for only after consent.
+  await keyboardDown()
   await tap(await waitFor(withText('Find routes'), 'Find routes'))
   await waitFor(withText('Find routes online'), 'the route consent')
   await shot('2-consent')
@@ -539,10 +597,29 @@ try {
   }
   // The first turn is about 270 m along; then the roundabout.
   for (let m = 0; m <= 150; m += 30) await fix(track.pointAt(m))
+  // Lanes for the first junction, read at once (a cue lasts 5 s from its position), as one image to TalkBack.
+  const atLanes = await screen()
+  assert.ok(atLanes.some(withText('Lanes 2–3 of 3')), 'The lanes for the first junction')
+  assert.ok(atLanes.some((n) => n['content-desc'] === 'From left to right. Lane 1 outside route straight. Lane 2 preferred right. Lane 3 preferred right'), 'The lane diagram is read as one image')
+  assert.ok(!atLanes.some((n) => /^In \d/.test(n.text ?? '')), "These lanes are at the turn, so the turn's own distance says when")
+  await shot('4-guidance')
   await waitFor(startsWith('Turn right onto Westgate Street'), 'the turn onto Westgate Street')
   await waitFor((n) => /^\d+ m$/.test(n.text ?? ''), 'the distance to the turn')
   await waitFor(containing(' left'), 'the remaining distance')
-  await shot('4-guidance')
+  // A diagram lasts 5 s from its position. The emulator's GPS may repeat its last fix every
+  // second while an app listens, so first see whether positions are still arriving.
+  const gpsFix = async () => ((await adb('shell', 'dumpsys', 'location')).match(/last location=Location\[gps[^\n]*/) ?? [''])[0]
+  const fixBefore = await gpsFix()
+  await sleep(2500)
+  const repeating = fixBefore !== '' && (await gpsFix()) !== fixBefore
+  if (repeating) {
+    assert.ok((await screen()).some(withText('Lanes 2–3 of 3')), 'With positions still arriving the lane diagram stays')
+    console.log('  note  the emulator repeats its last position, so the 5 s lane expiry is not exercised here')
+  } else {
+    let lanesGone = false
+    for (const end = Date.now() + 9000; !lanesGone && Date.now() < end; await sleep(400)) lanesGone = !(await screen()).some(withText('Lanes 2–3 of 3'))
+    assert.ok(lanesGone, 'The lane diagram goes 5 s after the last position')
+  }
   // Rebuilding the screen mid-guidance must neither lose the guidance nor
   // leave location tied to the old screen.
   await night(true)
@@ -550,12 +627,13 @@ try {
   await shot('4-guidance-dark')
   for (let m = 180; m <= 330; m += 30) await fix(track.pointAt(m))
   await waitFor(startsWith('Enter the roundabout'), 'the roundabout on the rebuilt screen')
+  assert.ok(!(await screen()).some(withText('Lanes 2–3 of 3')), 'Past the junction the lane diagram goes')
   await night(false)
   await waitFor(startsWith('Enter the roundabout'), 'the guidance after switching back')
   const following = await registrations()
   assert.deepEqual(following.providers, ['gps'], 'Satellite positioning only')
   assert.equal(following.open.length, 1, 'One location request while following, across screen rebuilds')
-  pass('guidance follows positions and names the next turn, through screen rebuilds')
+  pass('guidance follows positions and names the next turn and its lanes, through screen rebuilds')
   // Without notifications, leaving the app pauses location; returning resumes it.
   await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
   await sleep(1500)
@@ -696,7 +774,15 @@ try {
   await sleep(1500)
   assert.equal((await registrations()).open.length, 1, 'Following once more, out of sight')
   await adb('shell', 'cmd', 'statusbar', 'expand-notifications')
-  await tap(await waitFor((n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true', 'the notification Stop'))
+  // A silent notification below a system one shows collapsed: drag it open.
+  const notificationStop = (n) => n.text?.toLowerCase() === 'stop' && n.clickable === 'true'
+  await waitFor(containing('Arrive about'), 'the guidance notification')
+  if (!(await screen()).some(notificationStop)) {
+    const [x1, y1, x2, y2] = (await waitFor(containing('Arrive about'), 'the guidance notification')).bounds.match(/\d+/g).map(Number)
+    const x = String((x1 + x2) >> 1)
+    await adb('shell', 'input', 'swipe', x, String((y1 + y2) >> 1), x, String(y2 + 400), '400')
+  }
+  await tap(await waitFor(notificationStop, 'the notification Stop'))
   await sleep(1500)
   await adb('shell', 'cmd', 'statusbar', 'collapse')
   assert.deepEqual((await registrations()).open, [], 'Stop in the notification ends location')
@@ -726,6 +812,7 @@ try {
   await waitFor((n) => n.class === 'android.widget.EditText' && /^Your location at \d\d:\d\d$/.test(n.text ?? ''), 'the start from the device')
   assert.deepEqual((await registrations()).open, [], 'One position taken, then location stopped')
   await sleep(10_500)
+  await keyboardDown()
   await tap(await waitFor(withText('Find routes'), 'Find routes with an old start'))
   await waitFor(containing('is out of date'), 'the old start refused')
   pass('a start from the device names its time and is refused once old')
@@ -737,6 +824,164 @@ try {
   assert.deepEqual(service_calls().filter((c) => c.path.includes('/traffic/')).map((c) => c.method + c.body), Array(4).fill('GET'), 'The report files were fetched with GET and no body')
   assert.deepEqual(calls.filter((c) => !c.path.startsWith('/rendezvous/')), [], 'No other request reached this machine')
   pass('following sent nothing; the only requests were the routes, the two new routes asked for, and the two shared report files twice')
+
+  // Walks: a road route that starts 135 m from the start and ends 120 m short of the
+  // destination. Each walk check is asked about every time and sends one request with
+  // its two points; guidance then runs in stages, with location off between them.
+  const bay = bayDrives().paths[0]
+  const pin = [Number((bay.at(-1)[0] - 120 / 111_000).toFixed(5)), Number(bay.at(-1)[1].toFixed(5))]
+  const walkStart = [51.4831, -3.1822]
+  await clear(0)
+  await adb('shell', 'input', 'text', pin.join(','))
+  await tap(await waitFor(containing('Typed coordinates'), 'the destination past the road'))
+  await clear(1)
+  await adb('shell', 'input', 'text', walkStart.join(','))
+  await tap(await waitFor(containing('Typed coordinates'), 'the start before the road'))
+  await keyboardDown()
+  await tap(await waitFor(withText('Find routes'), 'Find routes with gaps'))
+  await tap(await waitFor(isYes, 'Find routes, asked again after the long absence'))
+  await waitFor(containing('Routes to '), 'the routes with gaps')
+  const beforeWalks = calls.length
+  await tap(await scrolled(withText('Check the final walk'), 'the final walk offer'))
+  await waitFor(dialogTitled('Check the final walk'), 'the final walk consent')
+  await waitFor(withText('Where the road route ends and your destination, nothing else.'), 'what a walk check sends')
+  await shot('3-consent-walk')
+  await tap(await waitFor(isNo, 'Not now'))
+  await sleep(1000)
+  assert.equal(calls.length, beforeWalks, 'Refusing a walk check sends nothing')
+  await tap(await scrolled(withText('Check the final walk'), 'the final walk offer again'))
+  await waitFor(dialogTitled('Check the final walk'), 'the final walk consent, asked every time')
+  await tap(await waitFor(isYes, 'Check walk'))
+  // The Walking note, beside the button just tapped, names the walk once it is checked.
+  await waitFor((n) => /^Final walk · \d+ m · \d+ min\. Check parking and access\.$/.test(n.text ?? ''), 'the final walk in the Walking note')
+  await tap(await scrolled(withText('Check the first walk'), 'the first walk offer'))
+  await waitFor(dialogTitled('Check the first walk'), 'the first walk consent')
+  await tap(await waitFor(isYes, 'Check walk'))
+  await waitFor((n) => /^First walk · \d+ m · \d+ min · Final walk · \d+ m · \d+ min\. Check parking and access\.$/.test(n.text ?? ''), 'both walks in the Walking note')
+  await shot('3-routes-walks')
+  assert.ok(!(await screen()).some((n) => /^Check the (first|final) walk$/.test(n.text ?? '')), 'A checked walk is not offered again')
+  const checks = calls.slice(beforeWalks).map((c) => JSON.parse(c.body))
+  assert.equal(checks.length, 2, 'One request for each consented check')
+  const near = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6
+  const points = (body) => body.locations.map((l) => [l.lat, l.lon])
+  assert.ok(near(points(checks[0])[0], bay.at(-1)) && near(points(checks[0])[1], pin), 'The final walk runs from the road end to the destination: ' + JSON.stringify(points(checks[0])))
+  assert.ok(near(points(checks[1])[0], walkStart) && near(points(checks[1])[1], bay[0]), 'The first walk runs from the start to the road start: ' + JSON.stringify(points(checks[1])))
+  for (const body of checks) {
+    assert.equal(body.costing, 'pedestrian')
+    assert.equal(body.alternates, undefined, 'A walk check asks for one route')
+    assert.deepEqual(body.locations.map((l) => Object.keys(l).sort()), [['lat', 'lon'], ['lat', 'lon']], 'Each point carries only its two numbers')
+  }
+  pass('a walk check is asked about every time; refusing sends nothing, and each check sends one request with its two points')
+
+  // Stage 1, the first walk: location starts on Start and stops at its end.
+  await tap(await waitFor(withText('Start'), 'Start with walks'))
+  await tap(await waitFor(isYes, 'Start guidance, asked again after the long absence'))
+  await waitFor(containing('First walk ends about '), 'the first walk under way')
+  const firstPath = walked[1]
+  const firstTrack = prepareTrack(firstPath)
+  for (let m = 0; m <= firstTrack.lengthMetres; m += 20) await fix(firstTrack.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(firstPath.at(-1))
+  await waitFor(withText('First walk ends here. Check access, then select Drive when ready.'), 'the first walk end note')
+  await waitFor(withText('Next · Drive'), 'the Next button')
+  assert.deepEqual((await registrations()).open, [], 'A stage end stops location')
+  assert.equal(await notified(), null, 'and takes the notification away')
+  assert.ok(!(await screen()).some(withText('Done')), 'A stage end is not an arrival')
+  await shot('4-first-walk-end')
+  // Stage 2, the road: location starts again only on the tap.
+  await tap(await waitFor(withText('Next · Drive'), 'Next · Drive'))
+  await waitFor(containing('Road route ends about '), 'the road under way')
+  assert.equal((await registrations()).open.length, 1, 'Next starts location again')
+  const roadTrack = prepareTrack(bay)
+  for (let m = 0; m <= roadTrack.lengthMetres; m += 80) await fix(roadTrack.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(bay.at(-1))
+  await waitFor((n) => /^Road route ends here\. Once stopped, select Final walk for the last \d+ min\. Check access\.$/.test(n.text ?? ''), 'the road end note')
+  assert.deepEqual((await registrations()).open, [], 'The road end stops location')
+  await shot('4-road-end')
+  // Stage 3, the final walk, to the destination.
+  await tap(await waitFor(withText('Next · Final walk'), 'Next · Final walk'))
+  await waitFor(containing('Arrive about '), 'the final walk under way')
+  const finalPath = walked[0]
+  const finalTrack = prepareTrack(finalPath)
+  for (let m = 0; m <= finalTrack.lengthMetres; m += 20) await fix(finalTrack.pointAt(m))
+  for (let i = 0; i < 3; i++) await fix(finalPath.at(-1))
+  await waitFor(withText('Arrived'), 'arrival at the destination')
+  await waitFor(withText('You have arrived.'), 'the arrival text')
+  assert.deepEqual((await registrations()).open, [], 'Arrival stops location')
+  assert.equal(calls.length, beforeWalks + 2, 'Following the stages sent nothing')
+  await tap(await waitFor(withText('Done'), 'Done after the walks'))
+  // The routes keep their scroll position: back to the top, where the status line is.
+  for (let i = 0; i < 4; i++) await adb('shell', 'input', 'swipe', '540', '1000', '540', '2100', '300')
+  await waitFor(containing('You arrived. Location is off.'), 'the arrival message after the walks')
+  await tap(await waitFor(withBack, 'Back to the plan'))
+  pass('guidance runs in stages: each stage end stops location and says what next, and Next starts it again')
+
+  // The full lists: refusing sends nothing; after consent, two shared files, then searching sends nothing.
+  const memory = async () => {
+    const info = await adb('shell', 'dumpsys', 'meminfo', PACKAGE)
+    const kb = (label) => Number(new RegExp(label + '\\s+(\\d+)').exec(info)?.[1] ?? NaN)
+    return { pss: kb('TOTAL PSS:'), native: kb('Native Heap') }
+  }
+  const beforeLists = calls.length
+  const memoryBefore = await memory()
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Wales%sMillennium%sCentre')
+  await waitFor(containing('Not in the built-in lists'), 'the empty state before the full lists')
+  await tap(await waitFor(withText('Search the full lists'), 'the full lists offer'))
+  await waitFor(withText('Download the full place lists'), 'the full lists consent')
+  await shot('3-consent-lists')
+  await tap(await waitFor(isNo, 'Not now'))
+  await tap(await waitFor(withText('Search the full lists'), 'the offer after refusing'))
+  assert.equal(calls.length, beforeLists, 'Refusing the full lists sends nothing')
+  await tap(await waitFor(isYes, 'Download'))
+  await tap(await waitFor(containing('arts centre · near'), 'the venue from the full lists', 60000))
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === 'Wales Millennium Centre · Main entrance', 'the main entrance from the full lists')
+  assert.deepEqual(calls.slice(beforeLists).map((c) => c.method + ' ' + c.path + c.body).sort(), ['GET /rendezvous/map/streets.bin.gz', 'GET /rendezvous/map/venues.json.gz'], 'Exactly the two shared files, with no body')
+  const memoryAfter = await memory()
+  console.log('Memory (kB) before and after the full lists: total PSS', memoryBefore.pss, '->', memoryAfter.pss, ', native heap', memoryBefore.native, '->', memoryAfter.native)
+  const afterLists = calls.length
+  await clear(0)
+  await adb('shell', 'input', 'text', 'Bute%sPl')
+  await waitFor(containing('Bute Place'), 'a street prefix from the full lists')
+  await shot('1-search-full')
+  assert.equal(calls.length, afterLists, 'Searching the full lists sends nothing')
+  pass('the full lists download only after consent, as two shared files, and are then searched on the device')
+
+  // Choosing on the map: drawn on the device, so moving it sends nothing, and the point
+  // is named as typed coordinates are. The pin is placed only once the view is close.
+  const beforePick = calls.length
+  await keyboardDown()
+  await tap(await scrolled(withText('Choose on the map'), 'Choose on the map'))
+  await waitFor(withText('Choose the destination'), 'the map picker')
+  const pinned = /^(-?\d+\.\d{5}), (-?\d+\.\d{5})/
+  const readout = async (what, settled = false) => {
+    const n = await waitFor((n) => pinned.test(n.text ?? '') && (!settled || !n.text.includes('Zoom in')), what)
+    return n.text.match(pinned).slice(1).map(Number)
+  }
+  const usable = async () => (await waitFor(withText('Use this point'), 'Use this point')).enabled === 'true'
+  await readout('the picker readout')
+  assert.equal(await usable(), false, 'The pin cannot be placed from a wide view')
+  let presses = 0
+  while (!(await usable()) && presses < 14) {
+    await tap(await waitFor((n) => n['content-desc'] === 'Zoom in', 'Zoom in'))
+    presses++
+  }
+  assert.ok(await usable(), 'Zooming in makes the pin usable')
+  const [lat1, lon1] = await readout('the settled readout', true)
+  const mapNode = await waitFor((n) => n['content-desc']?.startsWith('Map for choosing a point'), 'the picker map')
+  const [mx1, my1, mx2, my2] = mapNode.bounds.match(/\d+/g).map(Number)
+  const midY = String((my1 + my2) >> 1)
+  await adb('shell', 'input', 'swipe', String(Math.round(mx1 + (mx2 - mx1) * 0.75)), midY, String(Math.round(mx1 + (mx2 - mx1) * 0.25)), midY, '500')
+  let lat2 = lat1
+  let lon2 = lon1
+  for (const end = Date.now() + 10000; lon2 === lon1 && Date.now() < end; await sleep(300)) [lat2, lon2] = await readout('the moved readout', true)
+  assert.ok(Math.abs(lat2 - lat1) < 0.0005 && lon2 > lon1, 'Dragging the map left moves the pin east: ' + [lat1, lon1, lat2, lon2])
+  await shot('1-picker')
+  await tap(await waitFor(withText('Use this point'), 'Use this point'))
+  const chosen = lat2.toFixed(5) + ', ' + lon2.toFixed(5)
+  await waitFor((n) => n.class === 'android.widget.EditText' && n.text === chosen, 'the chosen point in the destination field')
+  await waitFor(withText('Destination set to the point on the map.'), 'the picker status')
+  assert.equal(calls.length, beforePick, 'Choosing on the map sends nothing')
+  pass('choosing on the map is drawn on the device, sends nothing, and names the point as typed coordinates')
 
   // The saved route, on a cold start in airplane mode with the service unreachable: the app
   // reads the device's own connection record, says it is offline, asks nothing of the network,

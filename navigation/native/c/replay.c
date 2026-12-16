@@ -28,7 +28,7 @@ typedef struct {
   size_t len;
 } Field;
 
-/* A named handle and its kind: 'p' plan, 'g' guide, 't' towns. */
+/* A named handle and its kind: 'p' plan, 'g' guide, 't' towns, 'd' directory. */
 typedef struct {
   char name[32];
   char kind;
@@ -71,6 +71,23 @@ static void drop(Field name) {
       handles[i].ptr = NULL;
       return;
     }
+}
+
+typedef struct {
+  uint8_t *ptr;
+  size_t len;
+} Bytes;
+
+/* Binary arguments travel as lower-case hex. */
+static Bytes unhex(Field f) {
+  Bytes b = {malloc(f.len / 2 + 1), f.len / 2};
+  if (!b.ptr || f.len % 2) exit(2);
+  for (size_t i = 0; i < b.len; i++) {
+    unsigned v;
+    if (sscanf(f.text + 2 * i, "%2x", &v) != 1) exit(2);
+    b.ptr[i] = (uint8_t)v;
+  }
+  return b;
 }
 
 static double number(Field f) {
@@ -224,7 +241,7 @@ int main(int argc, char **argv) {
       p = tab + 1;
     }
     /* Copy every field but the expected output; expect() writes this platform's. */
-    int calls = !(IS("plan_free") || IS("guide_reset") || IS("guide_free") || IS("towns_free"));
+    int calls = !(IS("plan_free") || IS("guide_reset") || IS("guide_free") || IS("towns_free") || IS("directory_free"));
     if (out)
       for (int k = 0; k < n - calls; k++) {
         if (k) fputc('\t', out);
@@ -237,9 +254,18 @@ int main(int argc, char **argv) {
       output("plan_traffic", nav_plan_traffic(find(f[1], 'p'), bytes(f[2]), f[2].len, number(f[3]), (uint32_t)number(f[4])), f[5]);
     else if (IS("plan_journey") && n == 5)
       output("plan_journey", nav_plan_journey(find(f[1], 'p'), (uint32_t)number(f[2]), bytes(f[3]), f[3].len), f[4]);
+    else if (IS("plan_walk_request") && n == 5)
+      output("plan_walk_request", nav_plan_walk_request(find(f[1], 'p'), (uint32_t)number(f[2]), (uint32_t)number(f[3])), f[4]);
+    else if (IS("plan_walk") && n == 6)
+      output("plan_walk", nav_plan_walk(find(f[1], 'p'), (uint32_t)number(f[2]), (uint32_t)number(f[3]), bytes(f[4]), f[4].len), f[5]);
     else if (IS("plan_free") && n == 2) nav_plan_free(find(f[1], 'p')), drop(f[1]);
     else if (IS("guide_new") && n == 4) made("guide_new", f[1], 'g', nav_guide_new(bytes(f[2]), f[2].len), f[3]);
+    else if (IS("guide_open") && n == 5) made("guide_open", f[1], 'g', nav_guide_open(bytes(f[2]), f[2].len, (uint32_t)number(f[3])), f[4]);
     else if (IS("guide_info") && n == 3) output("guide_info", nav_guide_info(find(f[1], 'g')), f[2]);
+    else if (IS("guide_reroute") && n == 5)
+      output("guide_reroute", nav_guide_reroute(find(f[1], 'g'), number(f[2]), number(f[3])), f[4]);
+    else if (IS("guide_replace") && n == 5)
+      output("guide_replace", nav_guide_replace(find(f[1], 'g'), bytes(f[2]), f[2].len, bytes(f[3]), f[3].len), f[4]);
     else if (IS("guide_fix") && n == 7)
       output("guide_fix", nav_guide_fix(find(f[1], 'g'), number(f[2]), number(f[3]), number(f[4]), number(f[5])), f[6]);
     else if (IS("guide_reset") && n == 2) nav_guide_reset(find(f[1], 'g'));
@@ -247,6 +273,13 @@ int main(int argc, char **argv) {
     else if (IS("towns_new") && n == 4) made("towns_new", f[1], 't', nav_towns_new(bytes(f[2]), f[2].len), f[3]);
     else if (IS("towns_search") && n == 4) output("towns_search", nav_towns_search(find(f[1], 't'), bytes(f[2]), f[2].len), f[3]);
     else if (IS("towns_free") && n == 2) nav_towns_free(find(f[1], 't')), drop(f[1]);
+    else if (IS("directory_new") && n == 7) {
+      Bytes streets = unhex(f[4]);
+      made("directory_new", f[1], 'd', nav_directory_new(bytes(f[2]), f[2].len, bytes(f[3]), f[3].len, streets.ptr, streets.len, f[5].len == 1 && f[5].text[0] == '1'), f[6]);
+      free(streets.ptr);
+    } else if (IS("directory_search") && n == 4)
+      output("directory_search", nav_directory_search(find(f[1], 'd'), bytes(f[2]), f[2].len), f[3]);
+    else if (IS("directory_free") && n == 2) nav_directory_free(find(f[1], 'd')), drop(f[1]);
     else if (IS("postcode_area") && n == 3) output("postcode_area", nav_postcode_area(bytes(f[1]), f[1].len), f[2]);
     else if (IS("postcode_match") && n == 4) output("postcode_match", nav_postcode_match(bytes(f[1]), f[1].len, bytes(f[2]), f[2].len), f[3]);
     else {

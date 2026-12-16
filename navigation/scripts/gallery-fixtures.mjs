@@ -1,7 +1,7 @@
 // Fixture data for the native state galleries: real router responses and the
 // positions to feed the core for each guidance state. The gallery builds
 // every state by giving these to the core, never by setting text on a view.
-import { bayDrives, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
+import { bayDrives, bayLanes, bayWalks, bulletin, castle, scottishWorks, senedd, trip, metres } from './fixtures.mjs'
 import { prepareTrack } from '../../map-kit/index.js'
 
 const along = (path, from, to, step = 30) => {
@@ -35,6 +35,20 @@ export function galleryFixtures() {
   const stray = Array.from({ length: 6 }, (_, k) => ({ lat: slide(300).at(-1)[0], lon: slide(300).at(-1)[1] + (250 + k * 10) / 69000, accuracy: 8 }))
   const now = Date.now()
   const track = (points, accuracy = 5) => points.map(([lat, lon]) => ({ lat, lon, accuracy }))
+  // Off route, a new route from the last stray position back to the road's end.
+  const back = stray.at(-1)
+  const rerouted = trip(
+    [[back.lat, back.lon], [51.476, -3.17], [51.47, -3.168], [51.4651, -3.1641], end],
+    [
+      { type: 2, text: 'Head west to rejoin Bute Street.', street: 'Bute Street' },
+      { type: 15, text: 'Turn left onto Bute Place.', street: 'Bute Place' },
+      { type: 8, text: 'Continue onto Pierhead Street.', street: 'Pierhead Street' },
+      { type: 8, text: 'Continue.', street: 'Pierhead Street' },
+      { type: 4, text: 'You have arrived at your destination.' },
+    ],
+  )
+  // A road route that starts and ends a short walk from its pins, and the two walks that close the gaps.
+  const walks = bayWalks()
   return {
     names: { to: 'Senedd, Cardiff Bay', toLong: 'Senedd, Pierhead Street, Cardiff Bay, Cardiff, Wales', from: 'Cardiff Castle' },
     places: { castle, senedd },
@@ -43,15 +57,26 @@ export function galleryFixtures() {
       'routes-2': { request: request(), response },
       'routes-3': { request: request(), response: { ...response, alternates: [...response.alternates, { trip: third.trip }] } },
       gap: { request: request(beyond), response: one },
+      // The same drives with lane diagrams; the gallery shows the widest, seven lanes.
+      lanes: { request: request(), response: bayLanes().response },
+      walks: { request: walks.request, response: walks.response },
+    },
+    // The router's answers to the walk checks, and to a new route asked for off route.
+    answers: {
+      firstWalk: walks.firstWalk.response,
+      walk: walks.walk.response,
+      rerouted: { trip: rerouted.trip },
     },
     fixes: {
       waiting: [],
       following: track(slide(150)),
       then: track(slide(250)),
       roundabout: track(slide(330)),
+      lanes: track(along(paths[0], 1800, 2000)),
       uncertain: [...track(slide(150)), { lat: slide(150).at(-1)[0], lon: slide(150).at(-1)[1], accuracy: 400 }],
       away: [...track(slide(300)), ...stray],
       arrived: [...track(along(paths[0], 0, Infinity, 60)), ...track([end, end, end], 4)],
+      firstWalkEnd: [...track(along(walks.firstWalk.path, 0, Infinity, 15)), ...track(Array(3).fill(walks.firstWalk.path.at(-1)), 4)],
     },
     // The two shared traffic files, as they stood at `now`: Welsh reports a minute old and Scottish works four hours old.
     traffic: { now, wales: bulletin(now - 60_000), scotland: scottishWorks(now - 4 * 3_600_000) },

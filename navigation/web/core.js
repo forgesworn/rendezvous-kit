@@ -4,6 +4,12 @@
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+/** A journey's stages in travel order, as the core numbers them. */
+const stageCode = (stage) => {
+  const code = { firstWalk: 0, road: 1, walk: 2 }[stage]
+  if (code === undefined) throw Error('No such stage')
+  return code
+}
 
 /** Load the core from bytes or a same-origin URL. */
 export async function loadCore(source = new URL('./core.wasm', import.meta.url)) {
@@ -66,6 +72,10 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
       const h = owned(handle(call(x.nav_plan_new, [request, response])), x.nav_plan_free)
       return {
         summary: () => take(x.nav_plan_summary(h.ptr)),
+        /** The walking request for option `index`'s first ('firstWalk') or final ('walk') walk. */
+        walkRequest: (index, stage) => take(x.nav_plan_walk_request(h.ptr, index, stageCode(stage))),
+        /** Check the router's answer to that request; returns the updated summary. */
+        walk: (index, stage, response) => take(call((p, l) => x.nav_plan_walk(h.ptr, index, stageCode(stage), p, l), [response])),
         /** Match a snapshot from 'wales' or 'scotland' as it stands at `now`. */
         traffic: (bulletin, now, source = 'wales') => {
           const code = { wales: 0, scotland: 1 }[source]
@@ -76,11 +86,16 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
         free: h.free,
       }
     },
-    /** Prepare to follow a saved journey. Free it when guidance stops. */
-    guide(journey) {
-      const h = owned(handle(call(x.nav_guide_new, [journey])), x.nav_guide_free)
+    /** Prepare to follow one stage of a saved journey ('firstWalk', 'road'
+     * or 'walk'; the road by default). Free it when guidance stops. */
+    guide(journey, stage = 'road') {
+      const h = owned(handle(call((p, l) => x.nav_guide_open(p, l, stageCode(stage)), [journey])), x.nav_guide_free)
       return {
         info: () => take(x.nav_guide_info(h.ptr)),
+        /** The request for a new route for this stage from a position. */
+        reroute: (lat, lon) => take(x.nav_guide_reroute(h.ptr, lat, lon)),
+        /** Follow the router's answer in place when it still fits; returns the new info. */
+        replace: (request, response) => take(call((a, b, c, d) => x.nav_guide_replace(h.ptr, a, b, c, d), [request, response])),
         fix: (lat, lon, accuracy, time) => take(x.nav_guide_fix(h.ptr, lat, lon, accuracy, time)),
         reset: () => x.nav_guide_reset(h.ptr),
         free: h.free,
@@ -91,6 +106,18 @@ export async function loadCore(source = new URL('./core.wasm', import.meta.url))
       const h = owned(handle(call(x.nav_towns_new, [rows])), x.nav_towns_free)
       return {
         search: (query) => take(call((p, l) => x.nav_towns_search(h.ptr, p, l), [query])),
+        free: h.free,
+      }
+    },
+    /** Index the town list with a landmark list and an RVS1 street index
+     * (uncompressed bytes; either may be empty). `complete` marks the
+     * planner's full venue and street lists rather than the bundled subsets.
+     * Searching sends nothing. */
+    directory(towns, landmarks = new Uint8Array(), streets = new Uint8Array(), complete = false) {
+      const h = owned(handle(call(x.nav_directory_new, [towns, landmarks, streets], complete ? 1 : 0)), x.nav_directory_free)
+      return {
+        /** `near` is a point already chosen, such as the other end of the trip. */
+        search: (text, near) => take(call((p, l) => x.nav_directory_search(h.ptr, p, l), [near ? { text, near } : { text }])),
         free: h.free,
       }
     },

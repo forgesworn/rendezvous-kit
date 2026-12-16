@@ -82,6 +82,41 @@ pub fn parse(bytes: &[u8]) -> Result<Value, &'static str> {
     Ok(value)
 }
 
+/// Parse a document that must be one JSON array, handing each element to
+/// `each` as soon as it is read, so a long list never exists as one tree.
+/// The document is checked as strictly as by [`parse`]; on an error, the
+/// elements already handed over stay with the caller.
+pub fn each_element(bytes: &[u8], mut each: impl FnMut(Value)) -> Result<(), &'static str> {
+    let mut reader = Reader { bytes, at: 0 };
+    reader.space();
+    if reader.bytes.get(reader.at) != Some(&b'[') {
+        return Err("Expected an array");
+    }
+    reader.at += 1;
+    reader.space();
+    if reader.bytes.get(reader.at) == Some(&b']') {
+        reader.at += 1;
+    } else {
+        loop {
+            each(reader.value(1)?);
+            reader.space();
+            match reader.bytes.get(reader.at) {
+                Some(b',') => reader.at += 1,
+                Some(b']') => {
+                    reader.at += 1;
+                    break;
+                }
+                _ => return Err("Expected , or ]"),
+            }
+        }
+    }
+    reader.space();
+    if reader.at != bytes.len() {
+        return Err("Unexpected data after JSON");
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     fn space(&mut self) {
         while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.bytes.get(self.at) {
@@ -431,6 +466,20 @@ mod tests {
         }
         let deep = "[".repeat(100) + &"]".repeat(100);
         assert!(parse(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn elements_match_a_whole_parse() {
+        for doc in ["[]", " [ 1 , [2, {\"a\": [3]}], \"x\" ] ", "[null,true,false,-0.5e3]"] {
+            let mut seen = Vec::new();
+            each_element(doc.as_bytes(), |v| seen.push(v)).unwrap();
+            assert_eq!(Value::Arr(seen), parse(doc.as_bytes()).unwrap(), "{doc}");
+        }
+        for bad in ["", "{}", "1", "[1,]", "[1", "[1] 2", "[[[", "[1 2]"] {
+            assert!(each_element(bad.as_bytes(), |_| {}).is_err(), "{bad}");
+        }
+        let deep = "[".repeat(100) + &"]".repeat(100);
+        assert!(each_element(deep.as_bytes(), |_| {}).is_err());
     }
 
     #[test]

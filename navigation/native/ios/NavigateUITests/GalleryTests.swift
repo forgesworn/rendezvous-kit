@@ -27,8 +27,9 @@ final class GalleryTests: XCTestCase {
         case "plan": return app.textFields["to"]
         case "privacy": return app.staticTexts["Privacy and data"].firstMatch
         case "plan-matches": return app.buttons.containing(NSPredicate(format: "label CONTAINS 'Cardiff'")).firstMatch
+        case "plan-places": return text("label CONTAINS 'OpenStreetMap contributors'")
         case "plan-error": return text("label CONTAINS 'Choose a destination'")
-        case "routes-1", "routes-2", "routes-3", "routes-saved": return app.buttons["start"]
+        case "routes-1", "routes-2", "routes-3", "routes-gap", "routes-saved": return app.buttons["start"]
         case "plan-saved", "plan-offline-saved": return app.buttons["open-saved"]
         case "routes-traffic": return app.buttons.containing(NSPredicate(format: "label CONTAINS 'report nearby'")).firstMatch
         case "routes-traffic-stale": return text("label CONTAINS 'Welsh reports have expired'")
@@ -37,11 +38,18 @@ final class GalleryTests: XCTestCase {
         case "guide-following": return text("identifier == 'turn-text' AND label BEGINSWITH 'Turn right onto Westgate Street'")
         case "guide-then": return text("label BEGINSWITH 'Then'")
         case "guide-roundabout": return text("identifier == 'turn-text' AND label CONTAINS '2nd exit'")
+        case "guide-lanes": return text("label BEGINSWITH 'Lanes 1–2, 4 of 7'")
         case "guide-uncertain": return text("label CONTAINS 'Position unclear'")
         case "guide-away": return text("label == 'Off route'")
         case "guide-rerouting": return app.buttons["Finding a new route…"]
         case "guide-rerouted": return text("label CONTAINS 'New route ready'")
         case "guide-arrived", "guide-arrived-gap": return text("label == 'Arrived'")
+        case "routes-walks": return text("identifier == 'walks-note' AND label BEGINSWITH 'First walk · '")
+        case "guide-first-walk-end": return app.buttons["Next · Drive"]
+        case "guide-road-end": return app.buttons["Next · Final walk"]
+        // The picker's readout appears once its map has settled after the first layout.
+        case "picker-wide": return text("identifier == 'picker-readout' AND label CONTAINS 'Zoom in'")
+        case "picker-ready": return app.buttons["picker-use"]
         default: return app.staticTexts["consent-title"]
         }
     }
@@ -78,7 +86,7 @@ final class GalleryTests: XCTestCase {
         let fixtures = try setting("NAV_GALLERY")
         let folder = URL(fileURLWithPath: try setting("NAV_GALLERY_OUT"))
         let device = env["NAV_GALLERY_DEVICE"] ?? "iphone"
-        let states = list("GALLERY_STATES", "plan,plan-matches,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-save,consent-traffic,routes-1,routes-2,routes-3,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,privacy")
+        let states = list("GALLERY_STATES", "plan,plan-matches,plan-places,plan-error,plan-saved,plan-offline-saved,consent-route,consent-follow,consent-postcode,consent-location,consent-reroute,consent-walk,consent-save,consent-traffic,consent-lists,picker-wide,picker-ready,routes-1,routes-2,routes-3,routes-gap,routes-walks,routes-traffic,routes-traffic-stale,routes-saved,delete-confirm,guide-waiting,guide-following,guide-then,guide-roundabout,guide-lanes,guide-uncertain,guide-away,guide-rerouting,guide-rerouted,guide-arrived,guide-arrived-gap,guide-first-walk-end,guide-road-end,privacy")
         let orients = list("GALLERY_ORIENTS", "portrait,landscape")
         let modes = list("GALLERY_MODES", "light,dark")
         let sizes = list("GALLERY_SIZES", "L,AX5")
@@ -107,6 +115,13 @@ final class GalleryTests: XCTestCase {
                             app.terminate()
                             continue
                         }
+                        // The first launch after the simulator turns can come up before the turn reaches it:
+                        // turn again, wait, and name the shot if it still has the wrong shape.
+                        let wanted = orient == "landscape"
+                        let wide = { let frame = app.windows.firstMatch.frame; return frame.width > frame.height }
+                        if wide() != wanted { XCUIDevice.shared.orientation = wanted ? .landscapeLeft : .portrait }
+                        for _ in 0..<20 where wide() != wanted { Thread.sleep(forTimeInterval: 0.25) }
+                        if wide() != wanted { XCTFail("\(name): the window did not turn \(orient)") }
                         // Layout and the sheet's own animation settle after the state exists.
                         Thread.sleep(forTimeInterval: 1.0)
                         try screenshot().write(to: folder.appendingPathComponent(name + ".png"))
@@ -130,31 +145,37 @@ final class GalleryTests: XCTestCase {
                                     let pinned = [app.buttons["stop"], app.switches["Voice"], app.buttons["save"], app.buttons["start"]]
                                         .filter { $0.exists }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
                                     let underPinned = issue.compactDescription.hasPrefix("Contrast failed") && (issue.element?.frame.intersects(pinned) ?? false)
-                                    // Beside a dark fill (the new-route button off route, the "New route ready." banner) the audit
+                                    // Beside a dark fill (the new-route button off route, the "New route ready." banner, the Next button
+                                    // at the end of a stage, above "Location stopped.") the audit
                                     // judges the arrival lines failed, although they are guide tokens on white (7.59:1 at their
                                     // palest). The same run measures them from the pixels on iPhone and iPad at the default text size
                                     // (scripts/contrast-guidance.mjs, which fails under 7:1); at AX5 they are the same tokens, read by
                                     // eye. Recorded here, not counted.
                                     let arrival = name.hasPrefix("guide-") && issue.compactDescription.hasPrefix("Contrast failed")
-                                        && (issue.element.map { $0.label.hasPrefix("Arrive about") || $0.label.contains(" · ") } ?? false)
+                                        && (issue.element.map { element in ["Arrive about", "First walk ends about", "Road route ends about", "Location stopped."].contains { element.label.hasPrefix($0) } || element.label.contains(" · ") } ?? false)
                                     // On iPad a consent sheet floats over the screen it was asked from. That screen's text shows dimmed
                                     // behind it but is hidden from VoiceOver while the sheet is up, which the audit reports as text
                                     // without an element.
                                     let behindSheet = name.hasPrefix("consent-") && name.hasSuffix("-ipad") && issue.element == nil
+                                        && issue.compactDescription.hasPrefix("Potentially inaccessible text")
+                                    // The iPad map picker is a sheet too, with the plan dimmed beside it, and its map draws town names,
+                                    // which are not elements: the two nearest the pin are in the readout and the map's value, the
+                                    // rest are a picture of the area. The audit names no element, so it is either of the two.
+                                    let pickerSheet = name.hasPrefix("picker-") && name.hasSuffix("-ipad") && issue.element == nil
                                         && issue.compactDescription.hasPrefix("Potentially inaccessible text")
                                     // The audit resolves colours with the device's own appearance, not the window's, so in dark it
                                     // judges light-mode colours on dark fills: the plan error line uses the dark token #FF8A80 on
                                     // black (9.2:1 by token) but is judged as #B3261E. The guidance pairs are measured from the pixels instead
                                     // (scripts/contrast-guidance.mjs); recorded here, not counted.
                                     let darkAudit = mode == "dark" && (issue.compactDescription.hasPrefix("Contrast failed") || issue.compactDescription.hasPrefix("Contrast nearly passed"))
-                                    // On Routes and the consent sheet the audit says button labels and two unnamed labels "may be" clipped at larger sizes, but
-                                    // the AX5 shots of the same state show them wrapping in full; read by eye, not a failure.
+                                    // On Routes, the map picker and the consent sheet the audit says button labels and two unnamed labels "may be" clipped at
+                                    // larger sizes, but the AX5 shots of the same state show them wrapping in full; read by eye, not a failure.
                                     // The delete confirmation is UIKit's own alert, so its fonts and text are the system's to scale.
                                     let systemAlert = name.hasPrefix("delete-confirm")
-                                    let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
+                                    let routesLabel = systemAlert || (name.hasPrefix("routes-") || name.hasPrefix("consent-") || name.hasPrefix("picker-") || name.contains("-saved-")) && issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType != .textField
                                     // Plan with a saved route: the audit samples the large title's blur behind the bar and calls the collapsed title unlabelled text.
                                     let savedPlan = name.contains("-saved-") && (issue.compactDescription.hasPrefix("Contrast nearly passed") || issue.compactDescription.hasPrefix("Potentially inaccessible text"))
-                                    if savedPlan || capped || underPinned || arrival || behindSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }
+                                    if savedPlan || capped || underPinned || arrival || behindSheet || pickerSheet || darkAudit || routesLabel || (issue.compactDescription.hasPrefix("Text clipped") && issue.element?.elementType == .textField) { self.accepted.append(line) } else { self.audits.append(line) }
                                     return true
                                 }
                             } catch { audits.append("\(name): the audit could not run: \(error)") }
@@ -164,7 +185,7 @@ final class GalleryTests: XCTestCase {
                 }
             }
         }
-        let note = accepted.isEmpty ? "" : "\nAccepted (text fields scroll their text instead of wrapping, guidance sizes are capped by design, text scrolled under the pinned controls is sampled half over them, arrival lines beside a dark fill and dark-mode contrast (both measured from pixels instead), text dimmed behind an iPad consent sheet, and Routes and consent labels the AX5 shots show unclipped; \(accepted.count) warnings):\n" + accepted.joined(separator: "\n") + "\n"
+        let note = accepted.isEmpty ? "" : "\nAccepted (text fields scroll their text instead of wrapping, guidance sizes are capped by design, text scrolled under the pinned controls is sampled half over them, arrival lines beside a dark fill and dark-mode contrast (both measured from pixels instead), text dimmed behind an iPad consent or picker sheet and the picker's drawn town names, and Routes and consent labels the AX5 shots show unclipped; \(accepted.count) warnings):\n" + accepted.joined(separator: "\n") + "\n"
         try ((audits.isEmpty ? "Every shot passes performAccessibilityAudit().\n" : audits.joined(separator: "\n") + "\n") + note)
             .write(to: folder.appendingPathComponent("audit-\(device)-\(modes.joined(separator: "+")).txt"), atomically: true, encoding: .utf8)
         print("  ok  gallery: \(written.count) shots, \(audits.count) audit issues")

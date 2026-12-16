@@ -14,6 +14,9 @@ fun main() {
         else check(g != null && GLYPH_PATHS.containsKey(g.shape), "type $type has a glyph")
     }
     check(glyphFor(null) == null, "an absent type draws nothing")
+    check(missedWay(0.0, 0.0) == null, "a route that reaches both ends misses nothing")
+    check(missedWay(0.0, 120.2) == "Ends about 120 m from the destination", "a road that ends short")
+    check(missedWay(1234.0, 40.0) == "Starts about 1.2 km from your start and ends about 40 m from the destination", "both ends")
     check(glyphFor(10) == Glyph("right", false, null), "right")
     check(glyphFor(15) == Glyph("right", true, null), "left is the right glyph mirrored")
     check(glyphFor(7)?.shape == "straight", "becomes shows straight")
@@ -36,5 +39,14 @@ fun main() {
     check(buzzFor(null, true, false) == Buzz.DEVIATION, "deviation buzzes")
     check(buzzFor(null, false, true) == Buzz.ARRIVED, "arrival buzzes")
     check(buzzFor("approach", false, false) == null, "other prompts do not")
-    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics")
+    check(nearWords(emptyList()) == "", "no names, no words")
+    check(nearWords(listOf("Butetown", "Atlantic Wharf", "Grangetown")) == "Near Butetown and Atlantic Wharf", "the two nearest names")
+    // Lanes: the way to follow last and at full weight, left arrows mirrored, as web/glyphs.js.
+    check(laneMarks(Lane(listOf("straight", "left"), true, "left")) == listOf(LaneMark("straight", false, true), LaneMark("right", true, false)), "the way to follow is drawn last")
+    check(laneMarks(Lane(emptyList(), false, null)) == listOf(LaneMark("none", false, false)), "an unmarked lane is a dash")
+    check(laneMarks(Lane(listOf("slight left", "uturn"), false, null)).map { it.shape } == listOf("slight right", "uturn"), "no thin arrows without a choice")
+    check(listOf(Lane(emptyList(), true, "left"), Lane(emptyList(), false, "left"), Lane(emptyList(), false, null)).map(::laneKind) == listOf("preferred", "possible", "other"), "lane kinds")
+    for (d in listOf("sharp left", "left", "slight left", "straight", "slight right", "right", "sharp right", "uturn"))
+        check(LANE_ARROWS.containsKey(d.replace("left", "right")), "an arrow for $d")
+    println("Android UI helpers passed: glyphs 0 to 38, leg distances, announcements, haptics, lanes")
 }

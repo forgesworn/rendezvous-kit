@@ -29,8 +29,9 @@ class GuideText {
     var thenAfter = ""
     var type: Int? = null
     var exit: Int? = null
-    /** Planned arrival time, and the trip detail line. */
+    /** Planned arrival time, and the trip detail line. [eta] starts with [etaLabel]. */
     var eta = ""
+    var etaLabel = "Arrive about "
     var remaining = ""
     var status = ""
     var waiting = false
@@ -41,6 +42,8 @@ class GuideText {
     var lon = Double.NaN
     /** The arrival line, shown in place of the trip once arrived. */
     var arrival = ""
+    /** The lanes for the junction ahead, while the core reports one. */
+    var lanes: LaneCue? = null
 }
 
 /** The report files fetched for the open routes, and how they were last judged. */
@@ -71,7 +74,13 @@ object Visit {
     var from: Place? = null
     var mode = "drive"
     val avoid = linkedSetOf<String>()
-    var towns: NavCore.Towns? = null
+    var places: NavCore.Directory? = null
+    /**
+     * The planner's full lists: idle, loading, failed or ready. Fetched only
+     * after consent, held in memory for this process and never saved.
+     */
+    var fullLists = "idle"
+    var fullListsError = ""
     var plan: NavCore.Plan? = null
     var planTo = ""
     var summary = JSONArray()
@@ -113,6 +122,14 @@ object Visit {
     var session: NavCore.Guide? = null
     var info: JSONObject? = null
     var following = false
+    /** Set when a stage of a journey with walks ends: the stage Next opens. Location is off until then. */
+    var nextStage: NavCore.Stage? = null
+    /** The road's own gap to the destination as its stage opened, kept through a new route to the road's end. */
+    private var stageGap = 0
+    /** Whether a walk is being checked. */
+    var checkingWalk = false
+    /** Bumped when a walk check changes the summary, so the cards are drawn again. */
+    var summaryRev = 0
     /** Whether guidance carries on out of sight, under the guidance notification. */
     var background = false
     var arrived = false
@@ -277,7 +294,8 @@ object Visit {
     fun back() {
         if (leftAt > 0 && System.currentTimeMillis() - leftAt > Config.IDLE_VISIT_MS) expire()
         leftAt = 0
-        if (!following) return
+        // The gallery feeds its own fixes and never reads the device's position.
+        if (!following || gallery) return
         // Notifications allowed since guidance paused: it may now carry on out of sight.
         if (!background && GuidanceService.allowed(app)) {
             background = runCatching { GuidanceService.start(app) }.isSuccess
@@ -309,6 +327,45 @@ object Visit {
 
     /** Open a plan made from fixture bytes, as the gallery does. */
     fun galleryPlan(made: NavCore.Plan, name: String) = openPlan(made, name)
+
+    // ---------- Walks ----------
+    /**
+     * Ask the router for a walking route between the chosen road route and a
+     * pin, after consent; the core keeps it only if it meets both points.
+     */
+    fun checkWalk(stage: NavCore.Stage) {
+        val made = plan ?: return
+        val index = selected
+        val first = stage == NavCore.Stage.FIRST_WALK
+        val gap = summary.getJSONObject(index).getJSONArray("gaps").getDouble(if (first) 0 else 1)
+        val req = runCatching { made.walkRequest(index, stage) }.getOrElse { return }
+        checkingWalk = true
+        routesStatus = if (first) "Checking the path to the road…" else "Checking the path to your destination…"
+        work.execute {
+            val outcome = runCatching {
+                val bytes = Service.request("api/route", NavCore.routeRequest(req), limit = 4 shl 20, timeout = 30_000)
+                String(bytes, Charsets.UTF_8)
+            }
+            main.post {
+                checkingWalk = false
+                if (plan !== made) return@post
+                outcome.mapCatching { tookWalk(made, index, stage, it) }.onFailure {
+                    routesStatus = if (it is Service.Offline) "${it.message} Checking a walk needs a connection."
+                    else "Could not confirm a walking connection. Check access across the ${distance(gap)} gap."
+                }
+                render()
+            }
+        }
+    }
+
+    /** Add a walk from fixture bytes, as the gallery does. */
+    fun galleryWalk(stage: NavCore.Stage, response: String) = plan?.let { tookWalk(it, selected, stage, response) }
+
+    private fun tookWalk(made: NavCore.Plan, index: Int, stage: NavCore.Stage, response: String) {
+        summary = parsed(made.walk(index, stage, response)) as JSONArray
+        summaryRev++
+        routesStatus = if (stage == NavCore.Stage.FIRST_WALK) "First walk added." else "Final walk added."
+    }
 
     private fun openPlan(made: NavCore.Plan, name: String) {
         stopGuidance()
@@ -458,13 +515,18 @@ object Visit {
         renderGuide()
     }
 
-    /** Start following [journey]; returns why it cannot, or null. */
-    fun startGuidance(journey: String, quiet: Boolean = false): String? {
+    /**
+     * Start following [journey] from [stage], or from its first stage: the
+     * first walk when it has one. Returns why it cannot, or null.
+     */
+    fun startGuidance(journey: String, quiet: Boolean = false, stage: NavCore.Stage? = null): String? {
         stopGuidance()
-        val made = runCatching { NavCore.guide(journey) }.getOrElse { return reason(it) }
+        val open = stage ?: if (runCatching { JSONObject(journey).has("firstWalk") }.getOrDefault(false)) NavCore.Stage.FIRST_WALK else NavCore.Stage.ROAD
+        val made = runCatching { NavCore.guide(journey, open) }.getOrElse { return reason(it) }
         val details = parsed(made.info()) as JSONObject
         session = made
         info = details
+        stageGap = if (details.optString("stage") == "road") details.optInt("endGap", 0) else 0
         this.journey = journey
         following = true
         arrived = false
@@ -476,12 +538,14 @@ object Visit {
         guide.type = first.optInt("type", -1).takeIf { first.has("type") }
         guide.exit = first.optInt("roundaboutExit", 0).takeIf { first.has("roundaboutExit") }
         setThen(0, null)
-        guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
+        guide.etaLabel = etaLabel(details)
+        guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
         // Before the first fix the trip shows the plan: its time and whole distance.
         guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
         guide.status = "Waiting for your position…"
         guide.waiting = true
         guide.away = false
+        setLanes(null)
         guide.uncertain = false
         guide.arrival = ""
         guide.lat = Double.NaN
@@ -500,76 +564,78 @@ object Visit {
         return null
     }
 
+    /** What the time line says: the end of this stage when another follows it. */
+    private fun etaLabel(details: JSONObject) = when {
+        details.optString("stage") == "firstWalk" -> "First walk ends about "
+        details.has("next") -> "Road route ends about "
+        else -> "Arrive about "
+    }
+
     /**
-     * The request for a new route from the last position to this route's end,
-     * by the same mode and avoiding the same roads; null unless off route with
-     * a position to start from. Asked for every time, and never sent unasked.
+     * The core's request for a new route from the last position to this
+     * stage's end, by the same mode and avoiding the same roads; null unless
+     * off route with a current position to start from. Asked for every time,
+     * and never sent unasked.
      */
-    fun rerouteRequest(): JSONObject? {
+    fun rerouteRequest(): String? {
         if (!following || !guide.away || rerouting) return null
         val here = lastFix ?: return null
         // Only a current position is sent: not one from before a pause.
         if (abs(System.currentTimeMillis() - here.third) > 20_000) return null
-        val current = journey?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val path = current.getJSONArray("path")
-        val end = path.getJSONArray(path.length() - 1)
-        return JSONObject()
-            .put("from", JSONObject().put("lat", here.first).put("lon", here.second))
-            .put("to", JSONObject().put("lat", end.getDouble(0)).put("lon", end.getDouble(1)))
-            .put("mode", current.getString("mode"))
-            .apply { current.optJSONArray("avoid")?.takeIf { it.length() > 0 }?.let { put("avoid", it) } }
+        return runCatching { session?.reroute(here.first, here.second) }.getOrNull()
     }
 
     /**
-     * Find a new route for [req] and follow it in place of this one, with
-     * location still running. Only the guidance that asked, and is still
-     * following, takes the answer.
+     * Find a new route for [req] and follow it in place, with location still
+     * running, if the core finds it still fits the journey. Only the guidance
+     * that asked, and is still following, takes the answer.
      */
-    fun reroute(req: JSONObject) {
+    fun reroute(req: String) {
         val asked = session ?: return
-        val name = journey?.let { runCatching { JSONObject(it).getString("name") }.getOrNull() } ?: return
         rerouting = true
         notice = ""
         guide.status = "Finding a new route…"
         renderGuide()
         work.execute {
             val outcome = runCatching {
-                val body = NavCore.routeRequest(req.toString())
-                val bytes = Service.request("api/route", body, limit = 16 shl 20, timeout = 30_000)
-                NavCore.plan(req.toString(), String(bytes, Charsets.UTF_8)).use { it.journey(0, name) }
+                val bytes = Service.request("api/route", NavCore.routeRequest(req), limit = 16 shl 20, timeout = 30_000)
+                String(bytes, Charsets.UTF_8)
             }
             main.post {
                 if (session !== asked || !following) return@post
                 rerouting = false
-                outcome.onSuccess { took(it) }
-                outcome.onFailure {
-                    show(if (it is Service.Offline) "${it.message} Head back to the route; a new one needs a connection."
-                    else "No new route: ${reason(it)}", Long.MAX_VALUE)
-                }
+                outcome.mapCatching { parsed(asked.replace(req, it)) as JSONObject }
+                    .onSuccess { took(it) }
+                    .onFailure { refusedReroute(it) }
                 GuidanceService.update(app)
                 renderGuide()
             }
         }
     }
 
-    /** The gallery's reroute states: finding one, or [next] taken. */
-    fun galleryReroute(next: String?) {
-        if (next == null) {
+    private fun refusedReroute(e: Throwable) = show(
+        when {
+            e is Service.Offline -> "${e.message} Head back to the route; a new one needs a connection."
+            reason(e) == "No suitable replacement" -> "No new route that keeps to this journey. Head back to the route."
+            else -> "No new route: ${reason(e)}"
+        },
+        Long.MAX_VALUE,
+    )
+
+    /** The gallery's reroute states: finding one, or the router's [response] taken. */
+    fun galleryReroute(response: String?) {
+        if (response == null) {
             rerouting = true
             guide.status = "Finding a new route…"
-        } else took(next)
+            return
+        }
+        val req = rerouteRequest() ?: return
+        runCatching { parsed(session!!.replace(req, response)) as JSONObject }.onSuccess { took(it) }.onFailure { refusedReroute(it) }
     }
 
-    /** Follow [next] in place of the current route; location keeps running. */
-    private fun took(next: String) {
-        val made = runCatching { NavCore.guide(next) }.getOrElse {
-            return show("No new route: ${reason(it)}", Long.MAX_VALUE)
-        }
-        val details = parsed(made.info()) as JSONObject
-        session?.close()
-        session = made
+    /** Follow the new route the core took in place, as [details]; location keeps running. */
+    private fun took(details: JSONObject) {
         info = details
-        journey = next
         val first = details.getJSONArray("steps").getJSONObject(0)
         guide.away = false
         guide.distance = ""
@@ -577,7 +643,7 @@ object Visit {
         guide.type = first.optInt("type", -1).takeIf { first.has("type") }
         guide.exit = first.optInt("roundaboutExit", 0).takeIf { first.has("roundaboutExit") }
         setThen(0, null)
-        guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
+        guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (details.getDouble("minutes") * 60_000).toLong())
         guide.remaining = duration(details.getDouble("minutes")) + " · " + distance(details.getDouble("metres"))
         show("New route ready.", System.currentTimeMillis() + 4_000)
         say("New route ready.")
@@ -630,6 +696,7 @@ object Visit {
         if (!following || !(gallery || locator.watching)) return
         if (!time.isFinite() || abs(System.currentTimeMillis() - time) > 20_000) {
             guide.status = "Waiting for a fresh position."
+            setLanes(null)
             GuidanceService.update(app)
             return renderGuide()
         }
@@ -637,14 +704,42 @@ object Visit {
         guide.waiting = false
         val out = runCatching { parsed(active.fix(lat, lon, accuracy, time)) as JSONObject }.getOrNull()
         if (out != null) lastFix = Triple(lat, lon, time)
-        if (out == null || runCatching { follow(out) }.isFailure) guide.status = "Waiting for a fresh position."
+        if (out == null || runCatching { follow(out, time) }.isFailure) {
+            guide.status = "Waiting for a fresh position."
+            setLanes(null)
+        }
         if (following) GuidanceService.update(app)
         if (arrived) render() else renderGuide()
     }
 
-    private fun follow(out: JSONObject) {
+    /** A lane cue lasts 5 s from its fix, so a lost signal never leaves an old junction up.
+     *  The gallery keeps it, so a shot taken later still shows the state it built. */
+    private val laneExpiry = Runnable {
+        guide.lanes = null
+        if (following) renderGuide()
+    }
+
+    private fun setLanes(cue: LaneCue?) {
+        main.removeCallbacks(laneExpiry)
+        guide.lanes = cue
+        if (cue != null && !gallery) main.postDelayed(laneExpiry, max(0L, 5000L - abs(System.currentTimeMillis() - cue.at.toLong())))
+    }
+
+    private fun laneCue(lane: JSONObject?, time: Double): LaneCue? {
+        lane ?: return null
+        val rows = lane.getJSONArray("lanes")
+        val lanes = (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            val ways = row.getJSONArray("directions")
+            Lane((0 until ways.length()).map { ways.getString(it) }, row.getBoolean("active"), row.optString("selected").takeIf { row.has("selected") })
+        }
+        return LaneCue(lane.getInt("order"), lanes, lane.getDouble("until"), lane.getString("choice"), lane.getString("described"), time, lane.optBoolean("atTurn"))
+    }
+
+    private fun follow(out: JSONObject, time: Double) {
         guide.uncertain = false
         guide.away = false
+        setLanes(if (out.getString("state") == "following") laneCue(out.optJSONObject("lane"), time) else null)
         when (out.getString("state")) {
             "uncertain" -> {
                 guide.uncertain = true
@@ -683,7 +778,7 @@ object Visit {
                 guide.exit = out.takeIf { it.has("roundaboutExit") }?.getInt("roundaboutExit")
                 setThen(out.getInt("step"), out.optJSONObject("next"))
                 out.optJSONArray("point")?.let { guide.lat = it.getDouble(0); guide.lon = it.getDouble(1) }
-                guide.eta = "Arrive about " + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
+                guide.eta = guide.etaLabel + clock(System.currentTimeMillis() + (out.getDouble("minutes") * 60_000).toLong())
                 guide.remaining = duration(out.getDouble("minutes")) + " · " + distance(out.getDouble("remaining")) + " left"
                 // Back on a route: a failure no longer applies; "New route ready." stays its 4 seconds.
                 guide.status = if (notice == "New route ready." && noticed()) notice else { notice = ""; "" }
@@ -698,22 +793,41 @@ object Visit {
         }
     }
 
+    /**
+     * The end of this stage. Location stops; with another stage to follow,
+     * the end note says what to do and Next opens it, starting location again.
+     */
     private fun arrive() {
         stopLocation()
         following = false
-        arrived = true
+        setLanes(null)
         endedAway()
-        val gap = info?.optInt("endGap", 0) ?: 0
-        guide.distance = "Arrived"
-        guide.turn = if (gap > 0) "The road ends about $gap m from the destination. Check the way in." else "You have arrived."
+        val details = info ?: JSONObject()
+        val next = details.optString("next").takeIf { it.isNotEmpty() }
+        val note = details.optString("endNote")
+        arrived = next == null
+        nextStage = next?.let {
+            val stages = details.getJSONArray("stages")
+            val at = (0 until stages.length()).indexOfFirst { stages.getString(it) == details.getString("stage") }
+            NavCore.Stage.of(stages.getString(at + 1))
+        }
+        val rerouted = details.optBoolean("rerouted")
+        guide.distance = if (next != null) "" else "Arrived"
+        guide.turn = when {
+            next != null -> note
+            rerouted && (stageGap > 0 || details.optInt("endGap", 0) > 0) -> "The new route ends near the original one. Check access to the destination."
+            stageGap > 0 -> "The road ends about $stageGap m from the destination. Check the way in."
+            else -> "You have arrived."
+        }
         guide.type = 4
         guide.exit = null
         guide.then = ""
         guide.thenAfter = ""
         guide.status = ""
         guide.arrival = "Location stopped. This app did not send your position while you followed the route, except with a new route you asked for."
-        say("You have arrived.")
-        announcer?.prompt("You have arrived.", voiceState == "on")
+        val spoken = if (next != null) note else "You have arrived."
+        say(spoken)
+        announcer?.prompt(spoken, voiceState == "on")
         buzz?.invoke(Buzz.ARRIVED)
     }
 
@@ -725,6 +839,8 @@ object Visit {
 
     fun stopGuidance() {
         gallery = false
+        nextStage = null
+        setLanes(null)
         stopLocation()
         following = false
         lastFix = null

@@ -48,8 +48,18 @@ enum Gallery {
             return navigation.topViewController as! RoutesController
         }
 
-        func guide(_ key: String, _ list: String, then after: ((GuideController) -> Void)? = nil) {
-            let routesScreen = plan(key)
+        let answers = data["answers"] as! [String: Any]
+        /// The walks plan with both walks checked, from the router's fixture answers.
+        func walks() -> RoutesController {
+            let screen = plan("walks")
+            try! trip.tookWalk(trip.plan!, 0, .walk, json(answers["walk"]!))
+            try! trip.tookWalk(trip.plan!, 0, .firstWalk, json(answers["firstWalk"]!))
+            screen.walked(.firstWalk)
+            return screen
+        }
+
+        func guide(_ key: String, _ list: String, stage: NavCore.Stage? = nil, then after: ((GuideController) -> Void)? = nil) {
+            let routesScreen = key == "walks" ? walks() : plan(key)
             let journey = try! made(trip, name: names["to"]!)
             let sequence = fixes[list] ?? []
             // The routes screen must have appeared before guidance covers it: UIKit ends a
@@ -59,7 +69,7 @@ enum Gallery {
                     if attempt < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { start(attempt + 1) } }
                     return
                 }
-                routesScreen.begin(journey, gallery: true)
+                routesScreen.begin(journey, gallery: true, stage: stage)
                 feed(0)
             }
             // The push completes a turn later; the fixes go in once the guide screen has laid out.
@@ -103,34 +113,52 @@ enum Gallery {
         switch state {
         case "plan": break
         case "plan-matches": planScreen.type("Card", into: "to")
+        // Landmarks from the built-in lists, ranked near the chosen start, with their credit.
+        case "plan-places":
+            planScreen.chooseStart(Place(name: names["from"]!, lat: places["castle"]!["lat"] as! Double, lon: places["castle"]!["lon"] as! Double))
+            planScreen.type("Cardiff C", into: "to")
         case "plan-error": planScreen.findRoutes()
         case "consent-route": consent("route", nil, over: planScreen)
         case "consent-follow": consent("follow", nil, over: plan("routes-2"))
         case "consent-postcode": consent("postcode", "CF", over: planScreen)
         case "consent-location": consent("location", nil, over: planScreen)
         case "consent-reroute": consent("reroute", nil, over: planScreen)
+        case "consent-walk": consent("walk", "127", over: plan("walks"))
         case "plan-saved": saved(); planScreen.galleryScrollToEnd()
         case "plan-offline-saved": saved(offline: true)
         case "consent-save": saved(); consent("save", trip.saved?.name, over: plan("routes-2"))
         case "routes-saved": saved(); planScreen.openSaved(animated: false); navigation.view.layoutIfNeeded()
         case "delete-confirm": saved(); planScreen.galleryScrollToEnd(); planScreen.confirmDelete()
         case "consent-traffic": consent("traffic", nil, over: plan("routes-2"))
+        // The map picker: the whole country first, then aimed at the Senedd, close enough to use.
+        case "picker-wide": planScreen.pick("to", centre: nil, across: 6000)
+        case "picker-ready":
+            planScreen.chooseStart(Place(name: names["from"]!, lat: places["castle"]!["lat"] as! Double, lon: places["castle"]!["lon"] as! Double))
+            planScreen.pick("to", centre: (lat: places["senedd"]!["lat"] as! Double, lon: places["senedd"]!["lon"] as! Double), across: 2500)
+        case "consent-lists":
+            planScreen.type("Wales Millennium Centre", into: "to")
+            consent("lists", nil, over: planScreen)
         case "routes-traffic": _ = plan("routes-2"); trafficFixtures().apply(trip)
         // Judged once inside the Welsh reports' lifetime, then again past it, as the device would.
         case "routes-traffic-stale": _ = plan("routes-2"); let f = trafficFixtures(); f.apply(trip); trip.galleryLater(at: f.now + 21 * 60_000)
         case "routes-1": _ = plan("routes-1")
         case "routes-2": _ = plan("routes-2")
         case "routes-3": _ = plan("routes-3", to: names["toLong"]!)
+        case "routes-gap": _ = plan("gap")
+        case "routes-walks": _ = walks()
         case "guide-waiting": guide("routes-2", "waiting")
         case "guide-following": guide("routes-2", "following")
         case "guide-then": guide("routes-2", "then")
         case "guide-roundabout": guide("routes-2", "roundabout")
+        case "guide-lanes": guide("lanes", "lanes")
         case "guide-uncertain": guide("routes-2", "uncertain")
         case "guide-away": guide("routes-2", "away")
         case "guide-rerouting": guide("routes-2", "away") { $0.galleryReroute(nil) }
-        case "guide-rerouted": guide("routes-2", "away") { $0.galleryReroute(try? trip.plan?.journey(1, name: names["to"]!)) }
+        case "guide-rerouted": guide("routes-2", "away") { $0.galleryReroute(json(answers["rerouted"]!)) }
         case "guide-arrived": guide("routes-2", "arrived")
         case "guide-arrived-gap": guide("gap", "arrived")
+        case "guide-first-walk-end": guide("walks", "firstWalkEnd")
+        case "guide-road-end": guide("walks", "arrived", stage: .road)
         case "privacy": navigation.pushViewController(PrivacyController(), animated: false)
         default: fatalError("Unknown gallery state \(state)")
         }

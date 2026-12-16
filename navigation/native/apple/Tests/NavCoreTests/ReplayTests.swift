@@ -4,6 +4,12 @@ import XCTest
 /// Replays the vectors through ``NavCore`` and compares every output byte for
 /// byte with the C harness's on this platform (navigation/native/build/native.tsv),
 /// which in turn agrees with the WebAssembly core.
+/// Binary arguments travel as lower-case hex.
+private func hex(_ text: Substring) -> Data {
+    let digits = Array(text.utf8)
+    return Data(stride(from: 0, to: digits.count, by: 2).map { UInt8(String(decoding: digits[$0 ..< $0 + 2], as: UTF8.self), radix: 16)! })
+}
+
 final class ReplayTests: XCTestCase {
     func testEveryCallMatchesTheCHarness() throws {
         // This platform's C outputs: NAV_NATIVE_TSV on a simulator, else the host's.
@@ -45,13 +51,21 @@ final class ReplayTests: XCTestCase {
             case "plan_summary": expect(line, try plan(f[1]).summary(), f[2])
             case "plan_traffic": expect(line, try plan(f[1]).traffic(String(f[2]), now: n(3), code: UInt32(f[4])!), f[5])
             case "plan_journey": expect(line, try plan(f[1]).journey(UInt32(f[2])!, name: String(f[3])), f[4])
+            case "plan_walk_request": expect(line, try plan(f[1]).walkRequest(UInt32(f[2])!, code: UInt32(f[3])!), f[4])
+            case "plan_walk": expect(line, try plan(f[1]).walk(UInt32(f[2])!, code: UInt32(f[3])!, response: String(f[4])), f[5])
             case "guide_new": made(line, f[1], f[3]) { try NavCore.guide(journey: String(f[2])) }
+            case "guide_open": made(line, f[1], f[4]) { try NavCore.guide(journey: String(f[2]), code: UInt32(f[3])!) }
             case "guide_info": expect(line, try guide(f[1]).info(), f[2])
+            case "guide_reroute": expect(line, try guide(f[1]).reroute(lat: n(2), lon: n(3)), f[4])
+            case "guide_replace": expect(line, try guide(f[1]).replace(request: String(f[2]), response: String(f[3])), f[4])
             case "guide_fix": expect(line, try guide(f[1]).fix(lat: n(2), lon: n(3), accuracy: n(4), time: n(5)), f[6])
             case "guide_reset": try guide(f[1]).reset()
             case "towns_new": made(line, f[1], f[3]) { try NavCore.towns(rows: String(f[2])) }
             case "towns_search": expect(line, try (open[String(f[1])] as! NavCore.Towns).search(String(f[2])), f[3])
-            case "plan_free", "guide_free", "towns_free": open.removeValue(forKey: String(f[1]))!.close()
+            case "directory_new":
+                made(line, f[1], f[6]) { try NavCore.directory(towns: Data(f[2].utf8), landmarks: Data(f[3].utf8), streets: hex(f[4]), complete: f[5] == "1") }
+            case "directory_search": expect(line, try (open[String(f[1])] as! NavCore.Directory).search(String(f[2])), f[3])
+            case "plan_free", "guide_free", "towns_free", "directory_free": open.removeValue(forKey: String(f[1]))!.close()
             case "postcode_area": expect(line, NavCore.postcodeArea(String(f[1])), f[2])
             case "postcode_match": expect(line, NavCore.postcodeMatch(pack: String(f[1]), query: String(f[2])), f[3])
             default: return XCTFail("line \(line): unknown operation \(f[0])")

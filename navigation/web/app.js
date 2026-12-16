@@ -14,7 +14,8 @@ import {
   installShell,
 } from './host.js'
 import { drawMap } from './map.js'
-import { glyphFor, legs, paths } from './glyphs.js'
+import { pickPoint } from './picker.js'
+import { glyphFor, laneArrows, laneKind, laneMarks, legs, paths } from './glyphs.js'
 
 const $ = (id) => document.getElementById(id)
 const service = serviceBase()
@@ -49,6 +50,15 @@ for (const el of document.querySelectorAll('.host')) el.textContent = service.ho
 
 // ---------- Formatting ----------
 const distance = (m) => (m < 1000 ? Math.max(10, Math.round(m / 10) * 10) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km')
+/** Where a route starts or ends away from the pins: straight-line distances, not the walk. */
+const missedWay = (start, end) =>
+  start && end
+    ? 'Starts about ' + distance(start) + ' from your start and ends about ' + distance(end) + ' from the destination'
+    : start
+      ? 'Starts about ' + distance(start) + ' from your start'
+      : end
+        ? 'Ends about ' + distance(end) + ' from the destination'
+        : null
 const duration = (minutes) => {
   const total = Math.max(1, Math.round(minutes))
   const h = Math.floor(total / 60)
@@ -162,15 +172,39 @@ const disclosures = {
     ],
     yes: 'Start guidance',
   }),
-  reroute: () => ({
+  reroute: (staged) => ({
     title: 'New route from here',
     lede: 'A new route is calculated on the server.',
     facts: [
       ['Sent to', service.host],
-      ['What is sent', 'Your current position and the destination.'],
+      ['What is sent', staged ? 'Your current position and where this part of the journey ends.' : 'Your current position and the destination.'],
       ['The server sees', 'Your IP address and where you are now.'],
     ],
     yes: 'Find new route',
+  }),
+  walk: (first, gap) => ({
+    title: first ? 'Check the first walk' : 'Check the final walk',
+    lede: first
+      ? 'The road route starts about ' + distance(gap) + ' from your start, in a straight line.'
+      : 'The road route ends about ' + distance(gap) + ' from the destination, in a straight line.',
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', first ? 'Your start and where the road route begins, nothing else.' : 'Where the road route ends and your destination, nothing else.'],
+      ['The server sees', 'Your IP address and these two points.'],
+      ['Then', 'A walk that reaches both points is added to this route. Check parking and access.'],
+    ],
+    yes: 'Check walk',
+  }),
+  lists: () => ({
+    title: 'Download the full place lists',
+    lede: "The planner's full street and place lists for Great Britain and Ireland, searched on this device.",
+    facts: [
+      ['Sent to', service.host],
+      ['What is sent', 'Nothing about your search. Two shared files, the same for everyone, 16 MB in all.'],
+      ['The server sees', 'Your IP address.'],
+      ['On this device', 'The lists are kept until you close this page.'],
+    ],
+    yes: 'Download',
   }),
   save: () => ({
     title: 'Save for offline use',
@@ -203,8 +237,8 @@ function ask(kind, ...args) {
       'close',
       () => {
         const yes = dialog.returnValue === 'yes'
-        // Saving and rerouting are confirmed every time.
-        if (yes && !['save', 'reroute'].includes(kind)) state.allowed.add(key)
+        // Saving, rerouting and checking a walk are confirmed every time.
+        if (yes && !['save', 'reroute', 'walk'].includes(kind)) state.allowed.add(key)
         resolve(yes)
       },
       { once: true },
@@ -214,17 +248,75 @@ function ask(kind, ...args) {
 }
 
 // ---------- Search ----------
+/** Keep a distance with its unit when a hint wraps: "15 m", "1.8 km". */
+const keepUnits = (text) => text.replace(/(\d) (k?m)\b/g, '$1\u00a0$2')
+
+// The town, landmark and town-centre street lists ship with the app (sw.js
+// keeps them offline), so a search sends nothing and never names its text.
 let directory = null
+let townBytes = null
 function loadDirectory() {
   directory ??= (async () => {
-    const res = await fetch('./shared/cities.json.gz')
-    if (!res.ok) throw Error('The town list could not be loaded.')
-    return core.towns(await gunzip(new Uint8Array(await res.arrayBuffer())))
+    const files = await Promise.all(
+      ['cities.json.gz', 'landmarks.json.gz', 'centres.bin.gz'].map(async (name) => {
+        const res = await fetch('./shared/' + name)
+        if (!res.ok) throw Error('The place lists could not be loaded.')
+        return gunzip(new Uint8Array(await res.arrayBuffer()))
+      }),
+    )
+    townBytes = files[0]
+    return core.directory(...files)
   })().catch((e) => {
     directory = null // try again on the next search
     throw e
   })
   return directory
+}
+
+// The planner's full venue and street lists: two shared files, fetched only
+// after consent and kept in memory for this page. Searching them sends nothing.
+// The row under the matches shows the download: idle, loading, failed or ready.
+const fullLists = { state: 'idle', message: '' }
+async function loadFullLists() {
+  await loadDirectory() // the town rows come from the bundled lists
+  const [venues, streets] = await Promise.all(
+    ['map/venues.json.gz', 'map/streets.bin.gz'].map(async (path) =>
+      gunzip(await request(new URL(path, service), { limit: 24 << 20, timeout: 120000 }), 48 << 20),
+    ),
+  )
+  // Free the bundled lists first: Wasm memory never shrinks, so only one is held.
+  const small = await directory
+  directory = null
+  small.free()
+  directory = Promise.resolve(core.directory(townBytes, venues, streets, true))
+}
+
+async function searchFullLists(which) {
+  const input = $(which)
+  if (!(await ask('lists'))) {
+    input.focus()
+    return status('Full lists not downloaded. The built-in lists stay in use.')
+  }
+  // The other field's row may be pressed while a download runs or after it.
+  if (fullLists.state === 'loading' || fullLists.state === 'ready') return input.focus()
+  Object.assign(fullLists, { state: 'loading', message: '' })
+  status('Downloading the full lists…')
+  showListState()
+  input.focus()
+  try {
+    await loadFullLists()
+    fullLists.state = 'ready'
+    status('The full lists are ready. Searches stay on this device.')
+  } catch (e) {
+    Object.assign(fullLists, { state: 'failed', message: e.message })
+    status('The full lists could not be downloaded. ' + e.message)
+  }
+  showListState()
+}
+
+/** Search both fields again, so each shows the lists' state; a chosen match stays. */
+function showListState() {
+  for (const which of ['to', 'from']) if (!state[which] && $(which).value.trim().length >= 2) search(which)
 }
 
 function choose(which, place) {
@@ -250,7 +342,7 @@ async function search(which) {
       element('span', { className: 'hint', textContent: 'Asks first. Sends only ' + area + '.' }),
     )
     button.addEventListener('click', async () => {
-      if (!(await ask('postcode', area))) return status('Postcode not looked up. Try a town or coordinates.')
+      if (!(await ask('postcode', area))) return status('Postcode not looked up. Try a place, a street or coordinates.')
       try {
         const pack = await gunzip(await request(new URL('postal/' + area + '.json.gz', service), { limit: 8 << 20 }))
         const [hit] = core.postcodeMatch(pack, q)
@@ -262,25 +354,54 @@ async function search(which) {
     })
     return list.replaceChildren(element('li', {}, button))
   }
-  const towns = await loadDirectory()
+  const places = await loadDirectory()
   if (input.value.trim() !== q) return
-  const hits = towns.search(q)
+  // The other end, once chosen, ranks nearby matches first. It stays here.
+  const other = state[which === 'to' ? 'from' : 'to']
+  const hits = places.search(q, other ? { lat: other.lat, lon: other.lon } : undefined)
   list.replaceChildren(
     ...hits.map((hit) => {
       const button = element(
         'button',
         { type: 'button', className: 'result' },
         element('span', { className: 'name', textContent: hit.name }),
-        hit.hint ? element('span', { className: 'hint', textContent: hit.hint }) : null,
+        hit.hint ? element('span', { className: 'hint', textContent: keepUnits(hit.hint) }) : null,
       )
-      button.addEventListener('click', () => choose(which, hit))
+      button.dataset.kind = hit.kind
+      button.addEventListener('click', () => choose(which, { name: hit.label ?? hit.name, lat: hit.lat, lon: hit.lon }))
       return element('li', {}, button)
     }),
   )
-  if (!hits.length) list.replaceChildren(element('li', { className: 'hint', textContent: 'No town matches. Try a postcode or coordinates.' }))
+  if (hits.some((hit) => hit.kind === 'place' || hit.kind === 'street'))
+    list.append(element('li', { className: 'hint credit', textContent: 'Places © OpenStreetMap contributors' }))
+  const ready = fullLists.state === 'ready'
+  if (!hits.length)
+    list.replaceChildren(
+      element('li', { className: 'hint', textContent: (ready ? 'Not in the full lists.' : 'Not in the built-in lists.') + ' Try a town, a postcode or coordinates.' }),
+    )
+  // Coordinates need no list, so the offer stays away from them.
+  if (hits.some((hit) => hit.kind === 'coordinates')) return
+  if (fullLists.state === 'loading') list.append(element('li', { className: 'hint', textContent: 'Downloading the full lists…' }))
+  else if (!ready) {
+    const failed = fullLists.state === 'failed'
+    const more = element(
+      'button',
+      { type: 'button', className: 'result more' },
+      element('span', { className: 'name', textContent: failed ? 'Try the full lists again' : 'Search the full lists' }),
+      element('span', {
+        className: 'hint',
+        textContent: failed ? 'The download failed. ' + fullLists.message : "The planner's full street and place lists. Downloads 16\u00a0MB, after asking.",
+      }),
+    )
+    more.dataset.kind = 'lists'
+    more.addEventListener('click', () => searchFullLists(which))
+    list.append(element('li', {}, more))
+  }
 }
 for (const which of ['to', 'from']) {
   let timer
+  // Open the bundled lists while the traveller starts typing.
+  $(which).addEventListener('focus', () => loadDirectory().catch(() => {}), { once: true })
   $(which).addEventListener('input', () => {
     clearTimeout(timer)
     timer = setTimeout(() => search(which).catch((e) => status(e.message)), 120)
@@ -300,6 +421,35 @@ $('here').addEventListener('click', async () => {
     status(e.message + ' Search for a start instead.')
   }
 })
+
+// Choosing a point on the map. The map is drawn here from the bundled outline
+// and town list, so moving it sends nothing. The point is named as typed
+// coordinates are, by the core.
+let townRows = null
+for (const button of document.querySelectorAll('.pick'))
+  button.addEventListener('click', async () => {
+    const which = button.dataset.field
+    const other = which === 'to' ? 'from' : 'to'
+    let places
+    try {
+      places = await loadDirectory()
+    } catch (e) {
+      return status(e.message)
+    }
+    land ??= fetch('./shared/land.json').then((r) => r.json()).catch(() => null)
+    townRows ??= JSON.parse(new TextDecoder().decode(townBytes)).filter((r) => r[1] === 'GB' || r[1] === 'IE')
+    $('picker-title').textContent = which === 'to' ? 'Choose the destination' : 'Choose the start'
+    // Both ends, as already chosen, to aim by.
+    const marks = [state.from && { ...state.from, kind: 'start' }, state.to && { ...state.to, kind: 'end' }].filter(Boolean)
+    const point = await pickPoint($('picker'), { land: await land, towns: townRows, marks, centre: state[which] ?? state[other] })
+    // Back to the button, as a closed dialog should; WebKit does not focus a clicked button itself.
+    button.focus()
+    if (!point) return
+    const [hit] = places.search(point.lat.toFixed(5) + ', ' + point.lon.toFixed(5)).filter((h) => h.kind === 'coordinates')
+    if (!hit) return status('That point could not be used. Try typing coordinates.')
+    choose(which, { name: hit.name, lat: hit.lat, lon: hit.lon })
+    status((which === 'to' ? 'Destination' : 'Start') + ' set to the point on the map.')
+  })
 
 function status(text) {
   $('status').textContent = text
@@ -445,6 +595,7 @@ function renderRoutes() {
     ...state.summary.map((route, i) => {
       const via = route.via.length ? 'via ' + route.via.slice(0, 2).join(' and ') : null
       const slower = route.slowerSeconds >= 30 ? duration(route.slowerSeconds / 60) + ' slower' : null
+      const missed = missedWay(route.gaps[0], route.gaps[1])
       const flags = [route.toll ? 'Tolls' : null, route.motorway ? 'Motorway' : null, route.ferry ? 'Ferry' : null].filter(Boolean)
       const tag = traffic ? trafficTag(traffic.routes[i] ?? [], traffic.cover[i]) : null
       const reports = traffic?.routes[i] ?? []
@@ -455,6 +606,8 @@ function renderRoutes() {
         ...flags.map((f) => f.toLowerCase()),
         slower,
         via,
+        route.walks,
+        missed?.toLowerCase(),
         tag,
       ].filter(Boolean)
       const input = element('input', { type: 'radio', name: 'route-choice', checked: i === state.selected })
@@ -468,6 +621,8 @@ function renderRoutes() {
         element('span', { className: 'route-distance', textContent: distance(route.metres) }),
         slower ? element('span', { className: 'route-extra', textContent: slower }) : null,
         via ? element('span', { className: 'route-extra', textContent: via }) : null,
+        route.walks ? element('span', { className: 'route-extra', textContent: route.walks }) : null,
+        missed ? element('span', { className: 'route-extra route-missed', textContent: missed }) : null,
         element(
           'span',
           { className: 'tags' },
@@ -497,6 +652,7 @@ function renderRoutes() {
       ),
     ),
   )
+  renderWalks()
   const journey = state.plan.journey(state.selected, state.planTo.name)
   renderSteps(journey)
   drawMap($('canvas'), {
@@ -507,6 +663,55 @@ function renderRoutes() {
     alerts: reports,
   })
 }
+
+// ---------- Walks ----------
+// A road that starts or ends 15-500 m from a pin may add a walking route for
+// that gap, asked for separately; the core checks it meets both points.
+function renderWalks() {
+  const route = state.summary?.[state.selected]
+  const offer = !!route && (route.checkFirstWalk || route.checkWalk || route.walks)
+  $('walks-section').hidden = !offer
+  if (!offer) return
+  $('check-first-walk').hidden = !route.checkFirstWalk
+  $('check-walk').hidden = !route.checkWalk
+  const access = state.request.mode === 'cycle' ? 'Check cycle parking and access.' : 'Check parking and access.'
+  $('walks-note').textContent = route.walks ? route.walks + '. ' + access : 'Optional. A walking route across the gap, asked for separately.'
+}
+async function checkWalk(key) {
+  const plan = state.plan
+  const index = state.selected
+  const first = key === 'firstWalk'
+  const gap = state.summary[index].gaps[first ? 0 : 1]
+  if (!(await ask('walk', first, gap))) return ($('routes-status').textContent = 'No request sent.')
+  if (state.plan !== plan) return
+  let req
+  try {
+    req = plan.walkRequest(index, key)
+  } catch {
+    return
+  }
+  // One check at a time.
+  const buttons = [$('check-first-walk'), $('check-walk')]
+  for (const b of buttons) b.disabled = true
+  $('routes-status').textContent = first ? 'Checking the path to the road…' : 'Checking the path to your destination…'
+  try {
+    const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 4 << 20, timeout: 30000 })
+    if (state.plan !== plan) return
+    state.summary = plan.walk(index, key, bytes)
+    $('routes-status').textContent = first ? 'First walk added.' : 'Final walk added.'
+    renderRoutes()
+  } catch (e) {
+    if (state.plan !== plan) return
+    $('routes-status').textContent =
+      e.offline || !navigator.onLine
+        ? (navigator.onLine ? e.message : 'You are offline.') + ' Checking a walk needs a connection.'
+        : 'Could not confirm a walking connection. Check access across the ' + distance(gap) + ' gap.'
+  } finally {
+    for (const b of buttons) b.disabled = false
+  }
+}
+$('check-first-walk').addEventListener('click', () => checkWalk('firstWalk'))
+$('check-walk').addEventListener('click', () => checkWalk('walk'))
 
 function renderSteps(journey) {
   const guide = core.guide(journey)
@@ -655,6 +860,41 @@ function setGlyph(type, roundaboutExit, away = false) {
   slot.replaceChildren(glyph.svg, ...(glyph.count ? [element('b', { className: 'turn-count', textContent: String(glyph.count) })] : []))
 }
 
+// Lanes ahead: the core's diagram, redrawn only when the junction changes. A cue
+// lasts 5 s from its fix, so a lost signal never leaves an old junction up.
+function setLanes(lane, time) {
+  clearTimeout(state.laneExpiry)
+  if (!lane) {
+    state.laneOrder = null
+    return ($('lanes').hidden = true)
+  }
+  $('lanes').hidden = false
+  // At the turn itself the turn's own distance says when; "In N m" would repeat it.
+  $('lanes-when').hidden = !!lane.atTurn
+  $('lanes-when').textContent = lane.atTurn ? '' : 'In ' + distance(lane.until)
+  if (state.laneOrder !== lane.order) {
+    state.laneOrder = lane.order
+    $('lanes-choice').textContent = lane.choice
+    $('lanes-row').setAttribute('aria-label', lane.described)
+    $('lanes-row').replaceChildren(...lane.lanes.map(laneTile))
+  }
+  state.laneExpiry = setTimeout(() => setLanes(null), Math.max(0, 5000 - Math.abs(Date.now() - time)))
+}
+function laneTile(lane) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 32 36')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const mark of laneMarks(lane)) {
+    const path = document.createElementNS(ns, 'path')
+    path.setAttribute('d', laneArrows[mark.shape])
+    if (mark.mirror) path.setAttribute('transform', 'translate(32 0) scale(-1 1)')
+    if (mark.thin) path.setAttribute('class', 'thin')
+    svg.append(path)
+  }
+  return element('span', { className: laneKind(lane) }, svg)
+}
+
 // Then: the following step, with its distance only when the core reports it as close.
 function setThen(step, next) {
   const row = $('then')
@@ -670,9 +910,12 @@ function setThen(step, next) {
 function setTrip(minutes, left, planned = false) {
   $('arrival').hidden = true
   document.querySelector('.guide-bar .trip').hidden = false
-  $('eta').replaceChildren('Arrive about ', element('b', { textContent: clock(Date.now() + minutes * 60000) }))
+  $('eta').replaceChildren(endsAbout(), element('b', { textContent: clock(Date.now() + minutes * 60000) }))
   $('left').textContent = planned ? duration(minutes) + ' · ' + distance(left) : duration(minutes) + ' · ' + distance(left) + ' left'
 }
+/** The time line names the end of this stage when another follows. */
+const endsAbout = () =>
+  state.info.stage === 'firstWalk' ? 'First walk ends about ' : state.info.next ? 'Road route ends about ' : 'Arrive about '
 
 function wakeWarning() {
   if (state.wakeNoted) return
@@ -696,12 +939,16 @@ function releaseScreen() {
   wake?.release?.().catch?.(() => {})
 }
 
-async function startGuidance(journey) {
+/** Follow `journey` from `stage`, or from its first stage: the first walk when it has one. */
+async function startGuidance(journey, stage) {
   if (!(await ask('follow'))) return ($('routes-status').textContent = 'Location not used. You can still read the directions below.')
   stopGuidance()
   state.journey = journey
-  state.session = core.guide(journey)
+  state.session = core.guide(journey, stage ?? (journey.firstWalk ? 'firstWalk' : 'road'))
   state.info = state.session.info()
+  // The road's own gap to the destination, kept through a new route, which ends at the road's end.
+  state.stageGap = state.info.stage === 'road' ? (state.info.endGap ?? 0) : 0
+  state.nextStage = null
   state.arrived = false
   state.paused = false
   show('guide')
@@ -711,9 +958,11 @@ async function startGuidance(journey) {
   $('turn-distance').textContent = ''
   $('turn-text').textContent = state.info.steps[0].text
   setThen(0, null)
+  setLanes(null)
   setTrip(state.info.minutes, state.info.metres, true)
   $('reroute').hidden = true
   $('reroute').disabled = false
+  $('next-stage').hidden = true
   guideStatus('Waiting for your position…', true)
   drawGuide(null)
   state.stopWatch = watchLocation(onFix, onLocationError)
@@ -740,14 +989,19 @@ function say(text) {
 
 function onFix(lat, lon, accuracy, time) {
   if (!state.session) return
-  if (!Number.isFinite(time) || Math.abs(Date.now() - time) > 20000) return guideStatus('Waiting for a fresh position.')
+  if (!Number.isFinite(time) || Math.abs(Date.now() - time) > 20000) {
+    setLanes(null)
+    return guideStatus('Waiting for a fresh position.')
+  }
   waitForFix()
   let out
   try {
     out = state.session.fix(lat, lon, accuracy, time)
   } catch {
+    setLanes(null)
     return guideStatus('Waiting for a fresh position.')
   }
+  setLanes(out.state === 'following' ? out.lane : null, time)
   state.lastFix = { lat, lon }
   state.paused = false
   if (out.state === 'uncertain') {
@@ -799,21 +1053,45 @@ function onLocationError(error) {
 function arrive() {
   stopLocation()
   releaseScreen()
-  state.arrived = true
+  const { next, endNote, stage, stages, rerouted, endGap } = state.info
+  // A stage that hands on to another: location stops, and the next starts on a tap.
+  state.arrived = !next
   $('panel').classList.remove('away')
   setGlyph(4)
-  $('turn-distance').textContent = 'Arrived'
-  $('turn-text').textContent = state.info.endGap ? 'The road ends about ' + state.info.endGap + ' m from the destination. Check the way in.' : 'You have arrived.'
+  setLanes(null)
+  const gap = state.stageGap
+  const text = next
+    ? endNote
+    : rerouted && (gap || endGap)
+      ? 'The new route ends near the original one. Check access to the destination.'
+      : gap
+        ? 'The road ends about ' + gap + ' m from the destination. Check the way in.'
+        : 'You have arrived.'
+  // At a stage end the note says it ("First walk ends here."), so the large line stays empty.
+  $('turn-distance').textContent = next ? '' : 'Arrived'
+  $('turn-text').textContent = text
   $('then').replaceChildren()
   document.querySelector('.guide-bar .trip').hidden = true
   $('arrival').hidden = false
   $('arrival').textContent = 'Location stopped. This app did not send your position while you followed the route, except with a new route you asked for.'
   $('reroute').hidden = true
-  $('stop').textContent = 'Done'
+  $('next-stage').hidden = !next
+  $('next-stage').textContent = next ?? ''
+  $('stop').textContent = next ? 'Stop' : 'Done'
   guideStatus('')
-  say('You have arrived.')
-  announce('You have arrived.')
+  say(next ? endNote : 'You have arrived.')
+  announce(next ? endNote : 'You have arrived.')
+  if (next) {
+    state.nextStage = stages[stages.indexOf(stage) + 1]
+    $('next-stage').focus({ preventScroll: true })
+  }
 }
+$('next-stage').addEventListener('click', () => {
+  if (!state.journey || !state.nextStage) return
+  const stage = state.nextStage
+  state.nextStage = null
+  startGuidance(state.journey, stage)
+})
 
 function stopLocation() {
   state.stopWatch?.()
@@ -823,6 +1101,8 @@ function stopLocation() {
 }
 
 function stopGuidance() {
+  state.nextStage = null
+  setLanes(null)
   stopLocation()
   releaseScreen()
   state.session?.free()
@@ -830,13 +1110,13 @@ function stopGuidance() {
   voice?.stop()
 }
 
-$('stop').addEventListener('click', () => {
+$('stop').addEventListener('click', async () => {
   const arrived = state.arrived
   stopGuidance()
   if (state.plan) {
     show('routes')
     renderRoutes()
-  } else openSaved()
+  } else await openSaved().catch((e) => status(e.message))
   $('routes-status').textContent = arrived ? 'You arrived. Location is off.' : 'Guidance stopped. Location is off.'
 })
 
@@ -846,6 +1126,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (!state.stopWatch) return
     state.paused = true
+    setLanes(null)
     stopLocation()
     releaseScreen()
   } else if (state.paused) {
@@ -874,10 +1155,16 @@ $('voice').addEventListener('click', async () => {
 
 $('reroute').addEventListener('click', async () => {
   const here = state.lastFix
-  if (!here || !state.journey) return
-  if (!(await ask('reroute'))) return
-  const end = state.journey.path.at(-1)
-  const req = { from: here, to: { lat: end[0], lon: end[1] }, mode: state.journey.mode, ...(state.journey.avoid ? { avoid: state.journey.avoid } : {}) }
+  if (!here || !state.session) return
+  if (!(await ask('reroute', state.info.stages.length > 1))) return
+  if (!state.session || !state.lastFix) return
+  // To this stage's planned end, by its own mode and with the same roads avoided.
+  let req
+  try {
+    req = state.session.reroute(state.lastFix.lat, state.lastFix.lon)
+  } catch (e) {
+    return guideStatus('No new route: ' + e.message)
+  }
   guideStatus('Finding a new route…')
   $('reroute').disabled = true
   const label = $('reroute').textContent
@@ -888,13 +1175,9 @@ $('reroute').addEventListener('click', async () => {
   try {
     const bytes = await request(new URL('api/route', service), { body: core.routeRequest(req), limit: 16 << 20, timeout: 30000 })
     if (!current()) return
-    const plan = core.plan(req, bytes)
-    const journey = plan.journey(0, state.journey.name)
-    plan.free()
-    state.session.free()
-    state.journey = journey
-    state.session = core.guide(journey)
-    state.info = state.session.info()
+    // Followed in place only if it still starts here, ends at this stage's end
+    // and meets the next stage; otherwise this route stays.
+    state.info = session.replace(req, bytes)
     $('reroute').hidden = true
     $('panel').classList.remove('away')
     setGlyph(state.info.steps[0].type, state.info.steps[0].roundaboutExit)
@@ -906,7 +1189,13 @@ $('reroute').addEventListener('click', async () => {
     setTimeout(() => $('guide-status').textContent === 'New route ready.' && guideStatus(''), 4000)
   } catch (e) {
     if (!current()) return
-    guideStatus(navigator.onLine && !e.offline ? 'No new route: ' + e.message : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.')
+    guideStatus(
+      navigator.onLine && !e.offline
+        ? e.message === 'No suitable replacement'
+          ? 'No new route that keeps to this journey. Head back to the route.'
+          : 'No new route: ' + e.message
+        : (navigator.onLine ? e.message : 'You are offline.') + ' Head back to the route; a new one needs a connection.',
+    )
   } finally {
     $('reroute').disabled = false
     $('reroute').textContent = label
@@ -915,11 +1204,12 @@ $('reroute').addEventListener('click', async () => {
 
 function drawGuide(out) {
   state.lastOut = out
+  const path = state.info.path
   drawMap($('canvas'), {
-    routes: [state.journey.path],
+    routes: [path],
     selected: 0,
-    start: { lat: state.journey.path[0][0], lon: state.journey.path[0][1] },
-    end: { lat: state.journey.path.at(-1)[0], lon: state.journey.path.at(-1)[1] },
+    start: { lat: path[0][0], lon: path[0][1] },
+    end: { lat: path.at(-1)[0], lon: path.at(-1)[1] },
     position: out?.point ? { lat: out.point[0], lon: out.point[1], away: out.state === 'away' } : null,
     follow: true,
   })
@@ -964,6 +1254,7 @@ async function openSaved() {
   state.plan = null
   clearTraffic()
   state.journey = saved.journey
+  $('walks-section').hidden = true
   const guide = core.guide(saved.journey)
   const info = guide.info()
   guide.free()
@@ -985,6 +1276,7 @@ async function openSaved() {
         element('span'),
         element('span', { className: 'route-time', textContent: duration(info.minutes) }),
         element('span', { className: 'route-distance', textContent: distance(info.metres) }),
+        info.walks ? element('span', { className: 'route-extra', textContent: info.walks }) : null,
         element('span', { className: 'route-extra', textContent: 'Saved on this device' }),
       ),
     ),
@@ -1021,7 +1313,7 @@ addEventListener('resize', () => {
   resizing = setTimeout(() => {
     const view = document.body.dataset.view
     if (view === 'plan') drawHome()
-    else if (view === 'guide' && state.journey) drawGuide(state.lastOut)
+    else if (view === 'guide' && state.info) drawGuide(state.lastOut)
     else if (view === 'routes' && state.plan) renderRoutes()
   }, 120)
 })
