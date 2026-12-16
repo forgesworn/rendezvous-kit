@@ -3,13 +3,13 @@ import { streetBatch } from '../server/tiles.mjs'
 import { checkFollowing } from './follow-map.mjs'
 import assert from 'node:assert/strict'
 import { startPreview } from './preview.mjs'
-import Pbf from 'pbf'
+import { PbfWriter } from 'pbf'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await startPreview()
 const site = server.site
 const home = 'https://dl.forgesworn.dev/rendezvous/'
 // A vector tile with one line in the roads layer.
-const tile = new Pbf()
+const tile = new PbfWriter()
 tile.writeMessage(3, (_, layer) => {
   layer.writeVarintField(15, 2)
   layer.writeStringField(1, 'roads')

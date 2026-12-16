@@ -4,7 +4,7 @@ import { closeSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { Compression, ResolvedValueCache, TileType, tileIdToZxy, zxyToTileId } from 'pmtiles'
 import { VectorTile } from '@mapbox/vector-tile'
-import Pbf from 'pbf'
+import { PbfReader } from 'pbf'
 const [, , input, output, flag] = process.argv
 if (flag && flag !== '--sources') throw Error('Expected --sources')
 // Protomaps encodes the OpenStreetMap object type above the low 44 bits.
@@ -69,7 +69,7 @@ function scan(entry) {
   const raw = bytes(header.tileDataOffset + entry.offset, entry.length)
   const data = header.tileCompression === Compression.Gzip ? gunzipSync(raw) : raw
   if (!data.includes('pois')) return
-  const layer = new VectorTile(new Pbf(data)).layers.pois
+  const layer = new VectorTile(new PbfReader(data)).layers.pois
   if (!layer) return
   for (let i = 0; i < layer.length; i++) {
     const f = layer.feature(i)
