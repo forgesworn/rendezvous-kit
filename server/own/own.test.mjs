@@ -1,0 +1,354 @@
+// Run: node --test server/own/own.test.mjs
+// No network and no Docker pulls. The Caddy tests need a caddy binary and skip without one;
+// the Compose test needs docker and only runs `docker compose config`.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { decodePolyline6, leftShare, runChecks } from './check-graph.mjs'
+import { main, resources, writeSetup } from './evenway.mjs'
+import { buildInfo, checkDomain, generateKey, infoForDir, INFO_LIMIT, isKey, pairingLink, parseEnv } from './lib.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const caddyfile = readFileSync(join(here, 'Caddyfile'), 'utf8')
+const compose = readFileSync(join(here, 'compose.yaml'), 'utf8')
+const KEY = 'fixture-key-do-not-use-00000000000000000000'
+const tmp = () => mkdtempSync(join(tmpdir(), 'evenway-'))
+const have = (cmd) => spawnSync(cmd, ['version'], { stdio: 'ignore' }).status === 0 || spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0
+
+test('keys are 43 characters of base64url and differ every time', () => {
+  const seen = new Set()
+  for (let i = 0; i < 200; i++) {
+    const k = generateKey()
+    assert.equal(k.length, 43)
+    assert.match(k, /^[A-Za-z0-9_-]{43}$/)
+    seen.add(k)
+  }
+  assert.equal(seen.size, 200)
+  assert.ok(isKey(KEY))
+  assert.ok(!isKey(KEY + '='))
+  assert.ok(!isKey(KEY.slice(1)))
+  assert.ok(!isKey('a'.repeat(42) + '+'))
+  // Exactly the base64url of the 32 bytes given.
+  assert.equal(generateKey(() => Buffer.alloc(32, 255)), '_'.repeat(42) + '8')
+})
+
+test('pairing link carries the key in the fragment and an encoded path', () => {
+  assert.equal(pairingLink({ domain: 'nav.example.org', key: KEY }), `https://nav.example.org/#pair=${KEY}&service=%2Frendezvous%2F`)
+  assert.equal(pairingLink({ domain: 'https://nav.example.org/', key: KEY, path: '/a/b/' }), `https://nav.example.org/#pair=${KEY}&service=%2Fa%2Fb%2F`)
+  const link = new URL(pairingLink({ domain: 'nav.example.org', key: KEY }))
+  assert.equal(link.search, '')
+  assert.ok(link.hash.includes(KEY))
+  assert.ok(!link.pathname.includes(KEY))
+})
+
+test('pairing link refuses http, credentials, queries, bad hosts, bad keys and bad paths', () => {
+  assert.throws(() => pairingLink({ domain: 'http://nav.example.org', key: KEY }), /https/)
+  assert.throws(() => pairingLink({ domain: 'user:pw@nav.example.org', key: KEY }))
+  assert.throws(() => pairingLink({ domain: 'nav.example.org?x=1', key: KEY }))
+  assert.throws(() => pairingLink({ domain: 'nav.example.org/path', key: KEY }))
+  assert.throws(() => pairingLink({ domain: '192.0.2.1', key: KEY }))
+  assert.throws(() => pairingLink({ domain: 'nav.example.org', key: KEY.slice(1) }), /key/)
+  assert.throws(() => pairingLink({ domain: 'nav.example.org', key: KEY, path: '/../' }))
+  assert.throws(() => pairingLink({ domain: 'nav.example.org', key: KEY, path: 'rendezvous' }))
+  assert.throws(() => pairingLink({ domain: 'nav.example.org', key: KEY, path: '/a?b/' }))
+  assert.throws(() => checkDomain('localhost'))
+})
+
+test('info.json has the contract fields only for what is present', () => {
+  const full = buildInfo({
+    name: '  Home  ',
+    version: '0.1.0',
+    features: { postcodes: true, fullLists: true, trafficWales: true, trafficScotland: true },
+    stamps: { graph: '2026-12-01', postcodes: '2026-12-02', fullLists: '2026-12-11', trafficWales: Date.UTC(2026, 11, 16, 9, 30), trafficScotland: '2026-12-16T02:40:00Z' },
+  })
+  assert.deepEqual(Object.keys(full).sort(), ['api', 'credits', 'features', 'graph', 'name', 'software'])
+  assert.equal(full.api, 1)
+  assert.equal(full.name, 'Home')
+  assert.equal(full.software.version, '0.1.0')
+  assert.deepEqual(full.graph, { date: '2026-12-01' })
+  assert.equal(full.features.routes, true)
+  assert.deepEqual(full.features.postcodes, { date: '2026-12-02' })
+  assert.deepEqual(full.features.fullLists, { date: '2026-12-11' })
+  assert.equal(full.features.trafficWales.updated, '2026-12-16T09:30:00.000Z')
+  assert.equal(full.features.trafficScotland.updated, '2026-12-16T02:40:00.000Z')
+  assert.ok(full.credits.length <= 12 && full.credits.every((l) => l.length <= 200))
+  assert.ok(full.credits.some((l) => /OpenStreetMap/.test(l)) && full.credits.some((l) => /GeoNames/.test(l)) && full.credits.some((l) => /Traffic Wales/.test(l)) && full.credits.some((l) => /Road Works/.test(l)))
+  // Chosen but not yet fetched, or not chosen: not offered.
+  const bare = buildInfo({ name: 'x', version: '1', features: { postcodes: true, trafficWales: false }, stamps: { graph: '2026-12-01', trafficWales: Date.now() } })
+  assert.deepEqual(Object.keys(bare.features), ['routes'])
+  assert.ok(!bare.credits.some((l) => /GeoNames|Traffic Wales/.test(l)))
+  // No graph yet: routes is not claimed.
+  assert.equal(buildInfo({ name: 'x', version: '1' }).features.routes, undefined)
+})
+
+test('info.json is plain text within 16 KB', () => {
+  const nasty = buildInfo({ name: '<b>Home\u0000‮' + 'x'.repeat(100) + '\n', version: '1\u0007', features: {}, stamps: { graph: '2026-12-01' } })
+  assert.ok(nasty.name.length <= 40)
+  assert.ok(!/[\u0000-\u001f<>‮]/.test(JSON.stringify(nasty).replace(/\\u[0-9a-f]{4}/g, '')))
+  assert.ok(!/[<>]/.test(nasty.name))
+  assert.equal(nasty.name.includes('\u0000'), false)
+  const text = JSON.stringify(buildInfo({ name: 'x'.repeat(1000), version: 'v'.repeat(1000), features: { postcodes: true, fullLists: true, trafficWales: true, trafficScotland: true }, stamps: { graph: 1e12, postcodes: 1e12, fullLists: 1e12, trafficWales: 1e12, trafficScotland: 1e12 } }))
+  assert.ok(Buffer.byteLength(text) < INFO_LIMIT)
+  assert.deepEqual(buildInfo({ name: '', version: '' }).name, 'My service')
+  assert.equal(buildInfo({ name: 'x', version: '1', stamps: { graph: 'not a date' } }).graph, undefined)
+})
+
+test('info.json is read live from config and stamps in a data folder', () => {
+  const dir = tmp()
+  const site = join(dir, 'site', 'traffic')
+  mkdirSync(site, { recursive: true })
+  mkdirSync(join(dir, 'stamps'))
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ name: 'Flat', features: { trafficWales: true, postcodes: true } }))
+  writeFileSync(join(dir, 'stamps', 'graph.json'), '{"date":"2026-12-03"}')
+  writeFileSync(join(site, 'wales-v1.json'), JSON.stringify({ asOf: Date.UTC(2026, 11, 16, 8, 0) }))
+  const info = infoForDir(dir, '0.1.0')
+  assert.equal(info.name, 'Flat')
+  assert.equal(info.graph.date, '2026-12-03')
+  assert.equal(info.features.trafficWales.updated, '2026-12-16T08:00:00.000Z')
+  assert.equal(info.features.postcodes, undefined)
+  assert.equal(infoForDir(join(dir, 'missing'), '1').features.routes, undefined)
+})
+
+test('setup writes a private env file with a valid key, and refuses http domains', () => {
+  const dir = tmp()
+  mkdirSync(dir, { recursive: true })
+  const { key } = writeSetup(dir, { domain: 'Nav.Example.org', name: 'Home', features: { postcodes: true, trafficWales: true }, graph: 'build', uid: 1000, gid: 1000 })
+  assert.ok(isKey(key))
+  assert.equal(statSync(join(dir, '.env')).mode & 0o777, 0o600)
+  const env = parseEnv(readFileSync(join(dir, '.env'), 'utf8'))
+  assert.equal(env.EVENWAY_DOMAIN, 'nav.example.org')
+  assert.equal(env.EVENWAY_KEY, key)
+  assert.equal(env.FEED_WALES, '1')
+  assert.equal(env.FEED_SCOTLAND, '0')
+  assert.match(env.VALHALLA_TAG, /^\d+\.\d+\.\d+$/)
+  const config = JSON.parse(readFileSync(join(dir, 'data', 'config.json'), 'utf8'))
+  assert.deepEqual(config.features, { postcodes: true, fullLists: false, trafficWales: true, trafficScotland: false })
+  assert.ok(!readFileSync(join(dir, 'data', 'config.json'), 'utf8').includes(key))
+  assert.throws(() => writeSetup(tmp(), { domain: 'http://nav.example.org', features: {} }), /https/)
+  assert.throws(() => writeSetup(tmp(), { domain: 'nav.example.org', features: {}, servicePath: '/other/' }))
+})
+
+test('pair prints the link and rotate-key changes the key', async () => {
+  const dir = tmp()
+  writeSetup(dir, { domain: 'nav.example.org', name: 'Home', features: {}, graph: 'later' }, { key: KEY })
+  const lines = []
+  const log = console.log
+  console.log = (...a) => lines.push(a.join(' '))
+  const path = process.env.PATH
+  try {
+    await main(['pair'], dir)
+    assert.ok(lines.some((l) => l.includes(`https://nav.example.org/#pair=${KEY}&service=%2Frendezvous%2F`)))
+    process.env.PATH = '' // no docker: rotate-key must still rewrite the key and say how to restart
+    await main(['rotate-key'], dir)
+  } finally {
+    console.log = log
+    process.env.PATH = path
+  }
+  const key = parseEnv(readFileSync(join(dir, '.env'), 'utf8')).EVENWAY_KEY
+  assert.ok(isKey(key) && key !== KEY)
+  assert.ok(lines.some((l) => l.includes('Restart') || l.includes('recreate')))
+  assert.ok(lines.some((l) => l.includes(`#pair=${key}`)))
+})
+
+test('setup recommends building only on a large machine', () => {
+  assert.equal(resources('.', 16 * 2 ** 30, 100 * 2 ** 30).recommend, 'build')
+  assert.equal(resources('.', 8 * 2 ** 30, 100 * 2 ** 30).recommend, 'import')
+  assert.equal(resources('.', 32 * 2 ** 30, 10 * 2 ** 30).recommend, 'import')
+})
+
+test('the Caddyfile checks the key before every handler and logs nothing', () => {
+  const check = caddyfile.indexOf('respond @nokey 401')
+  assert.ok(check > 0)
+  assert.match(caddyfile, /@nokey not header Authorization "Bearer \{\$EVENWAY_KEY\}"/)
+  // Every directive that serves something comes after the check, inside the same route block.
+  for (const word of ['handle', 'reverse_proxy', 'file_server', 'respond 404']) {
+    for (const m of caddyfile.matchAll(new RegExp('\\b' + word + '\\b', 'g'))) assert.ok(m.index > check, word + ' before the key check')
+  }
+  assert.ok(caddyfile.indexOf('route {') < check)
+  assert.equal(caddyfile.match(/^\{\$EVENWAY_DOMAIN\} \{/m)?.length, 1)
+  assert.ok(!/^\s*log\b/m.test(caddyfile), 'no log directive')
+  assert.ok(!/Access-Control/.test(caddyfile))
+  assert.ok(!/http:\/\//.test(caddyfile))
+  assert.ok(!/\bencode zstd\b/.test(caddyfile))
+  assert.equal([...caddyfile.matchAll(/reverse_proxy/g)].length, 2)
+  assert.equal([...caddyfile.matchAll(/header_up -Authorization/g)].length, 2)
+  assert.match(caddyfile, /max_size 8KB/)
+  // Only the one route action the apps use reaches the gateway.
+  assert.match(caddyfile, /method POST\s+path \/api\/route/)
+})
+
+test('compose pins images, keeps the services private and logs nothing', () => {
+  for (const m of compose.matchAll(/^\s+image: (\S+)/gm)) {
+    assert.match(m[1], /:\$\{[A-Z_]+_TAG:\?/, m[1] + ' must come from a pinned tag')
+  }
+  const pins = parseEnv(readFileSync(join(here, 'versions.env'), 'utf8'))
+  for (const k of ['VALHALLA_TAG', 'CADDY_TAG', 'NODE_TAG', 'PYTHON_TAG']) assert.match(pins[k], /^\d+\.\d+(\.\d+)?/, k)
+  assert.ok(!Object.values(pins).some((v) => /latest/.test(v)))
+  assert.match(compose, /graph must be rebuilt with the same Valhalla version on every\s+# upgrade/)
+  assert.deepEqual([...compose.matchAll(/^\s+- "(\d+:\d+(?:\/udp)?)"/gm)].map((m) => m[1]), ['80:80', '443:443', '443:443/udp'])
+  const block = (name) => compose.split(new RegExp(`^  ${name}:`, 'm'))[1].split(/^  \S/m)[0]
+  for (const name of ['gateway', 'valhalla', 'info', 'feeds']) assert.match(block(name), /driver: none/, name)
+  for (const name of ['gateway', 'valhalla', 'info']) assert.match(block(name), /networks: \[internal\]/, name)
+  assert.match(compose, /internal:\n\s+internal: true/)
+  assert.match(block('feeds'), /networks: \[egress\]/)
+  assert.ok(!/analytics|telemetry|sentry/i.test(compose.replace(/No telemetry/g, '')))
+  assert.match(compose, /EVENWAY_KEY: \$\{EVENWAY_KEY:\?/)
+})
+
+test('docker compose accepts the file', { skip: !have('docker') }, () => {
+  const dir = tmp()
+  writeFileSync(join(dir, 'env'), `CADDY_TAG=1\nNODE_TAG=1\nPYTHON_TAG=1\nVALHALLA_TAG=1\nEVENWAY_DOMAIN=nav.example.org\nEVENWAY_KEY=${KEY}\n`)
+  const r = spawnSync('docker', ['compose', '-f', join(here, 'compose.yaml'), '--env-file', join(dir, 'env'), 'config', '-q'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+})
+
+test('caddy accepts the Caddyfile', { skip: !have('caddy') }, () => {
+  const r = spawnSync('caddy', ['validate', '--config', join(here, 'Caddyfile'), '--adapter', 'caddyfile'], {
+    encoding: 'utf8',
+    env: { ...process.env, EVENWAY_DOMAIN: 'nav.example.org', EVENWAY_KEY: KEY, XDG_DATA_HOME: tmp(), XDG_CONFIG_HOME: tmp() },
+  })
+  assert.equal(r.status, 0, r.stderr)
+})
+
+test('caddy refuses every path without the key and forwards with it', { skip: !have('caddy') }, async () => {
+  const dir = tmp()
+  mkdirSync(join(dir, 'site', 'postal'), { recursive: true })
+  mkdirSync(join(dir, 'site', 'map'), { recursive: true })
+  mkdirSync(join(dir, 'site', 'traffic'), { recursive: true })
+  writeFileSync(join(dir, 'site', 'postal', 'AB.json.gz'), 'postal')
+  writeFileSync(join(dir, 'site', 'map', 'venues.json.gz'), 'venues')
+  writeFileSync(join(dir, 'site', 'traffic', 'wales-v1.json'), '{}')
+  writeFileSync(join(dir, 'site', 'secret.txt'), 'nope')
+  const seen = []
+  const stub = (label) =>
+    createServer((req, res) => {
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        seen.push({ label, method: req.method, url: req.url, auth: req.headers.authorization, cookie: req.headers.cookie, ip: req.headers['x-real-ip'] })
+        res.writeHead(200, { 'content-type': 'application/json' }).end('{"stub":"' + label + '"}')
+      })
+    })
+  const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)))
+  const gateway = stub('gateway'), info = stub('info')
+  const gp = await listen(gateway), ip = await listen(info)
+  const spare = createServer()
+  const port = await listen(spare)
+  await new Promise((r) => spare.close(r))
+  const file = join(dir, 'Caddyfile')
+  writeFileSync(file, caddyfile.replace('info:18573', '127.0.0.1:' + ip).replace('gateway:18571', '127.0.0.1:' + gp).replaceAll('/data/site', join(dir, 'site')).replace('import /etc/caddy/tls/*.caddy', '').replace('admin off', 'admin off\n\tauto_https off'))
+  const proc = spawn('caddy', ['run', '--config', file, '--adapter', 'caddyfile'], {
+    env: { ...process.env, EVENWAY_DOMAIN: 'http://127.0.0.1:' + port, EVENWAY_KEY: KEY, XDG_DATA_HOME: join(dir, 'd'), XDG_CONFIG_HOME: join(dir, 'c') },
+    stdio: 'ignore',
+  })
+  try {
+    const base = 'http://127.0.0.1:' + port
+    for (let i = 0; i < 50; i++) {
+      if (await fetch(base + '/').then(() => true, () => false)) break
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    const get = (path, key, init = {}) => fetch(base + path, { ...init, headers: { ...(key ? { authorization: 'Bearer ' + key } : {}), ...(init.headers || {}) } })
+    const paths = ['/', '/rendezvous/', '/rendezvous/info.json', '/rendezvous/api/route', '/rendezvous/postal/AB.json.gz', '/rendezvous/map/venues.json.gz', '/rendezvous/map/streets.bin.gz', '/rendezvous/traffic/wales-v1.json', '/rendezvous/traffic/scotland-v1.json', '/secret.txt', '/rendezvous/secret.txt', '/anything/else']
+    for (const p of paths) {
+      for (const method of ['GET', 'POST']) {
+        assert.equal((await get(p, undefined, { method })).status, 401, method + ' ' + p + ' without a key')
+        assert.equal((await get(p, KEY.slice(0, -1) + 'x', { method })).status, 401, method + ' ' + p + ' with a wrong key')
+        assert.equal((await get(p, KEY + 'x', { method })).status, 401)
+      }
+      assert.equal((await fetch(base + p, { headers: { authorization: KEY } })).status, 401, 'key without Bearer')
+      assert.equal((await fetch(base + p, { headers: { authorization: 'Basic ' + KEY } })).status, 401)
+    }
+    assert.equal(seen.length, 0, 'nothing reached a backend without the key')
+    assert.equal((await get('/rendezvous/info.json', KEY)).status, 200)
+    const r = await get('/rendezvous/api/route', KEY, { method: 'POST', body: '{"a":1}', headers: { 'content-type': 'application/json', cookie: 'x=1' } })
+    assert.equal(r.status, 200)
+    const hit = seen.find((s) => s.label === 'gateway')
+    assert.equal(hit.url, '/route')
+    assert.equal(hit.auth, undefined, 'the key is not forwarded')
+    assert.equal(hit.cookie, undefined)
+    assert.equal(hit.ip, '127.0.0.1')
+    assert.equal((await get('/rendezvous/api/route', KEY)).status, 404, 'GET is not a route')
+    assert.equal((await get('/rendezvous/api/isochrone', KEY, { method: 'POST', body: '{}' })).status, 404, 'other gateway actions are not exposed')
+    assert.equal((await get('/rendezvous/api/route', KEY, { method: 'POST', body: 'x'.repeat(9000) })).status, 413)
+    assert.equal(await (await get('/rendezvous/postal/AB.json.gz', KEY)).text(), 'postal')
+    assert.equal((await get('/rendezvous/postal/ab.json.gz', KEY)).status, 404)
+    assert.equal((await get('/rendezvous/secret.txt', KEY)).status, 404)
+    assert.equal((await get('/secret.txt', KEY)).status, 404)
+    assert.equal((await get('/rendezvous/map/venues.json.gz', KEY)).headers.get('cache-control'), 'no-store')
+    assert.equal(await (await get('/rendezvous/map/venues.json.gz', KEY)).text(), 'venues')
+  } finally {
+    proc.kill('SIGTERM')
+    gateway.close()
+    info.close()
+  }
+})
+
+// Polyline6 encoder, only to build fixtures.
+function encodePolyline6(points) {
+  let out = '', pl = 0, po = 0
+  const put = (v) => {
+    v = v < 0 ? ~(v << 1) : v << 1
+    while (v >= 32) { out += String.fromCharCode((32 | (v & 31)) + 63); v >>= 5 }
+    out += String.fromCharCode(v + 63)
+  }
+  for (const [la, lo] of points) {
+    const a = Math.round(la * 1e6), o = Math.round(lo * 1e6)
+    put(a - pl); put(o - po); pl = a; po = o
+  }
+  return out
+}
+const line = (lon, from, to, n = 120) => Array.from({ length: n }, (_, i) => [from + ((to - from) * i) / (n - 1), lon])
+
+test('polyline6 round trips', () => {
+  const pts = [[51.5074, -0.1278], [51.51, -0.13], [53.4808, -2.2426]]
+  const back = decodePolyline6(encodePolyline6(pts))
+  back.forEach((p, i) => { assert.ok(Math.abs(p[0] - pts[i][0]) < 1e-6 && Math.abs(p[1] - pts[i][1]) < 1e-6) })
+})
+
+test('the driving-side check passes left-hand traffic and fails right-hand traffic', () => {
+  // Northbound on the west carriageway, southbound on the east one: left-hand traffic.
+  const north = line(-1.0000, 52.0, 52.5)
+  const southEast = line(-0.9998, 52.5, 52.0)
+  assert.ok(leftShare(north, southEast).share > 0.95)
+  // Mirror image: right-hand traffic.
+  const northEast = line(-0.9998, 52.0, 52.5)
+  const southWest = line(-1.0000, 52.5, 52.0)
+  assert.ok(leftShare(northEast, southWest).share < 0.05)
+  // A single carriageway gives no samples, so the check cannot pass by default.
+  assert.equal(leftShare(north, north).total, 0)
+})
+
+test('the graph checks run against a router and report failure honestly', async () => {
+  const fwd = encodePolyline6(line(-1.0, 51.5, 53.5, 400))
+  const back = encodePolyline6(line(-0.9998, 53.5, 51.5, 400))
+  let calls = 0
+  const fetcher = async (url, init) => {
+    calls++
+    const body = JSON.parse(init.body)
+    assert.ok(url.endsWith('/route'))
+    assert.equal(body.costing, 'auto')
+    assert.ok(body.locations.every((l) => l.search_cutoff === 500))
+    const south = body.locations[0].lat > body.locations[1].lat
+    const avoid = body.costing_options.auto.use_highways === 0
+    const detour = Boolean(body.exclude_polygons)
+    const shape = detour ? encodePolyline6(line(-0.5, 51.5, 53.5, 400)) : south ? back : fwd
+    return { ok: true, json: async () => ({ trip: { summary: { length: avoid ? 380 : 330, has_highway: !avoid }, legs: [{ shape }] } }) }
+  }
+  const results = await runChecks('http://valhalla:8002', fetcher)
+  assert.equal(results.length, 4)
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results))
+  const bad = await runChecks('http://valhalla:8002', async () => ({ ok: false, status: 500 }))
+  assert.equal(bad.length, 1)
+  assert.equal(bad[0].ok, false)
+})
+
+test('shell scripts parse', () => {
+  for (const f of ['build-graph.sh', 'feeds.sh', 'systemd/install.sh', 'systemd/build-graph-native.sh']) {
+    assert.equal(spawnSync('sh', ['-n', join(here, f)]).status, 0, f)
+  }
+})

@@ -1,0 +1,21 @@
+[Unit]
+Description=Refresh the Traffic Wales bulletin for Evenway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=evenway
+WorkingDirectory=/opt/evenway/server/own/data/site
+ExecStart=/usr/bin/python3 -B /opt/evenway/server/traffic.py
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/evenway/server/own/data/site/traffic
+MemoryMax=96M
+TimeoutStartSec=45s
+LimitCORE=0
+StandardOutput=null
+StandardError=null

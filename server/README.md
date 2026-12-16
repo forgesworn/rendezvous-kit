@@ -162,3 +162,7 @@ When updating the map or graph, retain the previous verified copy until the brow
 ## Measuring name retrieval
 
 Run `node scripts/measure-names.mjs` offline. It searches once for each alternate name in the full directory using a 25 km radius around the source point rounded to 0.1° on both axes. The first and top six counts require the original row, even for names shared by different places. The exact label count only checks the folded spelling. These results describe retrieval from the current data. They cannot measure how many places are missing or how people search. Timings include ranking in Node and exclude downloads, unpacking and browser rendering.
+
+## Own service bundle
+
+`own/` packages the gateway, limits and importers above for a private person's own service: Docker Compose first, a systemd script as the fallback, one key enforced by Caddy on every path. See `own/compose.yaml` and the guide at `navigation/docs/own-service.md`. Test it with `npm run check:own-service`.

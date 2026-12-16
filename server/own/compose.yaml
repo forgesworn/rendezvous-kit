@@ -1,0 +1,123 @@
+# Evenway: your own service. Run `node evenway.mjs setup` first; it writes
+# .env and the data folder this file expects.
+#
+# No telemetry. The only outbound calls are made by the `feeds` service, to the
+# official sources of the features you chose, and by build-graph.sh, to the
+# Geofabrik extract. The gateway, router and info services sit on an internal
+# network with no route to the internet.
+#
+# VALHALLA: the graph must be rebuilt with the same Valhalla version on every
+# upgrade (see versions.env and build-graph.sh). Never change VALHALLA_TAG
+# without rebuilding.
+
+name: evenway
+
+services:
+  caddy:
+    image: caddy:${CADDY_TAG:?run setup first}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      EVENWAY_DOMAIN: ${EVENWAY_DOMAIN:?run setup first}
+      EVENWAY_KEY: ${EVENWAY_KEY:?run setup first}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/tls:/etc/caddy/tls:ro
+      - ./data/site:/data/site:ro
+      - ./data/caddy:/data/caddy
+    networks: [edge, internal]
+    read_only: true
+    tmpfs: [/tmp, /config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [gateway, info]
+
+  gateway:
+    image: node:${NODE_TAG:?run setup first}
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "/app/planner.mjs"]
+    environment:
+      LISTEN_HOST: 0.0.0.0
+      VALHALLA_URL: http://valhalla:8002
+    volumes:
+      - ..:/app:ro
+    networks: [internal]
+    user: node
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 650m
+    logging:
+      driver: none
+
+  valhalla:
+    # Pinned. Rebuild the graph with this exact tag on every upgrade.
+    image: ghcr.io/valhalla/valhalla-scripted:${VALHALLA_TAG:?run setup first}
+    restart: unless-stopped
+    environment:
+      # Serve the graph that build-graph.sh made; never rebuild or download here.
+      use_tiles_ignore_pbf: "True"
+      force_rebuild: "False"
+      serve_tiles: "True"
+      build_tar: "True"
+      server_threads: "2"
+    volumes:
+      - ./data/graph:/custom_files
+    networks: [internal]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+  info:
+    image: node:${NODE_TAG:?run setup first}
+    restart: unless-stopped
+    command: ["node", "/app/own/infod.mjs"]
+    environment:
+      DATA_DIR: /data
+      SERVICE_VERSION: ${SERVICE_VERSION:-0}
+    volumes:
+      - ..:/app:ro
+      - ./data:/data:ro
+    networks: [internal]
+    user: node
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+  # Optional feeds. Without FEED_WALES and FEED_SCOTLAND it only sleeps.
+  feeds:
+    image: python:${PYTHON_TAG:?run setup first}
+    restart: unless-stopped
+    command: ["sh", "/app/own/feeds.sh"]
+    working_dir: /data/site
+    environment:
+      FEED_WALES: ${FEED_WALES:-0}
+      FEED_SCOTLAND: ${FEED_SCOTLAND:-0}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ..:/app:ro
+      - ./data:/data
+    networks: [egress]
+    user: "${EVENWAY_UID:-1000}:${EVENWAY_GID:-1000}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+
+networks:
+  edge: {}
+  egress: {}
+  internal:
+    internal: true

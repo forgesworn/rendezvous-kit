@@ -64,7 +64,7 @@ const limit = 4 * 1024 * 1024
 export async function laneResponse(bytes, request, signal, fetcher = fetch) {
   if (bytes.length > 1024 * 1024 || signal.aborted) return bytes
   try {
-    const response = await fetcher('http://127.0.0.1:18572/route', {
+    const response = await fetcher((process.env.VALHALLA_URL || 'http://127.0.0.1:18572') + '/route', {
       method: 'POST',
       body: JSON.stringify({ ...request, format: 'osrm' }),
       headers: { 'content-type': 'application/json' },

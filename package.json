@@ -35,6 +35,7 @@
     "build": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:own-service": "node --test server/own/own.test.mjs",
     "typecheck": "tsc --noEmit",
     "bench": "vitest bench",
     "demo": "node scripts/preview.mjs",

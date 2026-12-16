@@ -11,6 +11,9 @@ import { laneResponse } from './lanes.mjs'
 import { routeRequest, extractBox } from './limits.mjs'
 const run = promisify(execFile)
 const archive = process.env.ARCHIVE
+// Defaults keep the single-box deployment unchanged; the own-service bundle sets both.
+const valhalla = process.env.VALHALLA_URL || 'http://127.0.0.1:18572'
+const listenHost = process.env.LISTEN_HOST || '127.0.0.1'
 const sessions = new Map()
 let active = 0,
   batches = 0,
@@ -105,7 +108,7 @@ const server = createServer(async (req, res) => {
     // The first five destinations were already charged at admission.
     if (request.targets?.length > 5 && !admit(ip, Math.ceil(request.targets.length / 5) - 1)) return fail(429)
     const body = JSON.stringify(request)
-    const out = await fetch('http://127.0.0.1:18572' + req.url, {
+    const out = await fetch(valhalla + req.url, {
       method: 'POST',
       body,
       headers: { 'content-type': 'application/json' },
@@ -135,4 +138,4 @@ const server = createServer(async (req, res) => {
 })
 server.requestTimeout = 10000
 server.headersTimeout = 5000
-server.listen(18571, '127.0.0.1')
+server.listen(18571, listenHost)
